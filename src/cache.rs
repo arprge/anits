@@ -22,6 +22,7 @@ pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 
 const DEFAULT_COVER_CACHE_CAPACITY: usize = 64;
 const MAX_CONCURRENT_COVER_DOWNLOADS: usize = 4;
+const MAX_DISK_COVERS: usize = 500;
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -217,9 +218,10 @@ impl CoverLoader {
         }
     }
 
+    /// Returns the disk cache path for `media_id`'s cover bytes keyed by `url`.
     #[must_use]
-    pub fn cover_path(&self, media_id: MediaId) -> PathBuf {
-        self.covers_dir.join(format!("{}.img", media_id.get()))
+    pub fn cover_path(&self, media_id: MediaId, url: &str) -> PathBuf {
+        self.covers_dir.join(cover_filename(media_id, url))
     }
 
     pub fn request_cover(
@@ -231,7 +233,7 @@ impl CoverLoader {
     ) {
         let http = self.http.clone();
         let covers_dir = self.covers_dir.clone();
-        let disk_path = self.cover_path(media_id);
+        let disk_path = self.cover_path(media_id, &url);
         let picker = self.picker;
         let semaphore = Arc::clone(&self.semaphore);
 
@@ -267,6 +269,65 @@ impl CoverLoader {
             let _ = tx.send(CoverLoaded { media_id, result });
         });
     }
+}
+
+/// Returns the deterministic disk filename for `media_id` and `url` (`<id>_<url_hash>.img`).
+#[must_use]
+pub fn cover_filename(media_id: MediaId, url: &str) -> String {
+    format!("{}_{:016x}.img", media_id.get(), hash_cover_url(url))
+}
+
+/// Removes orphaned/stale `.img` covers not in `active_filenames` and caps disk cache size.
+pub async fn prune_cover_cache(covers_dir: &Path, active_filenames: &HashSet<String>) {
+    prune_cover_cache_with_limit(covers_dir, active_filenames, MAX_DISK_COVERS).await;
+}
+
+async fn prune_cover_cache_with_limit(
+    covers_dir: &Path,
+    active_filenames: &HashSet<String>,
+    max_files: usize,
+) {
+    let Ok(mut entries) = tokio::fs::read_dir(covers_dir).await else {
+        return;
+    };
+
+    let mut kept: Vec<(PathBuf, SystemTime)> = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let Some(name) = entry.file_name().into_string().ok() else {
+            continue;
+        };
+        if !name.ends_with(".img") {
+            continue;
+        }
+        if !active_filenames.contains(&name) {
+            let _ = tokio::fs::remove_file(&path).await;
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .await
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
+        kept.push((path, modified));
+    }
+
+    if kept.len() > max_files {
+        kept.sort_by_key(|(_, modified)| *modified);
+        let excess = kept.len() - max_files;
+        for (path, _) in kept.into_iter().take(excess) {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+fn hash_cover_url(url: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in url.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 async fn load_or_fetch_cover(
@@ -433,7 +494,8 @@ mod tests {
                 progress: 12,
                 score: Some(Point3Score::Happy.as_score_raw()),
             },
-        );
+        )
+        .with_next_airing(crate::domain::NextAiringEpisode::new(14, 1_732_888_800));
         let mut map = HashMap::new();
         map.insert(LibraryStatus::Watching, vec![item]);
         LibraryCollection::from_lists(map)
@@ -498,6 +560,25 @@ mod tests {
         assert!(item.matches_filter("SOUSOU"));
         assert!(item.matches_filter("adventure"));
         assert!(!item.matches_filter("mecha"));
+        assert_eq!(
+            item.next_airing,
+            crate::domain::NextAiringEpisode::new(14, 1_732_888_800)
+        );
+
+        // Verify backward compatibility with v2 snapshots lacking `next_airing`.
+        let path = snapshot_path(&dir, "Alice");
+        let raw_json = std::fs::read_to_string(&path).expect("read snapshot json");
+        let mut val: serde_json::Value = serde_json::from_str(&raw_json).expect("parse json");
+        val["library"]["lists"][0][0]
+            .as_object_mut()
+            .expect("item object")
+            .remove("next_airing");
+        std::fs::write(&path, serde_json::to_vec(&val).expect("serialize legacy")).expect("write");
+        let legacy_loaded = load_library_snapshot(&dir, "Alice").expect("load legacy v2 snapshot");
+        assert_eq!(
+            legacy_loaded.library.get(media_id(42)).unwrap().next_airing,
+            None
+        );
 
         remove_library_snapshot(&dir, "Alice");
         assert!(load_library_snapshot(&dir, "Alice").is_none());
@@ -583,14 +664,18 @@ mod tests {
 
         let loader = CoverLoader::new(reqwest::Client::new(), dir.clone(), test_picker());
         let id = media_id(77);
-        let disk_path = loader.cover_path(id);
-        assert!(disk_path.ends_with("77.img"));
+        let url = "http://127.0.0.1:9/unused.png";
+        let disk_path = loader.cover_path(id, url);
+        assert!(disk_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("77_") && n.ends_with(".img")));
         std::fs::write(&disk_path, tiny_png_bytes()).expect("write valid png");
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         loader.request_cover(
             id,
-            "http://127.0.0.1:9/unused.png".to_owned(),
+            url.to_owned(),
             Rect::new(0, 0, 10, 10),
             tx.clone(),
         );
@@ -634,26 +719,28 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
 
         let id_404 = media_id(91);
+        let url_404 = format!("http://{addr}/404.png");
         loader.request_cover(
             id_404,
-            format!("http://{addr}/404.png"),
+            url_404.clone(),
             Rect::new(0, 0, 8, 8),
             tx.clone(),
         );
         let res_404 = rx.recv().await.expect("receive 404 result");
         assert!(res_404.result.is_err());
-        assert!(!loader.cover_path(id_404).exists());
+        assert!(!loader.cover_path(id_404, &url_404).exists());
 
         let id_empty = media_id(92);
+        let url_empty = format!("http://{addr}/empty.png");
         loader.request_cover(
             id_empty,
-            format!("http://{addr}/empty.png"),
+            url_empty.clone(),
             Rect::new(0, 0, 8, 8),
             tx,
         );
         let res_empty = rx.recv().await.expect("receive empty body result");
         assert!(res_empty.result.is_err());
-        assert!(!loader.cover_path(id_empty).exists());
+        assert!(!loader.cover_path(id_empty, &url_empty).exists());
 
         let _ = server.join();
         let _ = std::fs::remove_dir_all(dir);
@@ -684,13 +771,14 @@ mod tests {
 
         let loader = CoverLoader::new(reqwest::Client::new(), dir.clone(), test_picker());
         let id = media_id(88);
-        let disk_path = loader.cover_path(id);
+        let url = format!("http://{addr}/cover.png");
+        let disk_path = loader.cover_path(id, &url);
         std::fs::write(&disk_path, b"corrupt image payload").expect("write corrupt cache");
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         loader.request_cover(
             id,
-            format!("http://{addr}/cover.png"),
+            url,
             Rect::new(0, 0, 12, 12),
             tx,
         );
@@ -703,6 +791,51 @@ mod tests {
         assert_eq!(persisted, png);
 
         let _ = server.join();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cover_filename_changes_with_url_and_prune_removes_stale_and_excess_files() {
+        let dir = unique_temp_dir("cover_prune");
+        std::fs::create_dir_all(&dir).expect("create covers dir");
+
+        let id1 = media_id(10);
+        let id2 = media_id(20);
+        let id3 = media_id(30);
+
+        let old_url_name = cover_filename(id1, "https://cdn.anilist.co/old.jpg");
+        let new_url_name = cover_filename(id1, "https://cdn.anilist.co/new.jpg");
+        assert_ne!(old_url_name, new_url_name);
+
+        let keep2 = cover_filename(id2, "https://cdn.anilist.co/2.jpg");
+        let keep3 = cover_filename(id3, "https://cdn.anilist.co/3.jpg");
+
+        // Legacy unhashed file, stale URL file, orphan file, non-.img temp file, and 3 active files.
+        std::fs::write(dir.join("10.img"), b"legacy").unwrap();
+        std::fs::write(dir.join(&old_url_name), b"stale").unwrap();
+        std::fs::write(dir.join("999_0000000000000001.img"), b"orphan").unwrap();
+        std::fs::write(dir.join(".cover.tmp.123"), b"in-flight-tmp").unwrap();
+
+        std::fs::write(dir.join(&new_url_name), b"a").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join(&keep2), b"b").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join(&keep3), b"c").unwrap();
+
+        let active: HashSet<String> = [new_url_name.clone(), keep2.clone(), keep3.clone()]
+            .into_iter()
+            .collect();
+        prune_cover_cache_with_limit(&dir, &active, 2).await;
+
+        assert!(!dir.join("10.img").exists());
+        assert!(!dir.join(&old_url_name).exists());
+        assert!(!dir.join("999_0000000000000001.img").exists());
+        // Temp file untouched, oldest active file evicted by cap=2, 2 newest kept.
+        assert!(dir.join(".cover.tmp.123").exists());
+        assert!(!dir.join(&new_url_name).exists());
+        assert!(dir.join(&keep2).exists());
+        assert!(dir.join(&keep3).exists());
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

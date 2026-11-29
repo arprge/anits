@@ -541,15 +541,18 @@ pub enum SortField {
     Score,
     AverageScore,
     Progress,
+    /// Unwatched aired episodes for currently airing (`RELEASING`) anime.
+    Unwatched,
 }
 
 impl SortField {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Updated,
         Self::Title,
         Self::Score,
         Self::AverageScore,
         Self::Progress,
+        Self::Unwatched,
     ];
 
     #[must_use]
@@ -560,6 +563,7 @@ impl SortField {
             Self::Score => 2,
             Self::AverageScore => 3,
             Self::Progress => 4,
+            Self::Unwatched => 5,
         }
     }
 
@@ -571,6 +575,7 @@ impl SortField {
             2 => Some(Self::Score),
             3 => Some(Self::AverageScore),
             4 => Some(Self::Progress),
+            5 => Some(Self::Unwatched),
             _ => None,
         }
     }
@@ -579,9 +584,11 @@ impl SortField {
     pub const fn default_direction(self) -> SortDirection {
         match self {
             Self::Title => SortDirection::Asc,
-            Self::Updated | Self::Score | Self::AverageScore | Self::Progress => {
-                SortDirection::Desc
-            }
+            Self::Updated
+            | Self::Score
+            | Self::AverageScore
+            | Self::Progress
+            | Self::Unwatched => SortDirection::Desc,
         }
     }
 
@@ -593,6 +600,7 @@ impl SortField {
             Self::Score => "My Rating",
             Self::AverageScore => "Average Score",
             Self::Progress => "Episode Progress",
+            Self::Unwatched => "Unwatched Episodes",
         }
     }
 
@@ -604,6 +612,7 @@ impl SortField {
             Self::Score => "Rating",
             Self::AverageScore => "Avg",
             Self::Progress => "Progress",
+            Self::Unwatched => "Unwatched",
         }
     }
 
@@ -615,6 +624,7 @@ impl SortField {
             Self::Score => "score",
             Self::AverageScore => "average-score",
             Self::Progress => "progress",
+            Self::Unwatched => "unwatched",
         }
     }
 
@@ -626,14 +636,27 @@ impl SortField {
             "score" | "rating" => Some(Self::Score),
             "average-score" | "average_score" | "avg" | "average" => Some(Self::AverageScore),
             "progress" | "episodes" => Some(Self::Progress),
+            "unwatched" | "behind" => Some(Self::Unwatched),
             _ => None,
         }
     }
 
-    /// Unrated / missing scores (`None`) are always placed after present values so
-    /// ascending score sorts surface the lowest rated titles first instead of unrated ones.
+    /// Unrated / missing scores (`None`) and caught-up / finished titles under
+    /// [`SortField::Unwatched`] are always placed after present values.
     #[must_use]
     pub fn compare_items(self, a: &AnimeItem, b: &AnimeItem, direction: SortDirection) -> Ordering {
+        self.compare_items_at(a, b, direction, 0)
+    }
+
+    /// Compares two [`AnimeItem`] entries at Unix timestamp `now_unix`.
+    #[must_use]
+    pub fn compare_items_at(
+        self,
+        a: &AnimeItem,
+        b: &AnimeItem,
+        direction: SortDirection,
+        now_unix: u64,
+    ) -> Ordering {
         let title_tiebreak = || {
             cmp_case_insensitive(&a.title, &b.title)
                 .then_with(|| a.title.cmp(&b.title))
@@ -665,6 +688,12 @@ impl SortField {
                 };
                 directed.then_with(title_tiebreak)
             }
+            Self::Unwatched => compare_optional_none_last(
+                a.episodes_behind(now_unix),
+                b.episodes_behind(now_unix),
+                direction,
+            )
+            .then_with(title_tiebreak),
         }
     }
 }
@@ -721,6 +750,56 @@ pub struct LibraryEntry {
     pub score: Option<ScoreRaw>,
 }
 
+/// Next scheduled episode airing information from AniList (`Media.nextAiringEpisode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NextAiringEpisode {
+    /// 1-indexed episode number of the next episode scheduled to air.
+    pub episode: NonZeroU32,
+    /// Unix timestamp (seconds since epoch) when `episode` airs.
+    pub airing_at: u64,
+}
+
+impl NextAiringEpisode {
+    /// Constructs a [`NextAiringEpisode`] when `episode` is non-zero.
+    #[must_use]
+    pub const fn new(episode: u32, airing_at: u64) -> Option<Self> {
+        match NonZeroU32::new(episode) {
+            Some(ep) => Some(Self {
+                episode: ep,
+                airing_at,
+            }),
+            None => None,
+        }
+    }
+
+    /// Formats the remaining time until `airing_at` as a compact label (e.g. `2d 5h`, `3h 15m`, `12m`),
+    /// or `None` if `airing_at` has already passed.
+    #[must_use]
+    pub fn countdown_display(self, now_unix: u64) -> Option<String> {
+        let remaining = self.airing_at.checked_sub(now_unix)?;
+        if remaining == 0 {
+            return None;
+        }
+        let days = remaining / 86_400;
+        let hours = (remaining % 86_400) / 3_600;
+        let mins = (remaining % 3_600) / 60;
+        if days > 0 {
+            if hours > 0 {
+                Some(format!("{days}d {hours}h"))
+            } else {
+                Some(format!("{days}d"))
+            }
+        } else if hours > 0 {
+            if mins > 0 {
+                Some(format!("{hours}h {mins}m"))
+            } else {
+                Some(format!("{hours}h"))
+            }
+        } else {
+            Some(format!("{}m", mins.max(1)))
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimeItem {
     pub id: MediaId,
@@ -729,6 +808,8 @@ pub struct AnimeItem {
     pub alt_title: Option<String>,
     pub episodes: Option<u32>,
     pub release_status: String,
+    #[serde(default)]
+    pub next_airing: Option<NextAiringEpisode>,
     pub average_score: Option<u8>,
     pub genres: Vec<String>,
     pub description_text: String,
@@ -764,6 +845,7 @@ impl AnimeItem {
             alt_title,
             episodes,
             release_status,
+            next_airing: None,
             average_score,
             genres,
             description_text,
@@ -776,6 +858,64 @@ impl AnimeItem {
         item
     }
 
+    /// Attaches next-airing schedule metadata to this [`AnimeItem`].
+    #[must_use]
+    pub const fn with_next_airing(mut self, next_airing: Option<NextAiringEpisode>) -> Self {
+        self.next_airing = next_airing;
+        self
+    }
+
+    /// Returns `true` when this anime is currently airing (`RELEASING`).
+    #[must_use]
+    pub fn is_releasing(&self) -> bool {
+        self.release_status == "RELEASING"
+    }
+
+    /// Returns the known number of aired episodes for a currently airing (`RELEASING`)
+    /// anime at `now_unix`, or `None` when not releasing or no schedule is available.
+    ///
+    /// Uses the cached `airing_at` timestamp to advance by the scheduled episode in real time
+    /// without making additional AniList API requests.
+    #[must_use]
+    pub fn aired_episodes(&self, now_unix: u64) -> Option<u32> {
+        if !self.is_releasing() {
+            return None;
+        }
+        let next = self.next_airing?;
+        let aired = if now_unix >= next.airing_at {
+            let ep = next.episode.get();
+            match self.episodes {
+                Some(total) => ep.min(total),
+                None => ep,
+            }
+        } else {
+            next.episode.get().saturating_sub(1)
+        };
+        Some(aired)
+    }
+
+    /// Returns the number of already-aired unwatched episodes for a currently airing
+    /// (`RELEASING`) anime at `now_unix`, or `None` if not releasing, schedule is missing,
+    /// or the user is caught up.
+    #[must_use]
+    pub fn unwatched_episodes(&self, now_unix: u64) -> Option<NonZeroU32> {
+        let aired = self.aired_episodes(now_unix)?;
+        NonZeroU32::new(aired.saturating_sub(self.entry.progress))
+    }
+
+    /// Returns the number of episodes behind to surface in the UI: only for currently
+    /// airing (`RELEASING`) anime in active lists (`Watching`, `Paused`, `Repeating`)
+    /// where at least one aired episode is unwatched.
+    #[must_use]
+    pub fn episodes_behind(&self, now_unix: u64) -> Option<NonZeroU32> {
+        if !matches!(
+            self.entry.status,
+            LibraryStatus::Watching | LibraryStatus::Paused | LibraryStatus::Repeating
+        ) {
+            return None;
+        }
+        self.unwatched_episodes(now_unix)
+    }
     pub fn rebuild_search_index(&mut self) {
         let genres_len: usize = self.genres.iter().map(|g| g.len() + 1).sum();
         let cap = self.title.len()
@@ -1386,6 +1526,156 @@ mod tests {
         );
         assert_eq!(
             SortField::Progress.compare_items(&a, &b, SortDirection::Desc),
+            Ordering::Less
+        );
+    }
+
+    #[test]
+    fn unwatched_episodes_respects_releasing_status_airing_time_and_active_lists() {
+        let now = 1_700_000_000u64;
+        let next = NextAiringEpisode::new(23, now + 3_600).unwrap();
+
+        let mut ongoing = sample_item(10, "Heavy Knight", None, &["Fantasy"], Some(26))
+            .with_next_airing(Some(next));
+        ongoing.release_status = "RELEASING".to_owned();
+        ongoing.entry.status = LibraryStatus::Watching;
+        ongoing.entry.progress = 21;
+
+        // Before airing_at: 22 aired, 21 watched -> 1 episode behind.
+        assert_eq!(ongoing.aired_episodes(now), Some(22));
+        assert_eq!(
+            ongoing.unwatched_episodes(now).map(NonZeroU32::get),
+            Some(1)
+        );
+        assert_eq!(ongoing.episodes_behind(now).map(NonZeroU32::get), Some(1));
+
+        // At airing_at: ep 23 airs client-side with zero API calls -> 2 episodes behind.
+        assert_eq!(ongoing.aired_episodes(now + 3_600), Some(23));
+        assert_eq!(
+            ongoing.episodes_behind(now + 3_600).map(NonZeroU32::get),
+            Some(2)
+        );
+
+        // Caught up or ahead -> None (no clutter).
+        ongoing.entry.progress = 22;
+        assert_eq!(ongoing.episodes_behind(now), None);
+        ongoing.entry.progress = 25;
+        assert_eq!(ongoing.episodes_behind(now), None);
+
+        // Active lists (Paused, Repeating) show behind; Planning/Completed/Dropped do not.
+        ongoing.entry.progress = 20;
+        for active in [
+            LibraryStatus::Watching,
+            LibraryStatus::Paused,
+            LibraryStatus::Repeating,
+        ] {
+            ongoing.entry.status = active;
+            assert_eq!(ongoing.episodes_behind(now).map(NonZeroU32::get), Some(2));
+        }
+        for inactive in [
+            LibraryStatus::Planning,
+            LibraryStatus::Completed,
+            LibraryStatus::Dropped,
+        ] {
+            ongoing.entry.status = inactive;
+            assert_eq!(ongoing.episodes_behind(now), None);
+        }
+
+        // Released / non-RELEASING anime never show unwatched badges.
+        ongoing.entry.status = LibraryStatus::Watching;
+        for non_releasing in ["FINISHED", "NOT_YET_RELEASED", "HIATUS", "CANCELLED"] {
+            ongoing.release_status = non_releasing.to_owned();
+            assert_eq!(ongoing.aired_episodes(now), None);
+            assert_eq!(ongoing.episodes_behind(now), None);
+        }
+
+        // Releasing anime without a schedule returns None rather than guessing.
+        ongoing.release_status = "RELEASING".to_owned();
+        ongoing.next_airing = None;
+        assert_eq!(ongoing.aired_episodes(now), None);
+        assert_eq!(ongoing.episodes_behind(now), None);
+
+        // Clamps aired count to total episodes if schedule exceeds known total.
+        ongoing.episodes = Some(22);
+        ongoing.next_airing = Some(next);
+        assert_eq!(ongoing.aired_episodes(now + 3_600), Some(22));
+    }
+
+    #[test]
+    fn next_airing_countdown_and_unwatched_sort_order_work_deterministically() {
+        let now = 1_700_000_000u64;
+        assert_eq!(
+            NextAiringEpisode::new(1, now + 2 * 86_400 + 5 * 3_600)
+                .unwrap()
+                .countdown_display(now)
+                .as_deref(),
+            Some("2d 5h")
+        );
+        assert_eq!(
+            NextAiringEpisode::new(1, now + 3 * 86_400)
+                .unwrap()
+                .countdown_display(now)
+                .as_deref(),
+            Some("3d")
+        );
+        assert_eq!(
+            NextAiringEpisode::new(1, now + 4 * 3_600 + 20 * 60)
+                .unwrap()
+                .countdown_display(now)
+                .as_deref(),
+            Some("4h 20m")
+        );
+        assert_eq!(
+            NextAiringEpisode::new(1, now + 45)
+                .unwrap()
+                .countdown_display(now)
+                .as_deref(),
+            Some("1m")
+        );
+        assert_eq!(
+            NextAiringEpisode::new(1, now)
+                .unwrap()
+                .countdown_display(now),
+            None
+        );
+
+        assert_eq!(
+            SortField::from_config_key("unwatched"),
+            Some(SortField::Unwatched)
+        );
+        assert_eq!(
+            SortField::from_config_key("behind"),
+            Some(SortField::Unwatched)
+        );
+
+        let mut behind_5 = sample_item(1, "Beta", None, &[], Some(24))
+            .with_next_airing(NextAiringEpisode::new(11, now + 100));
+        behind_5.release_status = "RELEASING".to_owned();
+        behind_5.entry.progress = 5; // 5 behind
+
+        let mut behind_1 = sample_item(2, "Alpha", None, &[], Some(24))
+            .with_next_airing(NextAiringEpisode::new(11, now + 100));
+        behind_1.release_status = "RELEASING".to_owned();
+        behind_1.entry.progress = 9; // 1 behind
+
+        let finished = sample_item(3, "Aardvark", None, &[], Some(12)); // finished -> None
+
+        // Desc: 5 behind < 1 behind < finished
+        assert_eq!(
+            SortField::Unwatched.compare_items_at(&behind_5, &behind_1, SortDirection::Desc, now),
+            Ordering::Less
+        );
+        assert_eq!(
+            SortField::Unwatched.compare_items_at(&behind_1, &finished, SortDirection::Desc, now),
+            Ordering::Less
+        );
+        // Asc: 1 behind < 5 behind < finished (finished stays last)
+        assert_eq!(
+            SortField::Unwatched.compare_items_at(&behind_1, &behind_5, SortDirection::Asc, now),
+            Ordering::Less
+        );
+        assert_eq!(
+            SortField::Unwatched.compare_items_at(&behind_5, &finished, SortDirection::Asc, now),
             Ordering::Less
         );
     }

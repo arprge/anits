@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::{
-    AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, ScoreFormat,
-    ScoreRaw, ScoreUpdate, clean_description,
+    AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, NextAiringEpisode,
+    ScoreFormat, ScoreRaw, ScoreUpdate, clean_description,
 };
 
 pub const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co";
@@ -59,6 +59,10 @@ query ($username: String!, $chunk: Int!, $perChunk: Int!) {
           episodes
           description(asHtml: false)
           status
+          nextAiringEpisode {
+            episode
+            airingAt
+          }
           averageScore
           genres
           coverImage {
@@ -571,10 +575,18 @@ struct MediaNode {
     episodes: Option<u32>,
     description: Option<String>,
     status: Option<String>,
+    next_airing_episode: Option<NextAiringEpisodeNode>,
     average_score: Option<u8>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     genres: Vec<String>,
     cover_image: Option<CoverImageNode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NextAiringEpisodeNode {
+    episode: Option<NonZeroU32>,
+    airing_at: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -657,6 +669,12 @@ fn merge_library_chunk(
 
             let (title, alt_title) = resolve_titles(media.title);
             let cover_url = media.cover_image.and_then(|c| c.large.or(c.medium));
+            let next_airing = media.next_airing_episode.and_then(|node| {
+                Some(NextAiringEpisode {
+                    episode: node.episode?,
+                    airing_at: node.airing_at?,
+                })
+            });
 
             let item = AnimeItem::new(
                 media_id,
@@ -675,7 +693,8 @@ fn merge_library_chunk(
                     progress: raw_entry.progress.unwrap_or(0),
                     score: raw_entry.score.and_then(ScoreRaw::from_api_raw),
                 },
-            );
+            )
+            .with_next_airing(next_airing);
 
             grouped[status.index()].push(item);
         }
@@ -746,6 +765,7 @@ mod tests {
                         "episodes": null,
                         "description": null,
                         "status": "RELEASING",
+                        "nextAiringEpisode": { "episode": 1125, "airingAt": 1732888800 },
                         "averageScore": null,
                         "genres": ["Action"],
                         "coverImage": null
@@ -766,6 +786,7 @@ mod tests {
         let watching = lib.items_for(LibraryStatus::Watching);
 
         assert_eq!(watching[0].title, "Sousou no Frieren");
+        assert_eq!(watching[0].next_airing, None);
         assert_eq!(
             watching[0].alt_title.as_deref(),
             Some("Frieren: Beyond Journey's End")
@@ -778,6 +799,12 @@ mod tests {
         );
 
         assert_eq!(watching[1].title, "One Piece");
+        assert_eq!(
+            watching[1].next_airing,
+            NextAiringEpisode::new(1125, 1_732_888_800)
+        );
+        assert!(FULL_LIBRARY_QUERY.contains("nextAiringEpisode"));
+        assert!(!FULL_LIBRARY_QUERY.contains("timeUntilAiring"));
         assert_eq!(watching[1].alt_title.as_deref(), Some("ONE PIECE"));
         assert_eq!(watching[1].episodes, None);
         assert_eq!(watching[1].entry.score, None);

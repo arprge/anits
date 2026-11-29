@@ -15,3 +15,6 @@ skills-lock.json
 .env
 .env.*
 !.env.example
+
+# local notes
+todo.md

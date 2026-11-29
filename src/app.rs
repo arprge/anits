@@ -1,7 +1,9 @@
 //! Application state machine, optimistic mutation reconciliation, and async event loop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+use crate::current_unix_secs;
 
 use crossterm::event::{
     Event as CrosstermEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
@@ -15,8 +17,8 @@ use tokio::sync::mpsc;
 
 use crate::api::{AnilistClient, AnilistError, RateLimitInfo};
 use crate::cache::{
-    CoverCache, CoverLoaded, CoverLoader, load_library_snapshot, remove_library_snapshot,
-    save_library_snapshot,
+    CoverCache, CoverLoaded, CoverLoader, cover_filename, load_library_snapshot, prune_cover_cache,
+    remove_library_snapshot, save_library_snapshot,
 };
 use crate::config::{
     ANILIST_OAUTH_PIN, AppConfig, AuthSession, ScoreFormatPreference, ThemePalette, cache_dir,
@@ -347,6 +349,7 @@ pub struct AppState {
     active_mutations: HashMap<MediaId, u64>,
     progress_rollback_base: HashMap<MediaId, u32>,
     clear_rating_input_on_edit: bool,
+    next_airing_refresh_at: Option<u64>,
 }
 
 impl AppState {
@@ -421,6 +424,7 @@ impl AppState {
             active_mutations: HashMap::new(),
             progress_rollback_base: HashMap::new(),
             clear_rating_input_on_edit: false,
+            next_airing_refresh_at: None,
         }
     }
 
@@ -518,13 +522,18 @@ impl AppState {
             }
             field => {
                 let direction = self.sort_direction;
+                let now_unix = if field == SortField::Unwatched {
+                    current_unix_secs()
+                } else {
+                    0
+                };
                 let library = &self.library;
                 self.visible_rows.sort_by(|&(status_a, idx_a), &(status_b, idx_b)| {
                     match (
                         library.items_for(status_a).get(idx_a),
                         library.items_for(status_b).get(idx_b),
                     ) {
-                        (Some(a), Some(b)) => field.compare_items(a, b, direction),
+                        (Some(a), Some(b)) => field.compare_items_at(a, b, direction, now_unix),
                         _ => status_a
                             .index()
                             .cmp(&status_b.index())
@@ -580,6 +589,7 @@ impl AppState {
                 self.pending_reencode = None;
                 self.active_mutations.clear();
                 self.progress_rollback_base.clear();
+                self.next_airing_refresh_at = None;
                 self.screen = Screen::Library;
                 self.focus = FocusPane::Table;
                 self.active_status = LibraryStatus::Watching;
@@ -620,6 +630,7 @@ impl AppState {
                 }
                 library.rebuild_search_indexes();
                 self.library = library;
+                self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
                 self.ensure_covers_commands()
             }
@@ -674,7 +685,18 @@ impl AppState {
                     }
                 }
 
+                for status in LibraryStatus::ALL {
+                    for item in library.items_for(status) {
+                        if let Some(prev) = self.library.get(item.id) {
+                            if prev.cover_url != item.cover_url {
+                                let _ = self.cover_cache.take(item.id);
+                            }
+                        }
+                    }
+                }
+
                 self.library = library;
+                self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
 
                 if let Some(prev_id) = prev_selected_id {
@@ -743,6 +765,7 @@ impl AppState {
                     }
                 }
 
+                self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
                 if let Some(prev_id) = prev_selected_id {
                     self.select_media_id_if_visible(prev_id);
@@ -768,6 +791,7 @@ impl AppState {
                 if self.active_mutations.get(&media_id).copied() == Some(rollback.seq()) {
                     self.active_mutations.remove(&media_id);
                     self.progress_rollback_base.remove(&media_id);
+                    self.recompute_next_airing_refresh(current_unix_secs());
                     self.set_toast("Removed from library.".to_owned(), ToastLevel::Success);
                     return vec![AppCommand::SaveSnapshot];
                 }
@@ -838,6 +862,19 @@ impl AppState {
                 if let Some(toast) = &self.toast {
                     if Instant::now() >= toast.expires_at {
                         self.toast = None;
+                    }
+                }
+                if let Some(refresh_at) = self.next_airing_refresh_at {
+                    let now = current_unix_secs();
+                    if now >= refresh_at {
+                        self.recompute_next_airing_refresh(now);
+                        if self.sort_field == SortField::Unwatched {
+                            let prev_selected_id = self.selected_item().map(|item| item.id);
+                            self.rebuild_visible_rows();
+                            if let Some(prev_id) = prev_selected_id {
+                                self.select_media_id_if_visible(prev_id);
+                            }
+                        }
                     }
                 }
                 Vec::new()
@@ -1965,6 +2002,21 @@ impl AppState {
         }
     }
 
+    fn recompute_next_airing_refresh(&mut self, now_unix: u64) {
+        self.next_airing_refresh_at = [
+            LibraryStatus::Watching,
+            LibraryStatus::Paused,
+            LibraryStatus::Repeating,
+        ]
+        .into_iter()
+        .flat_map(|status| self.library.items_for(status))
+        .filter(|item| item.is_releasing())
+        .filter_map(|item| item.next_airing)
+        .map(|next| next.airing_at)
+        .filter(|&airing_at| airing_at > now_unix)
+        .min();
+    }
+
     fn next_mutation_seq(&mut self) -> u64 {
         self.next_mutation_seq = self.next_mutation_seq.wrapping_add(1);
         self.next_mutation_seq
@@ -2104,12 +2156,22 @@ pub async fn run_app<B: Backend>(
         while let Some(op) = persist_rx.recv().await {
             match op {
                 PersistOp::SaveSnapshot { username, library } => {
+                    let active_covers: HashSet<String> = LibraryStatus::ALL
+                        .into_iter()
+                        .flat_map(|status| library.items_for(status))
+                        .filter_map(|item| {
+                            item.cover_url
+                                .as_deref()
+                                .map(|url| cover_filename(item.id, url))
+                        })
+                        .collect();
                     let _ = save_library_snapshot(
                         persist_cache_dir.clone(),
                         username,
                         library,
                     )
                     .await;
+                    prune_cover_cache(&persist_cache_dir.join("covers"), &active_covers).await;
                 }
                 PersistOp::RemoveSnapshot { username } => {
                     let dir = persist_cache_dir.clone();
@@ -2249,12 +2311,16 @@ pub async fn run_app<B: Backend>(
             _ = tick.tick() => {
                 let had_toast = state.toast.is_some();
                 let was_syncing = state.syncing;
+                let prev_airing_refresh = state.next_airing_refresh_at;
                 let cmds = state.apply_event(AppEvent::Tick);
                 if execute_commands(&mut state, &mut ctx, cmds) {
                     should_quit = true;
                 }
                 flush_expired_progress(&state, &mut ctx);
-                if was_syncing || (had_toast && state.toast.is_none()) {
+                if was_syncing
+                    || (had_toast && state.toast.is_none())
+                    || state.next_airing_refresh_at != prev_airing_refresh
+                {
                     needs_redraw = true;
                 }
             }
@@ -3600,5 +3666,78 @@ mod tests {
         assert!(!is_snapshot_fresh(1_700_000_000, 1_700_000_120));
         // Future clock skew is treated as stale.
         assert!(!is_snapshot_fresh(1_700_000_050, 1_700_000_000));
+    }
+
+    #[test]
+    fn airing_schedule_tracks_next_refresh_and_optimistic_progress_updates_unwatched() {
+        use std::num::NonZeroU32;
+        use crate::domain::NextAiringEpisode;
+
+        let now = current_unix_secs();
+        let soon_airing = now + 120;
+        let later_airing = now + 3_600;
+
+        let mut ongoing_a =
+            sample_item(10, "Show A", None, LibraryStatus::Watching, 4, Some(12), None)
+                .with_next_airing(NextAiringEpisode::new(7, soon_airing));
+        ongoing_a.release_status = "RELEASING".to_owned();
+
+        let mut ongoing_b =
+            sample_item(20, "Show B", None, LibraryStatus::Watching, 5, Some(12), None)
+                .with_next_airing(NextAiringEpisode::new(7, later_airing));
+        ongoing_b.release_status = "RELEASING".to_owned();
+
+        let finished = sample_item(30, "Show C", None, LibraryStatus::Watching, 1, Some(12), None);
+
+        let mut map = HashMap::new();
+        map.insert(
+            LibraryStatus::Watching,
+            vec![finished, ongoing_b, ongoing_a],
+        );
+        let library = LibraryCollection::from_lists(map);
+
+        let mut state = authenticated_state(LibraryCollection::default());
+        let epoch = state.session_epoch();
+        state.apply_event(AppEvent::LibraryLoaded {
+            epoch,
+            library,
+            rate_limit: RateLimitInfo::default(),
+        });
+
+        // Tracks earliest upcoming airing_at across active releasing shows.
+        assert_eq!(state.next_airing_refresh_at, Some(soon_airing));
+
+        // Sort by Unwatched Desc: Show A (2 behind) -> Show B (1 behind) -> Show C (finished).
+        state.sort_field = SortField::Unwatched;
+        state.sort_direction = SortDirection::Desc;
+        state.rebuild_visible_rows();
+        assert_eq!(state.visible_items()[0].id, media_id(10));
+        assert_eq!(state.visible_items()[1].id, media_id(20));
+        assert_eq!(state.visible_items()[2].id, media_id(30));
+
+        // Optimistic `+` immediately reduces episodes_behind from 2 -> 1 without waiting for API.
+        state.table_selected = 0;
+        assert_eq!(
+            state
+                .selected_item()
+                .unwrap()
+                .episodes_behind(now)
+                .map(NonZeroU32::get),
+            Some(2)
+        );
+        let _ = state.handle_key(key(KeyCode::Char('+')));
+        assert_eq!(
+            state
+                .selected_item()
+                .unwrap()
+                .episodes_behind(now)
+                .map(NonZeroU32::get),
+            Some(1)
+        );
+
+        // Simulate airing boundary passing on Tick: next_airing_refresh_at recomputes.
+        state.next_airing_refresh_at = Some(now.saturating_sub(1));
+        state.apply_event(AppEvent::Tick);
+        assert_eq!(state.next_airing_refresh_at, Some(soon_airing));
     }
 }

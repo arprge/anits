@@ -1,6 +1,9 @@
 //! Immediate-mode terminal UI rendering for `anits`.
 
 use std::borrow::Cow;
+use std::num::NonZeroU32;
+
+use crate::current_unix_secs;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -51,6 +54,7 @@ struct LibraryOverview {
     episodes_watched: u64,
     rated_count: usize,
     mean_avg_score: Option<u8>,
+    unwatched_episodes: u32,
 }
 
 struct LibraryView<'a> {
@@ -73,6 +77,7 @@ struct LibraryView<'a> {
     rate_limit: RateLimitInfo,
     score_format: ScoreFormat,
     toast: Option<(&'a str, &'a ToastLevel)>,
+    now_unix: u64,
     visible_items: &'a [&'a AnimeItem],
     selected_item: Option<&'a AnimeItem>,
 }
@@ -104,6 +109,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
         Screen::Library => {
             let palette = state.palette;
             let score_format = state.effective_score_format();
+            let now_unix = current_unix_secs();
             let mut table_offset = state.table_offset;
             let (cover_target, selected_status, selected_score) = {
                 let mut counts = [0usize; 6];
@@ -112,6 +118,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 let mut rated_count = 0usize;
                 let mut avg_score_sum = 0u64;
                 let mut avg_score_count = 0u64;
+                let mut unwatched_episodes = 0u32;
 
                 for status in LibraryStatus::ALL {
                     let items = state.library.items_for(status);
@@ -126,6 +133,9 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                             avg_score_sum += u64::from(avg);
                             avg_score_count += 1;
                         }
+                        if let Some(behind) = item.episodes_behind(now_unix) {
+                            unwatched_episodes = unwatched_episodes.saturating_add(behind.get());
+                        }
                     }
                 }
 
@@ -135,6 +145,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                     rated_count,
                     mean_avg_score: (avg_score_count > 0)
                         .then(|| (avg_score_sum / avg_score_count) as u8),
+                    unwatched_episodes,
                 };
 
                 let visible_items = state.visible_items();
@@ -163,6 +174,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                     rate_limit: state.rate_limit,
                     score_format,
                     toast,
+                    now_unix,
                     visible_items: &visible_items,
                     selected_item,
                 };
@@ -615,14 +627,14 @@ fn render_library_base(
             .areas(padded_body);
 
             let cover_target =
-                render_left_workspace(frame, root.width, content_area, view, table_offset);
+                render_left_workspace(frame, content_area, view, table_offset);
             render_sidebar(frame, sidebar_area, view);
             cover_target
         } else {
             let [strip_area, content_area] =
                 Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(padded_body);
             render_compact_strip(frame, strip_area, view);
-            render_left_workspace(frame, root.width, content_area, view, table_offset)
+            render_left_workspace(frame, content_area, view, table_offset)
         }
     } else {
         None
@@ -634,7 +646,6 @@ fn render_library_base(
 
 fn render_left_workspace(
     frame: &mut Frame<'_>,
-    total_width: u16,
     content_area: Rect,
     view: &LibraryView<'_>,
     table_offset: &mut usize,
@@ -651,7 +662,7 @@ fn render_left_workspace(
     ])
     .areas(content_area);
 
-    let cover_target = render_details_base(frame, total_width, details_area, view);
+    let cover_target = render_details_base(frame, details_area, view);
     render_anime_table(frame, table_area, view, table_offset);
     cover_target
 }
@@ -989,7 +1000,7 @@ fn render_sidebar_overview(
         .mean_avg_score
         .map_or_else(|| "—".to_owned(), |s| format!("{s}%"));
 
-    let lines = vec![
+    let mut lines = vec![
         Line::raw(""),
         Line::styled(
             "  OVERVIEW",
@@ -1002,6 +1013,23 @@ fn render_sidebar_overview(
         stat_row("Rated", overview.rated_count.to_string()),
         stat_row("Mean Score", mean_text),
     ];
+
+    if overview.unwatched_episodes > 0 && area.height >= 7 {
+        let label = "Unwatched";
+        let value = overview.unwatched_episodes.to_string();
+        let pad = width.saturating_sub(2 + label.len() + value.len());
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(label, Style::default().fg(palette.muted)),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(
+                value,
+                Style::default()
+                    .fg(palette.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
 
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -1215,7 +1243,7 @@ fn render_anime_table(
             vec![
                 Constraint::Min(20),
                 Constraint::Length(10),
-                Constraint::Length(10),
+                Constraint::Length(12),
                 Constraint::Length(5),
                 Constraint::Length(5),
                 Constraint::Length(14),
@@ -1225,7 +1253,7 @@ fn render_anime_table(
             Row::new(["Title", "Progress", "Rate", "Avg", "Airing"]).style(header_style),
             vec![
                 Constraint::Min(22),
-                Constraint::Length(10),
+                Constraint::Length(12),
                 Constraint::Length(5),
                 Constraint::Length(5),
                 Constraint::Length(16),
@@ -1235,7 +1263,7 @@ fn render_anime_table(
             Row::new(["Title", "Progress", "Rate", "Avg"]).style(header_style),
             vec![
                 Constraint::Min(14),
-                Constraint::Length(10),
+                Constraint::Length(12),
                 Constraint::Length(5),
                 Constraint::Length(5),
             ],
@@ -1244,67 +1272,68 @@ fn render_anime_table(
             Row::new(["Title", "Progress", "Rate"]).style(header_style),
             vec![
                 Constraint::Min(10),
-                Constraint::Length(9),
+                Constraint::Length(11),
                 Constraint::Length(5),
             ],
         ),
     };
 
+    let selected = view
+        .table_selected
+        .min(view.visible_items.len().saturating_sub(1));
+
     let mut rows = Vec::with_capacity(view.visible_items.len());
-    for item in view.visible_items {
+    for (idx, item) in view.visible_items.iter().enumerate() {
+        let is_selected_focused = is_focused && idx == selected;
         let title_cell: Cow<'_, str> =
             if show_all_lists && !matches!(mode, TableLayoutMode::WideWithList) {
                 Cow::Owned(format!("{} [{}]", item.title, item.entry.status.label()))
             } else {
                 Cow::Borrowed(item.title.as_str())
             };
-        let progress = format_table_progress(item);
+        let behind = item.episodes_behind(view.now_unix);
+        let progress = progress_cell(item, behind, is_selected_focused, palette);
         let rating_cell = rating_cell(item.entry.score, view.score_format, palette);
 
         let row = match mode {
             TableLayoutMode::WideWithList => {
-                let status_str = item.release_status_display();
+                let airing = airing_cell(item, behind, is_selected_focused, palette);
                 let avg = format_avg_score(item.average_score);
                 Row::new([
                     Cell::from(title_cell),
                     Cell::from(item.entry.status.label())
                         .style(Style::default().fg(palette.secondary)),
-                    Cell::from(progress),
+                    progress,
                     rating_cell,
                     Cell::from(avg),
-                    Cell::from(status_str).style(Style::default().fg(palette.muted)),
+                    airing,
                 ])
             }
             TableLayoutMode::Wide => {
-                let status_str = item.release_status_display();
+                let airing = airing_cell(item, behind, is_selected_focused, palette);
                 let avg = format_avg_score(item.average_score);
                 Row::new([
                     Cell::from(title_cell),
-                    Cell::from(progress),
+                    progress,
                     rating_cell,
                     Cell::from(avg),
-                    Cell::from(status_str).style(Style::default().fg(palette.muted)),
+                    airing,
                 ])
             }
             TableLayoutMode::Medium => {
                 let avg = format_avg_score(item.average_score);
                 Row::new([
                     Cell::from(title_cell),
-                    Cell::from(progress),
+                    progress,
                     rating_cell,
                     Cell::from(avg),
                 ])
             }
-            TableLayoutMode::Compact => {
-                Row::new([Cell::from(title_cell), Cell::from(progress), rating_cell])
-            }
+            TableLayoutMode::Compact => Row::new([Cell::from(title_cell), progress, rating_cell]),
         };
         rows.push(row);
     }
 
-    let selected = view
-        .table_selected
-        .min(view.visible_items.len().saturating_sub(1));
     let mut table_state = TableState::default()
         .with_selected(Some(selected))
         .with_offset(*table_offset);
@@ -1335,6 +1364,61 @@ fn format_table_progress(item: &AnimeItem) -> String {
     }
 }
 
+fn progress_cell<'a>(
+    item: &AnimeItem,
+    behind: Option<NonZeroU32>,
+    is_selected_focused: bool,
+    palette: ThemePalette,
+) -> Cell<'a> {
+    let base = format_table_progress(item);
+    let Some(unwatched) = behind else {
+        return Cell::from(base);
+    };
+    let badge_style = if is_selected_focused {
+        Style::default().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+            .fg(palette.accent)
+            .add_modifier(Modifier::BOLD)
+    };
+    Cell::from(Line::from(vec![
+        Span::raw(base),
+        Span::styled(format!(" +{unwatched}"), badge_style),
+    ]))
+}
+
+fn airing_cell<'a>(
+    item: &AnimeItem,
+    behind: Option<NonZeroU32>,
+    is_selected_focused: bool,
+    palette: ThemePalette,
+) -> Cell<'a> {
+    if let Some(unwatched) = behind {
+        let label = if unwatched.get() == 1 {
+            Cow::Borrowed("1 ep behind")
+        } else {
+            Cow::Owned(format!("{unwatched} eps behind"))
+        };
+        let style = if is_selected_focused {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD)
+        };
+        return Cell::from(label).style(style);
+    }
+
+    let style = if is_selected_focused {
+        Style::default()
+    } else if item.is_releasing() {
+        Style::default().fg(palette.secondary)
+    } else {
+        Style::default().fg(palette.muted)
+    };
+    Cell::from(item.release_status_display()).style(style)
+}
+
 fn rating_cell<'a>(
     score: Option<ScoreRaw>,
     format: ScoreFormat,
@@ -1360,7 +1444,6 @@ fn format_avg_score(avg: Option<u8>) -> Cow<'static, str> {
 
 fn render_details_base(
     frame: &mut Frame<'_>,
-    total_width: u16,
     area: Rect,
     view: &LibraryView<'_>,
 ) -> Option<(MediaId, Rect)> {
@@ -1415,7 +1498,7 @@ fn render_details_base(
         return None;
     };
 
-    let (cover_area, info_area) = split_details_area(total_width, inner);
+    let (cover_area, info_area) = split_details_area(inner);
     render_details_info(
         frame,
         info_area,
@@ -1423,6 +1506,7 @@ fn render_details_base(
         palette,
         view.description_scroll,
         view.score_format,
+        view.now_unix,
     );
 
     if cover_area.width > 0 && cover_area.height > 0 {
@@ -1432,18 +1516,39 @@ fn render_details_base(
     }
 }
 
-fn split_details_area(total_width: u16, inner: Rect) -> (Rect, Rect) {
-    if total_width >= 62 && inner.width >= 34 && inner.height >= 5 {
-        let raw_cover = ((u32::from(inner.width) * 22) / 100) as u16;
-        let max_cover = inner.width.saturating_sub(24);
-        let cover_w = raw_cover.clamp(10, 26).min(max_cover);
+fn split_details_area(inner: Rect) -> (Rect, Rect) {
+    if inner.width >= 36 && inner.height >= 5 {
+        let v_pad = u16::from(inner.height >= 7);
+        let avail_h = inner.height.saturating_sub(v_pad * 2);
+
+        // Anime covers are ~2:3 portrait (~0.70 w/h) and terminal cells are ~1:2 (0.50 w/h),
+        // so a poster filling `avail_h` rows spans roughly `avail_h * 3 / 2` columns.
+        let ideal_w = ((u32::from(avail_h) * 3) / 2) as u16;
+        let max_by_info = inner.width.saturating_sub(26);
+        let max_by_ratio = ((u32::from(inner.width) * 34) / 100) as u16;
+        let max_cover = max_by_info.min(max_by_ratio).min(28);
+        let cover_w = ideal_w.min(max_cover);
+
         if cover_w >= 8 {
-            let [cover_area, _gap, info_area] = Layout::horizontal([
+            // Keep vertical breathing room from the top border and center the cover box
+            // whenever width-clamped so the image never sits jammed against the top edge.
+            let max_h_for_width = ((u32::from(cover_w) * 3) / 4).max(5) as u16;
+            let cover_h = avail_h.min(max_h_for_width);
+            let y_offset = inner.height.saturating_sub(cover_h) / 2;
+
+            let [cover_col, _gap, info_area] = Layout::horizontal([
                 Constraint::Length(cover_w),
                 Constraint::Length(2),
                 Constraint::Min(1),
             ])
             .areas(inner);
+
+            let cover_area = Rect::new(
+                cover_col.x,
+                cover_col.y.saturating_add(y_offset),
+                cover_col.width,
+                cover_h,
+            );
             return (cover_area, info_area);
         }
     }
@@ -1457,6 +1562,7 @@ fn render_details_info(
     palette: ThemePalette,
     description_scroll: u16,
     score_format: ScoreFormat,
+    now_unix: u64,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -1478,22 +1584,51 @@ fn render_details_info(
     let progress_text = item.progress_display();
     let release_status = item.release_status_display();
     let avg_score = format_avg_score(item.average_score);
+    let behind = item.episodes_behind(now_unix);
 
-    let stats_line = Line::from(vec![
-        Span::styled(
-            progress_text.as_str(),
+    let mut stats_spans = Vec::with_capacity(9);
+    stats_spans.push(Span::styled(
+        progress_text.as_str(),
+        Style::default()
+            .fg(palette.text)
+            .add_modifier(Modifier::BOLD),
+    ));
+    if let Some(unwatched) = behind {
+        let behind_label = if unwatched.get() == 1 {
+            Cow::Borrowed("1 episode behind")
+        } else {
+            Cow::Owned(format!("{unwatched} episodes behind"))
+        };
+        stats_spans.push(Span::styled("  ·  ", Style::default().fg(palette.border)));
+        stats_spans.push(Span::styled(
+            behind_label,
             Style::default()
-                .fg(palette.text)
+                .fg(palette.accent)
                 .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  ·  ", Style::default().fg(palette.border)),
-        Span::styled(release_status.as_ref(), Style::default().fg(palette.secondary)),
-        Span::styled("  ·  ", Style::default().fg(palette.border)),
-        Span::styled(
-            format!("{avg_score} avg"),
-            Style::default().fg(palette.muted),
-        ),
-    ]);
+        ));
+    }
+    stats_spans.push(Span::styled("  ·  ", Style::default().fg(palette.border)));
+    stats_spans.push(Span::styled(
+        release_status.as_ref(),
+        Style::default().fg(palette.secondary),
+    ));
+    if behind.is_none() && item.is_releasing() {
+        if let Some(next) = item.next_airing {
+            if let Some(countdown) = next.countdown_display(now_unix) {
+                stats_spans.push(Span::styled("  ·  ", Style::default().fg(palette.border)));
+                stats_spans.push(Span::styled(
+                    format!("Ep {} in {countdown}", next.episode),
+                    Style::default().fg(palette.muted),
+                ));
+            }
+        }
+    }
+    stats_spans.push(Span::styled("  ·  ", Style::default().fg(palette.border)));
+    stats_spans.push(Span::styled(
+        format!("{avg_score} avg"),
+        Style::default().fg(palette.muted),
+    ));
+    let stats_line = Line::from(stats_spans);
 
     let genres_text = if item.genres.is_empty() {
         "No genres listed".to_owned()
@@ -1793,7 +1928,7 @@ fn render_sort_picker_modal(
     palette: ThemePalette,
     ctx: &ModalContext<'_>,
 ) {
-    let popup = centered_rect(root, 42, 10);
+    let popup = centered_rect(root, 42, 11);
     frame.render_widget(Clear, popup);
 
     let block = Block::bordered()
@@ -2439,6 +2574,7 @@ mod tests {
                 episodes_watched: 1112,
                 rated_count: 9,
                 mean_avg_score: Some(86),
+                unwatched_episodes: 0,
             },
             active_status: LibraryStatus::Watching,
             focus: &FocusPane::Table,
@@ -2459,6 +2595,7 @@ mod tests {
             },
             score_format: ScoreFormat::Point10Decimal,
             toast: None,
+            now_unix: 1_700_000_000,
             visible_items: &items,
             selected_item: Some(&item1),
         };
@@ -2537,6 +2674,7 @@ mod tests {
                 episodes_watched: 120,
                 rated_count: 5,
                 mean_avg_score: Some(82),
+                unwatched_episodes: 0,
             },
             active_status: LibraryStatus::Watching,
             focus: &FocusPane::Details,
@@ -2557,6 +2695,7 @@ mod tests {
             },
             score_format: ScoreFormat::Point3,
             toast: None,
+            now_unix: 1_700_000_000,
             visible_items: &items,
             selected_item: Some(&item1),
         };
@@ -2597,6 +2736,7 @@ mod tests {
                 episodes_watched: 0,
                 rated_count: 0,
                 mean_avg_score: None,
+                unwatched_episodes: 0,
             },
             active_status: LibraryStatus::Planning,
             focus: &FocusPane::Table,
@@ -2613,6 +2753,7 @@ mod tests {
             rate_limit: RateLimitInfo::default(),
             score_format: ScoreFormat::Point10Decimal,
             toast: None,
+            now_unix: 1_700_000_000,
             visible_items: &[],
             selected_item: None,
         };
@@ -2785,6 +2926,7 @@ mod tests {
         assert!(sort_buf.contains("My Rating  (↓) ✓"));
         assert!(sort_buf.contains("Average Score"));
         assert!(sort_buf.contains("Episode Progress"));
+        assert!(sort_buf.contains("Unwatched Episodes"));
     }
 
     #[test]
@@ -2807,6 +2949,7 @@ mod tests {
                     episodes_watched: 0,
                     rated_count: 0,
                     mean_avg_score: None,
+                    unwatched_episodes: 0,
                 },
                 active_status: LibraryStatus::Watching,
                 focus: &FocusPane::Table,
@@ -2823,6 +2966,7 @@ mod tests {
                 rate_limit: RateLimitInfo::default(),
                 score_format: ScoreFormat::Point10Decimal,
                 toast: Some((msg, &level)),
+                now_unix: 1_700_000_000,
                 visible_items: &[],
                 selected_item: None,
             };
@@ -2982,6 +3126,7 @@ mod tests {
                     episodes_watched: 1,
                     rated_count: 0,
                     mean_avg_score: None,
+                    unwatched_episodes: 0,
                 },
                 active_status: LibraryStatus::Watching,
                 focus: &FocusPane::Sidebar,
@@ -2998,6 +3143,7 @@ mod tests {
                 rate_limit: RateLimitInfo::default(),
                 score_format: ScoreFormat::Point10Decimal,
                 toast: None,
+                now_unix: 1_700_000_000,
                 visible_items: &items,
                 selected_item: Some(&item),
             };
@@ -3135,5 +3281,253 @@ mod tests {
         state.table_selected = 13;
         terminal.draw(|f| super::render(f, &mut state)).unwrap();
         assert_eq!(state.table_offset, offset_at_bottom);
+    }
+
+    #[test]
+    fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime() {
+        use crate::domain::NextAiringEpisode;
+
+        let now = 1_700_000_000u64;
+        let palette = ThemePalette::from_name("anilist");
+
+        // Ongoing, 1 ep behind (22 aired, 21 watched)
+        let mut ongoing_behind_1 = make_item(
+            1,
+            "The Exiled Heavy Knight",
+            None,
+            LibraryStatus::Watching,
+            21,
+            Some(26),
+            None,
+        )
+        .with_next_airing(NextAiringEpisode::new(23, now + 86_400));
+        ongoing_behind_1.release_status = "RELEASING".to_owned();
+
+        // Ongoing, 3 eps behind (10 aired, 7 watched)
+        let mut ongoing_behind_3 = make_item(
+            2,
+            "Seasonal Action",
+            None,
+            LibraryStatus::Watching,
+            7,
+            Some(12),
+            None,
+        )
+        .with_next_airing(NextAiringEpisode::new(11, now + 86_400));
+        ongoing_behind_3.release_status = "RELEASING".to_owned();
+
+        // Ongoing, caught up (5 aired, 5 watched, ep 6 in 2d 5h)
+        let mut ongoing_caught_up = make_item(
+            3,
+            "Caught Up Show",
+            None,
+            LibraryStatus::Watching,
+            5,
+            Some(12),
+            None,
+        )
+        .with_next_airing(NextAiringEpisode::new(6, now + 2 * 86_400 + 5 * 3_600));
+        ongoing_caught_up.release_status = "RELEASING".to_owned();
+
+        // Finished anime with incomplete progress (must NOT show behind badge!)
+        let finished_anime = make_item(
+            4,
+            "Frieren",
+            None,
+            LibraryStatus::Watching,
+            12,
+            Some(28),
+            ScoreRaw::new(95),
+        );
+
+        let items = [
+            &ongoing_behind_1,
+            &ongoing_behind_3,
+            &ongoing_caught_up,
+            &finished_anime,
+        ];
+
+        // Wide layout (140x45) with ongoing_behind_1 selected
+        let view = LibraryView {
+            palette,
+            username: Some("nkaet"),
+            counts: [4, 0, 0, 0, 0, 0],
+            overview: LibraryOverview {
+                total_titles: 4,
+                episodes_watched: 45,
+                rated_count: 1,
+                mean_avg_score: Some(91),
+                unwatched_episodes: 4,
+            },
+            active_status: LibraryStatus::Watching,
+            focus: &FocusPane::Table,
+            sidebar_index: 0,
+            table_selected: 0,
+            filter_query: "",
+            filter_active: false,
+            filter_scope: &FilterScope::CurrentList,
+            sort_field: SortField::Updated,
+            sort_direction: SortDirection::Desc,
+            description_scroll: 0,
+            syncing: false,
+            sync_tick: 0,
+            rate_limit: RateLimitInfo::default(),
+            score_format: ScoreFormat::Point10Decimal,
+            toast: None,
+            now_unix: now,
+            visible_items: &items,
+            selected_item: Some(&ongoing_behind_1),
+        };
+
+        let mut terminal = Terminal::new(TestBackend::new(140, 45)).unwrap();
+        let mut table_offset = 0;
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_library_base(f, area, &view, &mut table_offset);
+            })
+            .unwrap();
+        let wide_buf = buffer_to_string(terminal.backend());
+        assert!(wide_buf.contains("1 episode behind"));
+        assert!(wide_buf.contains("21 / 26 +1"));
+        assert!(wide_buf.contains("1 ep behind"));
+        assert!(wide_buf.contains("7 / 12 +3"));
+        assert!(wide_buf.contains("3 eps behind"));
+        assert!(wide_buf.contains("Unwatched"));
+        // Finished row has no "+N" or "behind" badge.
+        assert!(wide_buf.contains("12 / 28"));
+        assert!(!wide_buf.contains("12 / 28 +"));
+
+        // Selecting caught-up ongoing anime shows next episode countdown in Spotlight, no "behind".
+        let caught_up_view = LibraryView {
+            table_selected: 2,
+            selected_item: Some(&ongoing_caught_up),
+            ..view
+        };
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_library_base(f, area, &caught_up_view, &mut table_offset);
+            })
+            .unwrap();
+        let caught_up_buf = buffer_to_string(terminal.backend());
+        assert!(caught_up_buf.contains("Ep 6 in 2d 5h"));
+        assert!(!caught_up_buf.contains("episode behind"));
+        assert!(!caught_up_buf.contains("episodes behind"));
+
+        // Selecting finished anime shows no "behind" or countdown in Spotlight.
+        let finished_view = LibraryView {
+            table_selected: 3,
+            selected_item: Some(&finished_anime),
+            ..view
+        };
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_library_base(f, area, &finished_view, &mut table_offset);
+            })
+            .unwrap();
+        let finished_buf = buffer_to_string(terminal.backend());
+        assert!(finished_buf.contains("Ep 12 / 28"));
+        assert!(!finished_buf.contains("episode behind"));
+        assert!(!finished_buf.contains("episodes behind"));
+
+        // Narrow layout (60x20) still shows compact "+1" in Progress and "1 episode behind" in Spotlight.
+        let mut narrow_term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let mut narrow_offset = 0;
+        narrow_term
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_library_base(f, area, &view, &mut narrow_offset);
+            })
+            .unwrap();
+        let narrow_buf = buffer_to_string(narrow_term.backend());
+        assert!(narrow_buf.contains("21 / 26 +1"));
+        assert!(narrow_buf.contains("1 episode behind"));
+    }
+
+    #[test]
+    fn cover_area_displays_at_55_cols_grows_at_78_cols_and_has_top_margin() {
+        let palette = ThemePalette::from_name("anilist");
+        let item = make_item(
+            154587,
+            "Frieren",
+            None,
+            LibraryStatus::Watching,
+            12,
+            Some(28),
+            None,
+        );
+        let items = [&item];
+
+        let measure_cover = |w: u16, h: u16| -> Option<Rect> {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let view = LibraryView {
+                palette,
+                username: Some("nkaet"),
+                counts: [1, 0, 0, 0, 0, 0],
+                overview: LibraryOverview {
+                    total_titles: 1,
+                    episodes_watched: 12,
+                    rated_count: 0,
+                    mean_avg_score: Some(91),
+                    unwatched_episodes: 0,
+                },
+                active_status: LibraryStatus::Watching,
+                focus: &FocusPane::Table,
+                sidebar_index: 0,
+                table_selected: 0,
+                filter_query: "",
+                filter_active: false,
+                filter_scope: &FilterScope::CurrentList,
+                sort_field: SortField::Updated,
+                sort_direction: SortDirection::Desc,
+                description_scroll: 0,
+                syncing: false,
+                sync_tick: 0,
+                rate_limit: RateLimitInfo::default(),
+                score_format: ScoreFormat::Point10Decimal,
+                toast: None,
+                now_unix: 1_700_000_000,
+                visible_items: &items,
+                selected_item: Some(&item),
+            };
+            let mut cover = None;
+            let mut offset = 0;
+            terminal
+                .draw(|f| {
+                    cover = render_library_base(f, f.area(), &view, &mut offset);
+                })
+                .unwrap();
+            cover.map(|(_, rect)| rect)
+        };
+
+        // 55 cols can display cover art when height allows.
+        let rect_55 = measure_cover(55, 36).expect("55x36 should display cover art");
+        let rect_63 = measure_cover(63, 36).expect("63x36 should display cover art");
+        let rect_78 = measure_cover(78, 36).expect("78x36 should display cover art");
+        let rect_140 = measure_cover(140, 45).expect("140x45 should display cover art");
+
+        // Cover at 78 cols (with right sidebar, no top strip) must not shrink below 63 cols.
+        assert!(
+            rect_78.width >= rect_63.width && rect_78.height >= rect_63.height,
+            "expected 78-col cover ({rect_78:?}) >= 63-col cover ({rect_63:?})"
+        );
+        assert!(rect_140.width >= rect_78.width);
+
+        // Spotlight border starts at y = 2 (top bar height 2); interior starts at y = 3.
+        // At 78x36 (no top strip), cover should have at least 1 row of top margin (y >= 4).
+        assert!(
+            rect_78.y >= 4,
+            "cover at 78x36 should not hug top border: {rect_78:?}"
+        );
+        assert!(
+            rect_55.y >= 7,
+            "cover at 55x36 (below 3-row strip) should have top margin: {rect_55:?}"
+        );
     }
 }
