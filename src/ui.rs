@@ -29,13 +29,13 @@ const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 const AUTH_FOOTER_HINT: &str =
     "Tab/↑↓ Field   Ctrl+O Open OAuth   Enter Confirm   Ctrl+C Quit";
 const TABLE_FOOTER_HINT: &str =
-    "1-6 List   / Filter   s Sort   j/k Move   +/- Ep   a Move   r Rate   v Web   R Sync   ? Help   q Quit";
+    "1-6 List   s Sort   j/k Move   +/- Ep   a Move   r Rate   v Web   V Copy   R Sync   ? Help   q Quit";
 const SIDEBAR_FOOTER_HINT: &str =
     "j/k Select   Enter Open/Sign Out   h Workspace   1-6 List   R Sync   ? Help   q Quit";
 const DETAILS_FOOTER_HINT: &str =
-    "j/k Scroll   +/- Ep   a Move   r Rate   v Web   Tab Next Pane   ? Help   q Quit";
+    "j/k Scroll   +/- Ep   a Move   r Rate   v Web   V Copy   Tab Next Pane   ? Help   q Quit";
 const FILTER_FOOTER_HINT: &str =
-    "Filter: Type query   Ctrl+A Toggle List/All   Enter/Esc Done";
+    "Search: Type query   Ctrl+A Toggle List/All   Enter/Esc Done";
 
 struct AuthView<'a> {
     palette: ThemePalette,
@@ -602,7 +602,17 @@ fn render_library_base(
         .areas(root)
     };
 
-    render_top_bar(frame, top_area, view);
+    // Tiling-first compact mode: below 76 cols the right sidebar collapses into a
+    // borderless tab row that reuses the top bar's separator row instead of a 3-row box.
+    let compact = root.width < 76;
+    if compact && top_area.height >= 2 {
+        let [bar_row, tabs_row] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(top_area);
+        render_top_bar(frame, bar_row, view);
+        render_tab_strip(frame, tabs_row, view);
+    } else {
+        render_top_bar(frame, top_area, view);
+    }
 
     let padded_body = if root.width >= 84 && body_area.height >= 4 {
         let [_, center, _] = Layout::horizontal([
@@ -617,7 +627,7 @@ fn render_library_base(
     };
 
     let cover_target = if padded_body.width > 0 && padded_body.height > 0 {
-        if root.width >= 76 {
+        if !compact {
             let sidebar_w = if root.width >= 112 { 27 } else { 23 };
             let [content_area, _gutter, sidebar_area] = Layout::horizontal([
                 Constraint::Min(24),
@@ -631,10 +641,7 @@ fn render_library_base(
             render_sidebar(frame, sidebar_area, view);
             cover_target
         } else {
-            let [strip_area, content_area] =
-                Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(padded_body);
-            render_compact_strip(frame, strip_area, view);
-            render_left_workspace(frame, content_area, view, table_offset)
+            render_left_workspace(frame, padded_body, view, table_offset)
         }
     } else {
         None
@@ -689,8 +696,12 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
         frame.render_widget(block, area);
         inner
     } else {
-        frame.render_widget(Block::default().style(bar_style), area);
-        area
+        let block = Block::default()
+            .padding(Padding::horizontal(1))
+            .style(bar_style);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        inner
     };
 
     if inner.width == 0 || inner.height == 0 {
@@ -719,8 +730,10 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
         }
     }
     let brand_line = Line::from(brand_spans);
-    let brand_w = if inner.width >= 48 {
-        (brand_line.width() as u16).saturating_add(2).min(inner.width / 3)
+    let brand_w = if inner.width >= 58 {
+        (brand_line.width() as u16)
+            .saturating_add(2)
+            .min(inner.width / 3)
     } else {
         0
     };
@@ -794,14 +807,14 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
         if view.filter_active {
             filter_spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
             filter_spans.push(Span::styled(
-                format!("type to filter ({scope_text})..."),
+                format!("type to search ({scope_text})..."),
                 Style::default().fg(palette.muted),
             ));
         } else {
             let hint = if filter_area.width >= 34 {
-                format!("Filter {scope_text}  (Ctrl+A: scope)")
+                format!("Search {scope_text}  (Ctrl+A: scope)")
             } else {
-                format!("Filter ({scope_text})")
+                format!("Search ({scope_text})")
             };
             filter_spans.push(Span::styled(hint, Style::default().fg(palette.muted)));
         }
@@ -1034,96 +1047,99 @@ fn render_sidebar_overview(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn render_compact_strip(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
+/// Borderless one-row collection tabs for compact (tiling) layouts.
+///
+/// Degrades through progressively denser variants so every list stays visible
+/// for as long as possible instead of being clipped mid-word:
+/// full labels + counts -> short labels + counts -> short labels -> active only.
+fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-
     let palette = view.palette;
-    let is_focused = matches!(view.focus, FocusPane::Sidebar);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+    let block = Block::default()
         .padding(Padding::horizontal(1))
-        .title(Line::styled(
-            " Collections (1-6) ",
-            Style::default()
-                .fg(if is_focused {
-                    palette.accent
-                } else {
-                    palette.muted
-                })
-                .add_modifier(Modifier::BOLD),
-        ))
-        .border_style(Style::default().fg(if is_focused {
-            palette.accent
-        } else {
-            palette.border
-        }));
-
+        .style(Style::default().bg(palette.background));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
+    if inner.width == 0 {
         return;
     }
 
-    let full_total: usize = SidebarItem::ALL
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(i, item)| {
-            let label_len = match item {
-                SidebarItem::Status(s) => {
-                    format!("{}({})", item.label(), view.counts[s.index()]).len()
-                }
-                SidebarItem::LogOut => item.label().len(),
-            };
-            label_len + usize::from(i > 0)
-        })
-        .sum();
-    let use_full = full_total <= inner.width as usize;
+    let is_focused = matches!(view.focus, FocusPane::Sidebar);
+    let logout_idx = SidebarItem::ALL.len() - 1;
+    let show_logout = is_focused;
 
-    let mut spans = Vec::with_capacity(SidebarItem::ALL.len() * 2);
-    for (idx, item) in SidebarItem::ALL.iter().copied().enumerate() {
-        if idx > 0 {
-            spans.push(Span::raw(" "));
+    let tab_text = |status: LibraryStatus, level: u8| -> String {
+        let is_active = status == view.active_status;
+        let count = view.counts[status.index()];
+        match level {
+            0 => format!("{} {count}", status.label()),
+            1 if is_active => format!("{} {count}", status.label()),
+            1 => format!("{} {count}", compact_status_label(status)),
+            _ if is_active => status.label().to_owned(),
+            _ => compact_status_label(status).to_owned(),
         }
+    };
+
+    let budget = inner.width as usize;
+    let logout_w = if show_logout { 2 + "Sign Out".len() } else { 0 };
+    let mut level = 0u8;
+    while level < 3 {
+        let total: usize = LibraryStatus::ALL
+            .iter()
+            .map(|&s| tab_text(s, level).chars().count())
+            .sum::<usize>()
+            + 2 * (LibraryStatus::ALL.len() - 1)
+            + logout_w;
+        if total <= budget {
+            break;
+        }
+        level += 1;
+    }
+
+    let cursor_style = Style::default()
+        .bg(palette.accent)
+        .fg(contrast_fg_on(palette.accent, palette))
+        .add_modifier(Modifier::BOLD);
+    let active_style = Style::default()
+        .fg(palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let idle_style = Style::default().fg(palette.muted);
+
+    let mut spans = Vec::with_capacity(16);
+    for (idx, status) in LibraryStatus::ALL.into_iter().enumerate() {
+        let is_active = status == view.active_status;
         let is_cursor = is_focused && idx == view.sidebar_index;
-        match item {
-            SidebarItem::Status(status) => {
-                let is_active = status == view.active_status;
-                let count = view.counts[status.index()];
-                let text = if use_full || is_active {
-                    format!("{}({count})", item.label())
-                } else {
-                    format!("{}({count})", compact_status_label(status))
-                };
-                let style = if is_cursor {
-                    Style::default()
-                        .bg(palette.accent)
-                        .fg(contrast_fg_on(palette.accent, palette))
-                        .add_modifier(Modifier::BOLD)
-                } else if is_active {
-                    Style::default()
-                        .fg(palette.accent)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(palette.text)
-                };
-                spans.push(Span::styled(text, style));
-            }
-            SidebarItem::LogOut => {
-                let text = if use_full { item.label() } else { "Out" };
-                let style = if is_cursor {
-                    Style::default()
-                        .bg(palette.error)
-                        .fg(contrast_fg_on(palette.error, palette))
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(palette.muted)
-                };
-                spans.push(Span::styled(text, style));
-            }
+        if level >= 3 && !is_active && !is_cursor {
+            continue;
         }
+        if !spans.is_empty() {
+            spans.push(Span::raw("  "));
+        }
+        let style = if is_cursor {
+            cursor_style
+        } else if is_active {
+            active_style
+        } else {
+            idle_style
+        };
+        spans.push(Span::styled(tab_text(status, level.min(2)), style));
+    }
+    if level >= 3 {
+        spans.push(Span::styled("  1-6", idle_style));
+    }
+    if show_logout {
+        let style = if view.sidebar_index == logout_idx {
+            Style::default()
+                .bg(palette.error)
+                .fg(contrast_fg_on(palette.error, palette))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            idle_style
+        };
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled("Sign Out", style));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
@@ -1188,7 +1204,7 @@ fn render_anime_table(
             palette.border
         }));
 
-    if area.width >= 38 {
+    if area.width >= 44 {
         let sort_badge = format!(
             " Sort: {} {} ",
             view.sort_field.short_label(),
@@ -1227,7 +1243,7 @@ fn render_anime_table(
         TableLayoutMode::WideWithList
     } else if inner.width >= 68 {
         TableLayoutMode::Wide
-    } else if inner.width >= 48 {
+    } else if inner.width >= 54 {
         TableLayoutMode::Medium
     } else {
         TableLayoutMode::Compact
@@ -1347,9 +1363,14 @@ fn render_anime_table(
         unfocused_highlight_style(palette)
     };
 
+    let col_spacing = if matches!(mode, TableLayoutMode::Compact) {
+        1
+    } else {
+        2
+    };
     let table = Table::new(rows, widths)
         .header(header)
-        .column_spacing(2)
+        .column_spacing(col_spacing)
         .row_highlight_style(highlight_style)
         .highlight_symbol("▌ ");
 
@@ -1517,14 +1538,16 @@ fn render_details_base(
 }
 
 fn split_details_area(inner: Rect) -> (Rect, Rect) {
-    if inner.width >= 36 && inner.height >= 5 {
+    if inner.width >= 42 && inner.height >= 5 {
         let v_pad = u16::from(inner.height >= 7);
         let avail_h = inner.height.saturating_sub(v_pad * 2);
+        let gap: u16 = if inner.width >= 54 { 2 } else { 1 };
+        let min_info: u16 = if inner.width >= 54 { 26 } else { 28 };
 
         // Anime covers are ~2:3 portrait (~0.70 w/h) and terminal cells are ~1:2 (0.50 w/h),
         // so a poster filling `avail_h` rows spans roughly `avail_h * 3 / 2` columns.
         let ideal_w = ((u32::from(avail_h) * 3) / 2) as u16;
-        let max_by_info = inner.width.saturating_sub(26);
+        let max_by_info = inner.width.saturating_sub(min_info + gap);
         let max_by_ratio = ((u32::from(inner.width) * 34) / 100) as u16;
         let max_cover = max_by_info.min(max_by_ratio).min(28);
         let cover_w = ideal_w.min(max_cover);
@@ -1538,7 +1561,7 @@ fn split_details_area(inner: Rect) -> (Rect, Rect) {
 
             let [cover_col, _gap, info_area] = Layout::horizontal([
                 Constraint::Length(cover_w),
-                Constraint::Length(2),
+                Constraint::Length(gap),
                 Constraint::Min(1),
             ])
             .areas(inner);
@@ -1585,6 +1608,8 @@ fn render_details_info(
     let release_status = item.release_status_display();
     let avg_score = format_avg_score(item.average_score);
     let behind = item.episodes_behind(now_unix);
+    let compact_info = area.width < 46;
+    let sep = if compact_info { " · " } else { "  ·  " };
 
     let mut stats_spans = Vec::with_capacity(9);
     stats_spans.push(Span::styled(
@@ -1594,12 +1619,20 @@ fn render_details_info(
             .add_modifier(Modifier::BOLD),
     ));
     if let Some(unwatched) = behind {
-        let behind_label = if unwatched.get() == 1 {
+        let behind_label: Cow<'static, str> = if area.width < 34 {
+            Cow::Owned(format!("+{unwatched} behind"))
+        } else if compact_info {
+            if unwatched.get() == 1 {
+                Cow::Borrowed("1 ep behind")
+            } else {
+                Cow::Owned(format!("{unwatched} eps behind"))
+            }
+        } else if unwatched.get() == 1 {
             Cow::Borrowed("1 episode behind")
         } else {
             Cow::Owned(format!("{unwatched} episodes behind"))
         };
-        stats_spans.push(Span::styled("  ·  ", Style::default().fg(palette.border)));
+        stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
         stats_spans.push(Span::styled(
             behind_label,
             Style::default()
@@ -1607,15 +1640,17 @@ fn render_details_info(
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    stats_spans.push(Span::styled("  ·  ", Style::default().fg(palette.border)));
-    stats_spans.push(Span::styled(
-        release_status.as_ref(),
-        Style::default().fg(palette.secondary),
-    ));
+    if !(compact_info && behind.is_some()) {
+        stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
+        stats_spans.push(Span::styled(
+            release_status.as_ref(),
+            Style::default().fg(palette.secondary),
+        ));
+    }
     if behind.is_none() && item.is_releasing() {
         if let Some(next) = item.next_airing {
             if let Some(countdown) = next.countdown_display(now_unix) {
-                stats_spans.push(Span::styled("  ·  ", Style::default().fg(palette.border)));
+                stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
                 stats_spans.push(Span::styled(
                     format!("Ep {} in {countdown}", next.episode),
                     Style::default().fg(palette.muted),
@@ -1623,11 +1658,15 @@ fn render_details_info(
             }
         }
     }
-    stats_spans.push(Span::styled("  ·  ", Style::default().fg(palette.border)));
-    stats_spans.push(Span::styled(
-        format!("{avg_score} avg"),
-        Style::default().fg(palette.muted),
-    ));
+    if !compact_info || area.width >= 34 {
+        stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
+        let avg_label = if compact_info {
+            avg_score.into_owned()
+        } else {
+            format!("{avg_score} avg")
+        };
+        stats_spans.push(Span::styled(avg_label, Style::default().fg(palette.muted)));
+    }
     let stats_line = Line::from(stats_spans);
 
     let genres_text = if item.genres.is_empty() {
@@ -1655,16 +1694,53 @@ fn render_details_info(
         muted_style
     };
 
-    let controls_line = Line::from(vec![
-        Span::styled("-/+", key_style),
-        Span::styled(" Ep   ", label_style),
-        Span::styled("a", key_style),
-        Span::styled(format!(" {}   ", item.entry.status.label()), label_style),
-        Span::styled("r", key_style),
-        Span::styled(format!(" {rate_text}   "), label_style),
-        Span::styled("v", web_key_style),
-        Span::styled(" AniList", web_lbl_style),
-    ]);
+    let controls_line = if area.width >= 54 {
+        Line::from(vec![
+            Span::styled("-/+", key_style),
+            Span::styled(" Ep   ", label_style),
+            Span::styled("a", key_style),
+            Span::styled(format!(" {}   ", item.entry.status.label()), label_style),
+            Span::styled("r", key_style),
+            Span::styled(format!(" {rate_text}   "), label_style),
+            Span::styled("v", web_key_style),
+            Span::styled(" AniList   ", web_lbl_style),
+            Span::styled("V", web_key_style),
+            Span::styled(" Copy", web_lbl_style),
+        ])
+    } else if area.width >= 44 {
+        Line::from(vec![
+            Span::styled("-/+", key_style),
+            Span::styled(" Ep   ", label_style),
+            Span::styled("a", key_style),
+            Span::styled(format!(" {}   ", item.entry.status.label()), label_style),
+            Span::styled("r", key_style),
+            Span::styled(format!(" {rate_text}   "), label_style),
+            Span::styled("v", web_key_style),
+            Span::styled(" AniList", web_lbl_style),
+        ])
+    } else if area.width >= 32 {
+        Line::from(vec![
+            Span::styled("-/+", key_style),
+            Span::styled(" Ep  ", label_style),
+            Span::styled("a", key_style),
+            Span::styled(" Move  ", label_style),
+            Span::styled("r", key_style),
+            Span::styled(format!(" {rate_text}  "), label_style),
+            Span::styled("v", web_key_style),
+            Span::styled(" Web", web_lbl_style),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("-/+", key_style),
+            Span::styled(" Ep ", label_style),
+            Span::styled("a", key_style),
+            Span::styled(" List ", label_style),
+            Span::styled("r", key_style),
+            Span::styled(" Rate ", label_style),
+            Span::styled("v", web_key_style),
+            Span::styled(" Web", web_lbl_style),
+        ])
+    };
 
     if area.height >= 8 {
         let alt_rows = u16::from(alt_line.is_some());
@@ -1861,17 +1937,48 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
         frame.render_widget(Paragraph::new(line).style(Style::default().bg(bar_bg)), area);
     } else {
         let hint = if view.filter_active {
-            FILTER_FOOTER_HINT
+            if area.width >= 64 {
+                FILTER_FOOTER_HINT
+            } else {
+                "Search: Type  Ctrl+A Scope  Enter/Esc"
+            }
         } else {
             match view.focus {
-                FocusPane::Sidebar => SIDEBAR_FOOTER_HINT,
-                FocusPane::Table => TABLE_FOOTER_HINT,
-                FocusPane::Details => DETAILS_FOOTER_HINT,
+                FocusPane::Sidebar => {
+                    if area.width >= 82 {
+                        SIDEBAR_FOOTER_HINT
+                    } else if area.width >= 48 {
+                        "h/l Tab  Enter Open  1-6 List  ? Help  q Quit"
+                    } else {
+                        "h/l Tab  Enter  1-6  ? Help  q Quit"
+                    }
+                }
+                FocusPane::Table => {
+                    if area.width >= 90 {
+                        TABLE_FOOTER_HINT
+                    } else if area.width >= 60 {
+                        "1-6 List  s Sort  +/- Ep  a Move  r Rate  ? Help  q Quit"
+                    } else if area.width >= 50 {
+                        "1-6 List  +/- Ep  a Move  r Rate  ? Help  q Quit"
+                    } else {
+                        "1-6  +/-  a  r  s  ? Help  q Quit"
+                    }
+                }
+                FocusPane::Details => {
+                    if area.width >= 80 {
+                        DETAILS_FOOTER_HINT
+                    } else if area.width >= 52 {
+                        "j/k Scroll  +/- Ep  a Move  r Rate  ? Help  q Quit"
+                    } else {
+                        "j/k Scroll  +/-  a  r  Tab  q Quit"
+                    }
+                }
             }
         };
+        let pad = if area.width >= 48 { "  " } else { " " };
         frame.render_widget(
             Paragraph::new(Line::styled(
-                format!("  {hint}"),
+                format!("{pad}{hint}"),
                 Style::default().bg(bar_bg).fg(palette.muted),
             ))
             .style(Style::default().bg(bar_bg)),
@@ -2371,18 +2478,18 @@ fn render_help_modal(
         help_row("g / G", "Jump to top / bottom"),
         help_row("Enter", "Activate collection / confirm"),
         Line::raw(""),
-        Line::styled("Filter & Sync", section_style),
-        help_row("/", "Focus instant local filter"),
+        Line::styled("Search & Sync", section_style),
+        help_row("/", "Focus instant local search"),
         help_row("Ctrl+A", "Toggle scope (List / All)"),
         help_row("s / S", "Sort list / reverse sort order"),
-        help_row("Esc", "Clear filter / unfocus / close modal"),
+        help_row("Esc", "Clear search / unfocus / close modal"),
         help_row("R", "Refresh library from AniList"),
         Line::raw(""),
         Line::styled("Library Actions", section_style),
-        help_row("+ / i, - / d", "Increment / decrement episode progress"),
+        help_row("+ / = / i, - / d", "Increment / decrement episode progress"),
         help_row("a", "Move to collection or remove entry"),
         help_row("r", "Rate anime or clear rating"),
-        help_row("v", "Open anime page on AniList in browser"),
+        help_row("v / V", "Open AniList page / copy link to clipboard"),
         help_row("? / q / Ctrl+C", "Toggle help & settings / Quit"),
     ];
 
@@ -2628,6 +2735,7 @@ mod tests {
         assert!(rendered.contains("r 9.8/10"));
         assert!(rendered.contains("9.8"));
         assert!(rendered.contains("v AniList"));
+        assert!(rendered.contains("V Copy"));
         assert!(rendered.contains("After the party of heroes"));
         assert!(cover_rect.is_some());
 
@@ -2714,11 +2822,11 @@ mod tests {
         assert!(rendered.contains("Syncing"));
         assert!(rendered.contains("All"));
         assert!(rendered.contains("API:8"));
-        assert!(rendered.contains("Watching(1)"));
+        assert!(rendered.contains("Watching 1"));
         assert!(rendered.contains("Frieren"));
         assert!(rendered.contains("Ep 12 / 28"));
-        // Cover is hidden below 62 cols so the info area stays readable.
-        assert!(cover_rect.is_none());
+        // Reclaiming the 3-row boxed strip gives 60x20 enough Spotlight height for a cover.
+        assert!(cover_rect.is_some());
     }
 
     #[test]
@@ -2903,8 +3011,9 @@ mod tests {
         assert!(help_buf.contains("Theme: AniList"));
         assert!(help_buf.contains("Auto (AniList: default 9.8/10)"));
         assert!(help_buf.contains("Navigation"));
-        assert!(help_buf.contains("Filter & Sync"));
+        assert!(help_buf.contains("Search & Sync"));
         assert!(help_buf.contains("Library Actions"));
+        assert!(help_buf.contains("v / V"));
         assert!(help_buf.contains("t Theme   s Rating   Esc / ? Close"));
 
         terminal
@@ -3447,7 +3556,7 @@ mod tests {
             .unwrap();
         let narrow_buf = buffer_to_string(narrow_term.backend());
         assert!(narrow_buf.contains("21 / 26 +1"));
-        assert!(narrow_buf.contains("1 episode behind"));
+        assert!(narrow_buf.contains("1 ep behind"));
     }
 
     #[test]
@@ -3519,15 +3628,85 @@ mod tests {
         );
         assert!(rect_140.width >= rect_78.width);
 
-        // Spotlight border starts at y = 2 (top bar height 2); interior starts at y = 3.
-        // At 78x36 (no top strip), cover should have at least 1 row of top margin (y >= 4).
+        // Spotlight border starts at y = 2 (2-row top bar + tabs); interior starts at y = 3.
+        // Both 55x36 and 78x36 should have at least 1 row of top margin (y >= 4).
         assert!(
             rect_78.y >= 4,
             "cover at 78x36 should not hug top border: {rect_78:?}"
         );
         assert!(
-            rect_55.y >= 7,
-            "cover at 55x36 (below 3-row strip) should have top margin: {rect_55:?}"
+            rect_55.y >= 4,
+            "cover at 55x36 should not hug top border: {rect_55:?}"
         );
+    }
+
+    #[test]
+    fn narrow_tiling_widths_under_57_avoid_clipping_tabs_controls_and_footer() {
+        let palette = ThemePalette::from_name("anilist");
+        let item = make_item(
+            1,
+            "The Exiled Heavy Knight",
+            None,
+            LibraryStatus::Watching,
+            21,
+            Some(26),
+            ScoreRaw::new(82),
+        );
+        let items = [&item];
+
+        for (w, h, expect_cover) in [(40u16, 30u16, false), (48, 34, true), (56, 38, true)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let view = LibraryView {
+                palette,
+                username: Some("nkaet"),
+                counts: [1, 0, 0, 0, 0, 0],
+                overview: LibraryOverview {
+                    total_titles: 1,
+                    episodes_watched: 21,
+                    rated_count: 1,
+                    mean_avg_score: Some(91),
+                    unwatched_episodes: 0,
+                },
+                active_status: LibraryStatus::Watching,
+                focus: &FocusPane::Table,
+                sidebar_index: 0,
+                table_selected: 0,
+                filter_query: "",
+                filter_active: false,
+                filter_scope: &FilterScope::CurrentList,
+                sort_field: SortField::Updated,
+                sort_direction: SortDirection::Desc,
+                description_scroll: 0,
+                syncing: false,
+                sync_tick: 0,
+                rate_limit: RateLimitInfo::default(),
+                score_format: ScoreFormat::Point10Decimal,
+                toast: None,
+                now_unix: 1_700_000_000,
+                visible_items: &items,
+                selected_item: Some(&item),
+            };
+            let mut cover = None;
+            let mut offset = 0;
+            terminal
+                .draw(|f| {
+                    cover = render_library_base(f, f.area(), &view, &mut offset);
+                })
+                .unwrap();
+
+            assert_eq!(
+                cover.is_some(),
+                expect_cover,
+                "unexpected cover visibility at {w}x{h}"
+            );
+            let rendered = buffer_to_string(terminal.backend());
+            // All 6 collection tabs stay visible and unclipped without a 3-row box.
+            assert!(rendered.contains("Watching"));
+            assert!(rendered.contains("Rep"));
+            // All 4 Spotlight actions stay visible.
+            assert!(rendered.contains("v Web"));
+            // Footer ends cleanly with `q Quit` (never clipped mid-word).
+            assert!(rendered.contains("q Quit"), "footer clipped at {w}x{h}:\n{rendered}");
+        }
     }
 }

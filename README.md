@@ -6,6 +6,7 @@ Fast terminal user interface for managing your personal [AniList](https://anilis
 
 ![anits preview](assets/screenshots/main.png)
 ![anits preview](assets/screenshots/keybind.png)
+![anits preview](assets/screenshots/tile.png)
 ![anits preview](assets/screenshots/rate.png)
 
 ## Features
@@ -71,7 +72,7 @@ cargo install --path . --locked
 | `+` / `i`, `-` / `d`         | Increment / decrement watched episodes (debounced)                  |
 | `a`                          | Move entry to another collection or remove from library             |
 | `r`                          | Rate anime or clear rating                                          |
-| `v`                          | Open anime page on AniList in browser                               |
+| `v` / `V`                    | Open anime page on AniList in browser / copy link to clipboard      |
 | `R`                          | Refresh library from AniList                                        |
 | `?`                          | Open "Help & Settings" (`t` cycle theme, `s` cycle rating system) |
 | `q` / `Ctrl+C`               | Quit                                                                |

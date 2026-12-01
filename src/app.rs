@@ -254,6 +254,7 @@ pub enum AppCommand {
     SaveAuthSession(AuthSession),
     SaveAppConfig(AppConfig),
     OpenUrl(String),
+    CopyUrl(String),
     Quit,
 }
 
@@ -466,6 +467,18 @@ impl AppState {
     pub fn selected_item(&self) -> Option<&AnimeItem> {
         let &(status, idx) = self.visible_rows.get(self.table_selected)?;
         self.library.items_for(status).get(idx)
+    }
+
+    fn selected_site_url(&mut self) -> Option<String> {
+        let item = self.selected_item()?;
+        if let Some(url) = item.site_url.as_ref().filter(|u| !u.trim().is_empty()) {
+            return Some(url.clone());
+        }
+        self.set_toast(
+            "AniList link is unavailable for this anime.".to_owned(),
+            ToastLevel::Warning,
+        );
+        None
     }
 
     #[must_use]
@@ -1061,7 +1074,7 @@ impl AppState {
                 }
                 return Vec::new();
             }
-            KeyCode::Char('+') | KeyCode::Char('i') => {
+            KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('i') => {
                 return self.mutate_progress(1);
             }
             KeyCode::Char('-') | KeyCode::Char('d') => {
@@ -1109,14 +1122,14 @@ impl AppState {
                 return Vec::new();
             }
             KeyCode::Char('v') => {
-                if let Some(item) = self.selected_item() {
-                    if let Some(url) = item.site_url.as_ref().filter(|u| !u.trim().is_empty()) {
-                        return vec![AppCommand::OpenUrl(url.clone())];
-                    }
-                    self.set_toast(
-                        "AniList link is unavailable for this anime.".to_owned(),
-                        ToastLevel::Warning,
-                    );
+                if let Some(url) = self.selected_site_url() {
+                    return vec![AppCommand::OpenUrl(url)];
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('V') => {
+                if let Some(url) = self.selected_site_url() {
+                    return vec![AppCommand::CopyUrl(url)];
                 }
                 return Vec::new();
             }
@@ -1542,7 +1555,7 @@ impl AppState {
                 self.rating_input_error = None;
                 self.apply_score_update(ScoreUpdate::Clear)
             }
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('+') => {
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('+') | KeyCode::Char('=') => {
                 self.step_rating_input(format, 1);
                 Vec::new()
             }
@@ -2576,6 +2589,22 @@ fn execute_commands(
                     }
                 });
             }
+            AppCommand::CopyUrl(url) => {
+                let app_tx = ctx.app_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let event = match copy_to_clipboard(&url) {
+                        Ok(()) => AppEvent::Notice {
+                            message: "Copied AniList link to clipboard.".to_owned(),
+                            level: ToastLevel::Success,
+                        },
+                        Err(err) => AppEvent::Notice {
+                            message: format!("Could not copy link: {err}"),
+                            level: ToastLevel::Warning,
+                        },
+                    };
+                    let _ = app_tx.send(event);
+                });
+            }
             AppCommand::Quit => {
                 should_quit = true;
             }
@@ -2583,6 +2612,109 @@ fn execute_commands(
     }
 
     should_quit
+}
+
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    let sys_ok = try_system_clipboard(text);
+    let osc_ok = write_osc52(text).is_ok();
+    if sys_ok || osc_ok {
+        Ok(())
+    } else {
+        Err("no clipboard tool or terminal OSC 52 available".to_owned())
+    }
+}
+
+fn try_system_clipboard(text: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        return run_clipboard_cmd("pbcopy", &[], text);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return run_clipboard_cmd("clip", &[], text);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && run_clipboard_cmd("wl-copy", &[], text)
+        {
+            return true;
+        }
+        if std::env::var_os("DISPLAY").is_some()
+            && (run_clipboard_cmd("xclip", &["-selection", "clipboard"], text)
+                || run_clipboard_cmd("xsel", &["--clipboard", "--input"], text))
+        {
+            return true;
+        }
+        false
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+fn run_clipboard_cmd(program: &str, args: &[&str], text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(text.as_bytes()).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+    }
+    child.wait().is_ok_and(|status| status.success())
+}
+
+fn osc52_sequence(text: &str) -> String {
+    format!("\x1b]52;c;{}\x07", encode_base64(text.as_bytes()))
+}
+
+fn write_osc52(text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let seq = osc52_sequence(text);
+    let mut stdout = std::io::stdout();
+    stdout.write_all(seq.as_bytes())?;
+    stdout.flush()
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        let triple = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 #[allow(
@@ -3497,9 +3629,19 @@ mod tests {
             [AppCommand::OpenUrl(u)] if u == "https://anilist.co/anime/1"
         ));
 
+        let copy_cmds = state.handle_key(key(KeyCode::Char('V')));
+        assert!(matches!(
+            copy_cmds.as_slice(),
+            [AppCommand::CopyUrl(u)] if u == "https://anilist.co/anime/1"
+        ));
+
         state.handle_key(key(KeyCode::Char('j')));
         let missing_cmds = state.handle_key(key(KeyCode::Char('v')));
         assert!(missing_cmds.is_empty());
+        assert_eq!(state.active_toast().unwrap().level, ToastLevel::Warning);
+
+        let missing_copy_cmds = state.handle_key(key(KeyCode::Char('V')));
+        assert!(missing_copy_cmds.is_empty());
         assert_eq!(state.active_toast().unwrap().level, ToastLevel::Warning);
 
         let refresh_cmds = state.handle_key(key(KeyCode::Char('R')));
@@ -3734,10 +3876,26 @@ mod tests {
                 .map(NonZeroU32::get),
             Some(1)
         );
+        // `=` increments episode progress without requiring Shift.
+        let _ = state.handle_key(key(KeyCode::Char('=')));
+        assert_eq!(state.selected_item().unwrap().episodes_behind(now), None);
 
         // Simulate airing boundary passing on Tick: next_airing_refresh_at recomputes.
         state.next_airing_refresh_at = Some(now.saturating_sub(1));
         state.apply_event(AppEvent::Tick);
         assert_eq!(state.next_airing_refresh_at, Some(soon_airing));
+    }
+
+    #[test]
+    fn base64_and_osc52_encode_correctly() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(
+            osc52_sequence("https://anilist.co/anime/1"),
+            "\x1b]52;c;aHR0cHM6Ly9hbmlsaXN0LmNvL2FuaW1lLzE=\x07"
+        );
     }
 }
