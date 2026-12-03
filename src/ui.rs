@@ -1294,13 +1294,26 @@ fn render_anime_table(
         ),
     };
 
-    let selected = view
-        .table_selected
-        .min(view.visible_items.len().saturating_sub(1));
+    let total = view.visible_items.len();
+    let selected = view.table_selected.min(total.saturating_sub(1));
+    let viewport_rows = usize::from(inner.height.saturating_sub(1));
+    let window_start = if viewport_rows == 0 || total <= viewport_rows {
+        0
+    } else {
+        let mut off = (*table_offset).min(total - viewport_rows);
+        if selected < off {
+            off = selected;
+        } else if selected >= off + viewport_rows {
+            off = selected + 1 - viewport_rows;
+        }
+        off
+    };
+    let window_end = (window_start + viewport_rows).min(total);
 
-    let mut rows = Vec::with_capacity(view.visible_items.len());
-    for (idx, item) in view.visible_items.iter().enumerate() {
-        let is_selected_focused = is_focused && idx == selected;
+    let mut rows = Vec::with_capacity(window_end.saturating_sub(window_start));
+    for (rel_idx, item) in view.visible_items[window_start..window_end].iter().enumerate() {
+        let abs_idx = window_start + rel_idx;
+        let is_selected_focused = is_focused && abs_idx == selected;
         let title_cell: Cow<'_, str> =
             if show_all_lists && !matches!(mode, TableLayoutMode::WideWithList) {
                 Cow::Owned(format!("{} [{}]", item.title, item.entry.status.label()))
@@ -1351,8 +1364,8 @@ fn render_anime_table(
     }
 
     let mut table_state = TableState::default()
-        .with_selected(Some(selected))
-        .with_offset(*table_offset);
+        .with_selected((viewport_rows > 0).then(|| selected - window_start))
+        .with_offset(0);
 
     let highlight_style = if is_focused {
         Style::default()
@@ -1375,7 +1388,7 @@ fn render_anime_table(
         .highlight_symbol("▌ ");
 
     frame.render_stateful_widget(table, inner, &mut table_state);
-    *table_offset = table_state.offset();
+    *table_offset = window_start;
 }
 
 fn format_table_progress(item: &AnimeItem) -> String {
@@ -3708,5 +3721,110 @@ mod tests {
             // Footer ends cleanly with `q Quit` (never clipped mid-word).
             assert!(rendered.contains("q Quit"), "footer clipped at {w}x{h}:\n{rendered}");
         }
+    }
+
+    #[test]
+    fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
+        let palette = ThemePalette::from_name("anilist");
+        let items: Vec<_> = (0..25u32)
+            .map(|idx| {
+                make_item(
+                    100 + idx,
+                    &format!("Viewport Show {idx:02}"),
+                    None,
+                    LibraryStatus::Watching,
+                    idx,
+                    Some(24),
+                    None,
+                )
+            })
+            .collect();
+        let item_refs: Vec<_> = items.iter().collect();
+
+        fn make_view<'a>(
+            palette: ThemePalette,
+            selected: usize,
+            visible: &'a [&'a AnimeItem],
+        ) -> LibraryView<'a> {
+            LibraryView {
+                palette,
+                username: Some("nkaet"),
+                counts: [visible.len(), 0, 0, 0, 0, 0],
+                overview: LibraryOverview {
+                    total_titles: visible.len(),
+                    episodes_watched: 0,
+                    rated_count: 0,
+                    mean_avg_score: None,
+                    unwatched_episodes: 0,
+                },
+                active_status: LibraryStatus::Watching,
+                focus: &FocusPane::Table,
+                sidebar_index: 0,
+                table_selected: selected,
+                filter_query: "",
+                filter_active: false,
+                filter_scope: &FilterScope::CurrentList,
+                sort_field: SortField::Updated,
+                sort_direction: SortDirection::Desc,
+                description_scroll: 0,
+                syncing: false,
+                sync_tick: 0,
+                rate_limit: RateLimitInfo::default(),
+                score_format: ScoreFormat::Point10Decimal,
+                toast: None,
+                now_unix: 1_700_000_000,
+                visible_items: visible,
+                selected_item: visible.get(selected).copied(),
+            }
+        }
+
+        // Area 80x8 => inner height = 6 => 1 header + 5 viewport rows.
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let mut offset = 0usize;
+
+        // Scroll down to row 14 => window should be [10..15], offset = 10.
+        let view = make_view(palette, 14, &item_refs);
+        terminal
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .unwrap();
+        assert_eq!(offset, 10);
+        let buf = buffer_to_string(terminal.backend());
+        assert!(buf.contains("Viewport Show 14"));
+        assert!(buf.contains("Viewport Show 10"));
+        assert!(!buf.contains("Viewport Show 09"));
+        assert!(!buf.contains("Viewport Show 15"));
+
+        // Move up inside viewport (14 -> 12): offset remains steady at 10.
+        let view = make_view(palette, 12, &item_refs);
+        terminal
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .unwrap();
+        assert_eq!(offset, 10);
+
+        // Scroll above viewport (12 -> 7): offset shifts up to 7.
+        let view = make_view(palette, 7, &item_refs);
+        terminal
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .unwrap();
+        assert_eq!(offset, 7);
+        let buf = buffer_to_string(terminal.backend());
+        assert!(buf.contains("Viewport Show 07"));
+        assert!(buf.contains("Viewport Show 11"));
+        assert!(!buf.contains("Viewport Show 12"));
+
+        // Filtering down to fewer rows than viewport resets offset to 0.
+        let view = make_view(palette, 1, &item_refs[..3]);
+        terminal
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .unwrap();
+        assert_eq!(offset, 0);
+
+        // Tiny height where inner.height == 1 (only header, 0 viewport rows) must not panic.
+        let mut tiny = Terminal::new(TestBackend::new(80, 3)).unwrap();
+        offset = 5;
+        let view = make_view(palette, 10, &item_refs);
+        tiny.draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .unwrap();
+        assert_eq!(offset, 0);
     }
 }

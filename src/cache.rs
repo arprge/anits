@@ -20,8 +20,9 @@ use crate::domain::{LibraryCollection, MediaId};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 
-const DEFAULT_COVER_CACHE_CAPACITY: usize = 64;
+const DEFAULT_COVER_CACHE_CAPACITY: usize = 34;
 const MAX_CONCURRENT_COVER_DOWNLOADS: usize = 4;
+const MAX_CONCURRENT_COVER_DECODES: usize = 4;
 const MAX_DISK_COVERS: usize = 500;
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -205,6 +206,7 @@ pub struct CoverLoader {
     covers_dir: PathBuf,
     picker: Picker,
     semaphore: Arc<Semaphore>,
+    decode_semaphore: Arc<Semaphore>,
 }
 
 impl CoverLoader {
@@ -215,6 +217,7 @@ impl CoverLoader {
             covers_dir,
             picker,
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_COVER_DOWNLOADS)),
+            decode_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_COVER_DECODES)),
         }
     }
 
@@ -236,6 +239,7 @@ impl CoverLoader {
         let disk_path = self.cover_path(media_id, &url);
         let picker = self.picker;
         let semaphore = Arc::clone(&self.semaphore);
+        let decode_semaphore = Arc::clone(&self.decode_semaphore);
 
         tokio::spawn(async move {
             let result = load_or_fetch_cover(
@@ -244,6 +248,7 @@ impl CoverLoader {
                 disk_path,
                 picker,
                 semaphore,
+                decode_semaphore,
                 url,
                 target_area,
             )
@@ -330,25 +335,37 @@ fn hash_cover_url(url: &str) -> u64 {
     hash
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal helper coordinates HTTP, disk cache, and bounded decode semaphores"
+)]
 async fn load_or_fetch_cover(
     http: reqwest::Client,
     covers_dir: PathBuf,
     disk_path: PathBuf,
     picker: Picker,
     semaphore: Arc<Semaphore>,
+    decode_semaphore: Arc<Semaphore>,
     url: String,
     target_area: Rect,
 ) -> Result<StatefulProtocol, String> {
-    if let Ok(disk_bytes) = tokio::fs::read(&disk_path).await {
-        if !disk_bytes.is_empty() {
-            match decode_and_encode(disk_bytes, picker, target_area).await {
-                Ok(proto) => return Ok(proto),
-                Err(_) => {
-                    // Corrupt cached image: delete it and fall back to one fresh download.
-                    let _ = tokio::fs::remove_file(&disk_path).await;
+    {
+        let decode_permit = Arc::clone(&decode_semaphore)
+            .acquire_owned()
+            .await
+            .map_err(|e| format!("cover decode semaphore closed: {e}"))?;
+        if let Ok(disk_bytes) = tokio::fs::read(&disk_path).await {
+            if !disk_bytes.is_empty() {
+                match decode_and_encode(disk_bytes, picker, target_area).await {
+                    Ok(proto) => return Ok(proto),
+                    Err(_) => {
+                        // Corrupt cached image: delete it and fall back to one fresh download.
+                        let _ = tokio::fs::remove_file(&disk_path).await;
+                    }
                 }
             }
         }
+        drop(decode_permit);
     }
 
     let permit = semaphore
@@ -376,7 +393,12 @@ async fn load_or_fetch_cover(
         return Err("cover download returned empty body".to_owned());
     }
 
+    let decode_permit = decode_semaphore
+        .acquire_owned()
+        .await
+        .map_err(|e| format!("cover decode semaphore closed: {e}"))?;
     let proto = decode_and_encode(body.clone(), picker, target_area).await?;
+    drop(decode_permit);
     let _ = write_file_atomic(&covers_dir, &disk_path, "cover", body.as_ref()).await;
     Ok(proto)
 }
@@ -837,5 +859,24 @@ mod tests {
         assert!(dir.join(&keep3).exists());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_cover_cache_retains_34_entries_and_evicts_lru_on_35th() {
+        let mut cache = CoverCache::default();
+        for idx in 1..=34u32 {
+            cache.insert(media_id(idx), dummy_protocol());
+        }
+        for idx in 1..=34u32 {
+            assert!(cache.contains(media_id(idx)), "expected id {idx} in cache");
+        }
+
+        // Touch id 1 so id 2 becomes the least-recently-used entry.
+        assert!(cache.get_mut(media_id(1)).is_some());
+
+        cache.insert(media_id(35), dummy_protocol());
+        assert!(cache.contains(media_id(1)));
+        assert!(!cache.contains(media_id(2)));
+        assert!(cache.contains(media_id(35)));
     }
 }

@@ -1,6 +1,6 @@
 //! Application state machine, optimistic mutation reconciliation, and async event loop.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::current_unix_secs;
@@ -249,7 +249,9 @@ pub enum AppCommand {
         rollback: PendingRollback,
     },
     EnsureCovers(Vec<(MediaId, String)>),
-    SaveSnapshot,
+    SaveSnapshot {
+        prune_covers: bool,
+    },
     RemoveSnapshot(String),
     SaveAuthSession(AuthSession),
     SaveAppConfig(AppConfig),
@@ -716,7 +718,7 @@ impl AppState {
                     self.select_media_id_if_visible(prev_id);
                 }
 
-                let mut cmds = vec![AppCommand::SaveSnapshot];
+                let mut cmds = vec![AppCommand::SaveSnapshot { prune_covers: true }];
                 cmds.extend(self.ensure_covers_commands());
                 cmds
             }
@@ -784,7 +786,7 @@ impl AppState {
                     self.select_media_id_if_visible(prev_id);
                 }
 
-                let mut cmds = vec![AppCommand::SaveSnapshot];
+                let mut cmds = vec![AppCommand::SaveSnapshot { prune_covers: false }];
                 if self.selected_item().map(|item| item.id) != prev_selected_id {
                     self.description_scroll = 0;
                     cmds.extend(self.ensure_covers_commands());
@@ -806,7 +808,7 @@ impl AppState {
                     self.progress_rollback_base.remove(&media_id);
                     self.recompute_next_airing_refresh(current_unix_secs());
                     self.set_toast("Removed from library.".to_owned(), ToastLevel::Success);
-                    return vec![AppCommand::SaveSnapshot];
+                    return vec![AppCommand::SaveSnapshot { prune_covers: false }];
                 }
                 Vec::new()
             }
@@ -2118,12 +2120,50 @@ enum PersistOp {
     SaveSnapshot {
         username: String,
         library: LibraryCollection,
+        prune_covers: bool,
     },
     RemoveSnapshot {
         username: String,
     },
     SaveAuthSession(AuthSession),
     SaveAppConfig(AppConfig),
+}
+
+fn pop_next_persist_op(queue: &mut VecDeque<PersistOp>) -> Option<PersistOp> {
+    while let Some(op) = queue.pop_front() {
+        if let PersistOp::SaveSnapshot {
+            ref username,
+            prune_covers,
+            ..
+        } = op
+        {
+            let mut superseded = false;
+            for queued in queue.iter_mut() {
+                match queued {
+                    PersistOp::RemoveSnapshot { username: rem_user }
+                        if rem_user.eq_ignore_ascii_case(username) =>
+                    {
+                        break;
+                    }
+                    PersistOp::SaveSnapshot {
+                        username: next_user,
+                        prune_covers: next_prune,
+                        ..
+                    } if next_user.eq_ignore_ascii_case(username) => {
+                        *next_prune |= prune_covers;
+                        superseded = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if superseded {
+                continue;
+            }
+        }
+        return Some(op);
+    }
+    None
 }
 
 struct PendingProgress {
@@ -2166,25 +2206,50 @@ pub async fn run_app<B: Backend>(
     let persist_cache_dir = resolved_cache_dir.clone();
     let persist_app_tx = app_tx.clone();
     let persist_handle = tokio::spawn(async move {
-        while let Some(op) = persist_rx.recv().await {
+        let mut queue = VecDeque::new();
+        loop {
+            if queue.is_empty() {
+                let Some(op) = persist_rx.recv().await else {
+                    break;
+                };
+                queue.push_back(op);
+            }
+            while let Ok(op) = persist_rx.try_recv() {
+                queue.push_back(op);
+            }
+            let Some(op) = pop_next_persist_op(&mut queue) else {
+                continue;
+            };
             match op {
-                PersistOp::SaveSnapshot { username, library } => {
-                    let active_covers: HashSet<String> = LibraryStatus::ALL
-                        .into_iter()
-                        .flat_map(|status| library.items_for(status))
-                        .filter_map(|item| {
-                            item.cover_url
-                                .as_deref()
-                                .map(|url| cover_filename(item.id, url))
-                        })
-                        .collect();
+                PersistOp::SaveSnapshot {
+                    username,
+                    library,
+                    prune_covers,
+                } => {
+                    let active_covers = if prune_covers {
+                        Some(
+                            LibraryStatus::ALL
+                                .into_iter()
+                                .flat_map(|status| library.items_for(status))
+                                .filter_map(|item| {
+                                    item.cover_url
+                                        .as_deref()
+                                        .map(|url| cover_filename(item.id, url))
+                                })
+                                .collect::<HashSet<String>>(),
+                        )
+                    } else {
+                        None
+                    };
                     let _ = save_library_snapshot(
                         persist_cache_dir.clone(),
                         username,
                         library,
                     )
                     .await;
-                    prune_cover_cache(&persist_cache_dir.join("covers"), &active_covers).await;
+                    if let Some(active_covers) = active_covers {
+                        prune_cover_cache(&persist_cache_dir.join("covers"), &active_covers).await;
+                    }
                 }
                 PersistOp::RemoveSnapshot { username } => {
                     let dir = persist_cache_dir.clone();
@@ -2490,7 +2555,7 @@ fn execute_commands(
                     let _ = ctx.app_tx.send(AppEvent::MutationFailed {
                         epoch: current_epoch,
                         media_id,
-                        rollback,
+                        rollback, 
                         error: "Missing AniList access token.".to_owned(),
                         is_auth_error: true,
                         retry_after_secs: None,
@@ -2552,13 +2617,14 @@ fn execute_commands(
                     }
                 }
             }
-            AppCommand::SaveSnapshot => {
+            AppCommand::SaveSnapshot { prune_covers } => {
                 if let (Some(username), Some(tx)) =
                     (state.username.clone(), ctx.persist_tx.as_ref())
                 {
                     let _ = tx.send(PersistOp::SaveSnapshot {
                         username,
                         library: state.library.clone(),
+                        prune_covers,
                     });
                 }
             }
@@ -3191,7 +3257,7 @@ mod tests {
         );
         assert!(follow_up
             .iter()
-            .any(|c| matches!(c, AppCommand::SaveSnapshot)));
+            .any(|c| matches!(c, AppCommand::SaveSnapshot { prune_covers: false })));
         assert!(cmds.iter().any(|c| matches!(
             c,
             AppCommand::SaveStatus {
@@ -3876,7 +3942,7 @@ mod tests {
                 .map(NonZeroU32::get),
             Some(1)
         );
-        // `=` increments episode progress without requiring Shift.
+        // `=` increments episode progress, since + requires shift
         let _ = state.handle_key(key(KeyCode::Char('=')));
         assert_eq!(state.selected_item().unwrap().episodes_behind(now), None);
 
@@ -3897,5 +3963,81 @@ mod tests {
             osc52_sequence("https://anilist.co/anime/1"),
             "\x1b]52;c;aHR0cHM6Ly9hbmlsaXN0LmNvL2FuaW1lLzE=\x07"
         );
+    }
+
+    #[test]
+    fn pop_next_persist_op_coalesces_snapshots_and_respects_remove_barrier() {
+        let lib_a = sample_library();
+        let lib_b = LibraryCollection::default();
+
+        // Repeated SaveSnapshot for the same user coalesces to the latest one, ORing prune_covers,
+        // while preserving interleaved config saves.
+        let mut queue = VecDeque::from([
+            PersistOp::SaveSnapshot {
+                username: "Alice".to_owned(),
+                library: lib_a.clone(),
+                prune_covers: true,
+            },
+            PersistOp::SaveAppConfig(AppConfig::default()),
+            PersistOp::SaveSnapshot {
+                username: "alice".to_owned(),
+                library: lib_b.clone(),
+                prune_covers: false,
+            },
+        ]);
+
+        assert!(matches!(
+            pop_next_persist_op(&mut queue),
+            Some(PersistOp::SaveAppConfig(_))
+        ));
+        match pop_next_persist_op(&mut queue) {
+            Some(PersistOp::SaveSnapshot {
+                username,
+                library,
+                prune_covers,
+            }) => {
+                assert_eq!(username, "alice");
+                assert_eq!(library, lib_b);
+                assert!(prune_covers);
+            }
+            _ => panic!("expected coalesced SaveSnapshot"),
+        }
+        assert!(pop_next_persist_op(&mut queue).is_none());
+
+        // RemoveSnapshot acts as a barrier: an earlier SaveSnapshot is NOT dropped across RemoveSnapshot.
+        let mut barrier_queue = VecDeque::from([
+            PersistOp::SaveSnapshot {
+                username: "Alice".to_owned(),
+                library: lib_a,
+                prune_covers: false,
+            },
+            PersistOp::RemoveSnapshot {
+                username: "alice".to_owned(),
+            },
+            PersistOp::SaveAuthSession(AuthSession::default()),
+            PersistOp::SaveSnapshot {
+                username: "Alice".to_owned(),
+                library: lib_b,
+                prune_covers: false,
+            },
+        ]);
+
+        assert!(matches!(
+            pop_next_persist_op(&mut barrier_queue),
+            Some(PersistOp::SaveSnapshot { prune_covers: false, .. })
+        ));
+        assert!(matches!(
+            pop_next_persist_op(&mut barrier_queue),
+            Some(PersistOp::RemoveSnapshot { .. })
+        ));
+        assert!(matches!(
+            pop_next_persist_op(&mut barrier_queue),
+            Some(PersistOp::SaveAuthSession(_))
+        ));
+        assert!(matches!(
+            pop_next_persist_op(&mut barrier_queue),
+            Some(PersistOp::SaveSnapshot { prune_covers: false, .. })
+        ));
+        assert!(pop_next_persist_op(&mut barrier_queue).is_none());
     }
 }
