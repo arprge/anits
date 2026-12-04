@@ -17,7 +17,8 @@ use ratatui_image::{Resize, StatefulImage, protocol::StatefulProtocol};
 
 use crate::api::RateLimitInfo;
 use crate::app::{
-    ActiveModal, AppState, AuthField, FilterScope, FocusPane, Screen, SidebarItem, ToastLevel,
+    ActiveModal, AppState, AuthField, FilterScope, FocusPane, LayoutRegions, Screen, SidebarItem,
+    ToastLevel,
 };
 use crate::config::{ANILIST_OAUTH_PIN, ScoreFormatPreference, ThemePalette};
 use crate::domain::{
@@ -86,8 +87,10 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
     let root = frame.area();
     fill_background(frame, root, state.palette);
     state.pending_reencode = None;
+    let mut layout = LayoutRegions::default();
 
     if root.width == 0 || root.height == 0 {
+        state.layout = layout;
         return;
     }
 
@@ -104,7 +107,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 error: auth.error.as_deref(),
                 oauth_url: oauth_preview.as_deref(),
             };
-            render_auth_view(frame, root, &view);
+            render_auth_view(frame, root, &view, &mut layout);
         }
         Screen::Library => {
             let palette = state.palette;
@@ -179,7 +182,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                     selected_item,
                 };
                 (
-                    render_library_base(frame, root, &view, &mut table_offset),
+                    render_library_base(frame, root, &view, &mut table_offset, &mut layout),
                     selected_status,
                     selected_score,
                 )
@@ -217,9 +220,11 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 sort_field: state.sort_field,
                 sort_direction: state.sort_direction,
             };
-            render_modal(frame, root, &state.modal, palette, &modal_ctx);
+            render_modal(frame, root, &state.modal, palette, &modal_ctx, &mut layout);
         }
     }
+
+    state.layout = layout;
 }
 
 fn fill_background(frame: &mut Frame<'_>, area: Rect, palette: ThemePalette) {
@@ -276,7 +281,12 @@ fn centered_rect(area: Rect, max_width: u16, max_height: u16) -> Rect {
     Rect::new(x, y, width, height)
 }
 
-fn render_auth_view(frame: &mut Frame<'_>, root: Rect, view: &AuthView<'_>) {
+fn render_auth_view(
+    frame: &mut Frame<'_>,
+    root: Rect,
+    view: &AuthView<'_>,
+    layout: &mut LayoutRegions,
+) {
     let palette = view.palette;
     let [main_area, footer_area] = if root.height >= 4 {
         Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(root)
@@ -341,6 +351,11 @@ fn render_auth_view(frame: &mut Frame<'_>, root: Rect, view: &AuthView<'_>) {
                 ])
                 .areas(inner)
             };
+
+        layout.auth_client_id = step1_area;
+        layout.auth_open_url = step2_area;
+        layout.auth_token = step3_area;
+        layout.auth_submit = step4_area;
 
         let note_line = match view.username {
             Some(user) => Line::from(vec![
@@ -585,6 +600,7 @@ fn render_library_base(
     root: Rect,
     view: &LibraryView<'_>,
     table_offset: &mut usize,
+    layout: &mut LayoutRegions,
 ) -> Option<(MediaId, Rect)> {
     let [top_area, body_area, footer_area] = if root.height >= 10 {
         Layout::vertical([
@@ -608,10 +624,10 @@ fn render_library_base(
     if compact && top_area.height >= 2 {
         let [bar_row, tabs_row] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(top_area);
-        render_top_bar(frame, bar_row, view);
-        render_tab_strip(frame, tabs_row, view);
+        render_top_bar(frame, bar_row, view, layout);
+        render_tab_strip(frame, tabs_row, view, layout);
     } else {
-        render_top_bar(frame, top_area, view);
+        render_top_bar(frame, top_area, view, layout);
     }
 
     let padded_body = if root.width >= 84 && body_area.height >= 4 {
@@ -637,11 +653,11 @@ fn render_library_base(
             .areas(padded_body);
 
             let cover_target =
-                render_left_workspace(frame, content_area, view, table_offset);
-            render_sidebar(frame, sidebar_area, view);
+                render_left_workspace(frame, content_area, view, table_offset, layout);
+            render_sidebar(frame, sidebar_area, view, layout);
             cover_target
         } else {
-            render_left_workspace(frame, padded_body, view, table_offset)
+            render_left_workspace(frame, padded_body, view, table_offset, layout)
         }
     } else {
         None
@@ -656,6 +672,7 @@ fn render_left_workspace(
     content_area: Rect,
     view: &LibraryView<'_>,
     table_offset: &mut usize,
+    layout: &mut LayoutRegions,
 ) -> Option<(MediaId, Rect)> {
     if content_area.width == 0 || content_area.height == 0 {
         return None;
@@ -669,12 +686,20 @@ fn render_left_workspace(
     ])
     .areas(content_area);
 
+    layout.details_pane = details_area;
+    layout.table_pane = table_area;
+
     let cover_target = render_details_base(frame, details_area, view);
-    render_anime_table(frame, table_area, view, table_offset);
+    render_anime_table(frame, table_area, view, table_offset, layout);
     cover_target
 }
 
-fn render_top_bar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
+fn render_top_bar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &LibraryView<'_>,
+    layout: &mut LayoutRegions,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -781,6 +806,8 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
     ])
     .areas(inner);
 
+    layout.filter_bar = filter_area;
+
     if brand_w > 0 {
         frame.render_widget(Paragraph::new(brand_line), brand_area);
     }
@@ -845,10 +872,17 @@ fn render_top_bar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
     );
 }
 
-fn render_sidebar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
+fn render_sidebar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &LibraryView<'_>,
+    layout: &mut LayoutRegions,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
+
+    layout.sidebar_pane = area;
 
     let palette = view.palette;
     let is_focused = matches!(view.focus, FocusPane::Sidebar);
@@ -890,6 +924,8 @@ fn render_sidebar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
         Constraint::Length(logout_h),
     ])
     .areas(inner);
+
+    layout.sidebar_lists = lists_area;
 
     const MARKER_HOTKEY_SPACE_WIDTH: usize = 3;
     let mut list_items = Vec::with_capacity(LibraryStatus::ALL.len());
@@ -972,12 +1008,23 @@ fn render_sidebar(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
         };
 
         let mut footer_lines = Vec::with_capacity(2);
-        if show_logout_divider && logout_area.height >= 2 {
+        let has_divider = show_logout_divider && logout_area.height >= 2;
+        if has_divider {
             footer_lines.push(Line::styled(
                 "─".repeat(width),
                 Style::default().fg(palette.border),
             ));
         }
+        layout.sidebar_logout = if has_divider {
+            Rect::new(
+                logout_area.x,
+                logout_area.y.saturating_add(1),
+                logout_area.width,
+                1,
+            )
+        } else {
+            Rect::new(logout_area.x, logout_area.y, logout_area.width, 1)
+        };
         let logout_label = format!("  {}", SidebarItem::LogOut.label());
         let pad = width.saturating_sub(logout_label.len());
         footer_lines.push(Line::styled(
@@ -1052,7 +1099,12 @@ fn render_sidebar_overview(
 /// Degrades through progressively denser variants so every list stays visible
 /// for as long as possible instead of being clipped mid-word:
 /// full labels + counts -> short labels + counts -> short labels -> active only.
-fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
+fn render_tab_strip(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &LibraryView<'_>,
+    layout: &mut LayoutRegions,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -1108,6 +1160,10 @@ fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
     let idle_style = Style::default().fg(palette.muted);
 
     let mut spans = Vec::with_capacity(16);
+    let mut x = inner.x;
+    let max_x = inner.x.saturating_add(inner.width);
+    let mut tab_slot = 0usize;
+
     for (idx, status) in LibraryStatus::ALL.into_iter().enumerate() {
         let is_active = status == view.active_status;
         let is_cursor = is_focused && idx == view.sidebar_index;
@@ -1116,6 +1172,7 @@ fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
         }
         if !spans.is_empty() {
             spans.push(Span::raw("  "));
+            x = x.saturating_add(2);
         }
         let style = if is_cursor {
             cursor_style
@@ -1124,10 +1181,24 @@ fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
         } else {
             idle_style
         };
-        spans.push(Span::styled(tab_text(status, level.min(2)), style));
+        let label = tab_text(status, level.min(2));
+        let label_w = u16::try_from(label.chars().count()).unwrap_or(u16::MAX);
+        if tab_slot < layout.compact_tabs.len() {
+            let clipped_w = label_w.min(max_x.saturating_sub(x));
+            if clipped_w > 0 {
+                layout.compact_tabs[tab_slot] = Some((
+                    Rect::new(x, inner.y, clipped_w, 1),
+                    SidebarItem::Status(status),
+                ));
+            }
+            tab_slot += 1;
+        }
+        x = x.saturating_add(label_w);
+        spans.push(Span::styled(label, style));
     }
     if level >= 3 {
         spans.push(Span::styled("  1-6", idle_style));
+        x = x.saturating_add(5);
     }
     if show_logout {
         let style = if view.sidebar_index == logout_idx {
@@ -1139,6 +1210,15 @@ fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
             idle_style
         };
         spans.push(Span::raw("  "));
+        x = x.saturating_add(2);
+        let logout_w = "Sign Out".len() as u16;
+        if tab_slot < layout.compact_tabs.len() {
+            let clipped_w = logout_w.min(max_x.saturating_sub(x));
+            if clipped_w > 0 {
+                layout.compact_tabs[tab_slot] =
+                    Some((Rect::new(x, inner.y, clipped_w, 1), SidebarItem::LogOut));
+            }
+        }
         spans.push(Span::styled("Sign Out", style));
     }
 
@@ -1169,6 +1249,7 @@ fn render_anime_table(
     area: Rect,
     view: &LibraryView<'_>,
     table_offset: &mut usize,
+    layout: &mut LayoutRegions,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -1297,6 +1378,14 @@ fn render_anime_table(
     let total = view.visible_items.len();
     let selected = view.table_selected.min(total.saturating_sub(1));
     let viewport_rows = usize::from(inner.height.saturating_sub(1));
+    if viewport_rows > 0 {
+        layout.table_rows_area = Rect::new(
+            inner.x,
+            inner.y.saturating_add(1),
+            inner.width,
+            inner.height.saturating_sub(1),
+        );
+    }
     let window_start = if viewport_rows == 0 || total <= viewport_rows {
         0
     } else {
@@ -2019,6 +2108,7 @@ fn render_modal(
     modal: &ActiveModal,
     palette: ThemePalette,
     ctx: &ModalContext<'_>,
+    layout: &mut LayoutRegions,
 ) {
     if root.width == 0 || root.height == 0 {
         return;
@@ -2027,16 +2117,16 @@ fn render_modal(
     match modal {
         ActiveModal::None => {}
         ActiveModal::StatusPicker { selected } => {
-            render_status_picker_modal(frame, root, *selected, palette, ctx.status);
+            render_status_picker_modal(frame, root, *selected, palette, ctx.status, layout);
         }
         ActiveModal::RatingPicker { selected } => {
-            render_rating_picker_modal(frame, root, *selected, palette, ctx);
+            render_rating_picker_modal(frame, root, *selected, palette, ctx, layout);
         }
         ActiveModal::SortPicker { selected } => {
-            render_sort_picker_modal(frame, root, *selected, palette, ctx);
+            render_sort_picker_modal(frame, root, *selected, palette, ctx, layout);
         }
         ActiveModal::Help => {
-            render_help_modal(frame, root, palette, ctx);
+            render_help_modal(frame, root, palette, ctx, layout);
         }
     }
 }
@@ -2047,8 +2137,10 @@ fn render_sort_picker_modal(
     selected: usize,
     palette: ThemePalette,
     ctx: &ModalContext<'_>,
+    layout: &mut LayoutRegions,
 ) {
     let popup = centered_rect(root, 42, 11);
+    layout.modal_popup = popup;
     frame.render_widget(Clear, popup);
 
     let block = Block::bordered()
@@ -2074,6 +2166,7 @@ fn render_sort_picker_modal(
     } else {
         [inner, Rect::default()]
     };
+    layout.modal_list_area = list_area;
 
     let selected_idx = selected.min(SortField::ALL.len().saturating_sub(1));
     let items: Vec<ListItem<'_>> = SortField::ALL
@@ -2112,8 +2205,10 @@ fn render_status_picker_modal(
     selected: usize,
     palette: ThemePalette,
     current_status: Option<LibraryStatus>,
+    layout: &mut LayoutRegions,
 ) {
     let popup = centered_rect(root, 40, 12);
+    layout.modal_popup = popup;
     frame.render_widget(Clear, popup);
 
     let block = Block::bordered()
@@ -2139,6 +2234,7 @@ fn render_status_picker_modal(
     } else {
         [inner, Rect::default()]
     };
+    layout.modal_list_area = list_area;
 
     let selected_idx = selected.min(6);
     let mut items = Vec::with_capacity(7);
@@ -2209,15 +2305,17 @@ fn render_rating_picker_modal(
     selected: usize,
     palette: ThemePalette,
     ctx: &ModalContext<'_>,
+    layout: &mut LayoutRegions,
 ) {
     if !ctx.score_format.uses_choice_picker() {
-        render_numeric_rating_modal(frame, root, palette, ctx);
+        render_numeric_rating_modal(frame, root, palette, ctx, layout);
         return;
     }
 
     let is_point5 = ctx.score_format == ScoreFormat::Point5;
     let popup_height = if is_point5 { 11 } else { 9 };
     let popup = centered_rect(root, 36, popup_height);
+    layout.modal_popup = popup;
     frame.render_widget(Clear, popup);
 
     let block = Block::bordered()
@@ -2243,6 +2341,7 @@ fn render_rating_picker_modal(
     } else {
         [inner, Rect::default()]
     };
+    layout.modal_list_area = list_area;
 
     let (clear_idx, mut items) = if is_point5 {
         let cur_stars = ctx.score.map(ScoreFormat::raw_to_point5);
@@ -2317,8 +2416,10 @@ fn render_numeric_rating_modal(
     root: Rect,
     palette: ThemePalette,
     ctx: &ModalContext<'_>,
+    layout: &mut LayoutRegions,
 ) {
     let popup = centered_rect(root, 44, 9);
+    layout.modal_popup = popup;
     frame.render_widget(Clear, popup);
 
     let title = format!(" Rate Anime ({}) ", ctx.score_format.short_label());
@@ -2419,8 +2520,10 @@ fn render_help_modal(
     root: Rect,
     palette: ThemePalette,
     ctx: &ModalContext<'_>,
+    layout: &mut LayoutRegions,
 ) {
-    let popup = centered_rect(root, 70, 30);
+    let popup = centered_rect(root, 70, 31);
+    layout.modal_popup = popup;
     frame.render_widget(Clear, popup);
 
     let block = Block::bordered()
@@ -2490,6 +2593,7 @@ fn render_help_modal(
         help_row("J / K or PgUp/Dn", "Scroll anime synopsis"),
         help_row("g / G", "Jump to top / bottom"),
         help_row("Enter", "Activate collection / confirm"),
+        help_row("Click / Scroll", "Focus, select row/tab, or scroll pane"),
         Line::raw(""),
         Line::styled("Search & Sync", section_style),
         help_row("/", "Focus instant local search"),
@@ -2511,6 +2615,15 @@ fn render_help_modal(
     } else {
         [inner, Rect::default()]
     };
+
+    if body_area.height > 1 {
+        layout.help_theme_row =
+            Rect::new(body_area.x, body_area.y.saturating_add(1), body_area.width, 1);
+    }
+    if body_area.height > 2 {
+        layout.help_rating_row =
+            Rect::new(body_area.x, body_area.y.saturating_add(2), body_area.width, 1);
+    }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
 
@@ -2606,7 +2719,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_auth_view(f, area, &view);
+                render_auth_view(f, area, &view, &mut LayoutRegions::default());
             })
             .unwrap();
 
@@ -2645,7 +2758,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_auth_view(f, area, &view);
+                render_auth_view(f, area, &view, &mut LayoutRegions::default());
             })
             .unwrap();
 
@@ -2726,7 +2839,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                cover_rect = render_library_base(f, area, &view, &mut table_offset);
+                cover_rect = render_library_base(f, area, &view, &mut table_offset, &mut LayoutRegions::default());
             })
             .unwrap();
 
@@ -2827,7 +2940,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                cover_rect = render_library_base(f, area, &view, &mut table_offset);
+                cover_rect = render_library_base(f, area, &view, &mut table_offset, &mut LayoutRegions::default());
             })
             .unwrap();
 
@@ -2884,7 +2997,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &empty_view, &mut table_offset);
+                render_library_base(f, area, &empty_view, &mut table_offset, &mut LayoutRegions::default());
             })
             .unwrap();
 
@@ -2902,7 +3015,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &filtered_empty_view, &mut table_offset);
+                render_library_base(f, area, &filtered_empty_view, &mut table_offset, &mut LayoutRegions::default());
             })
             .unwrap();
 
@@ -2939,6 +3052,7 @@ mod tests {
                     &ActiveModal::StatusPicker { selected: 6 },
                     palette,
                     &empty_ctx,
+                    &mut LayoutRegions::default(),
                 );
             })
             .unwrap();
@@ -2971,6 +3085,7 @@ mod tests {
                     &ActiveModal::RatingPicker { selected: 0 },
                     palette,
                     &p3_ctx,
+                    &mut LayoutRegions::default(),
                 );
             })
             .unwrap();
@@ -3004,6 +3119,7 @@ mod tests {
                     &ActiveModal::RatingPicker { selected: 0 },
                     palette,
                     &decimal_ctx,
+                    &mut LayoutRegions::default(),
                 );
             })
             .unwrap();
@@ -3016,7 +3132,14 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_modal(f, area, &ActiveModal::Help, palette, &decimal_ctx);
+                render_modal(
+                    f,
+                    area,
+                    &ActiveModal::Help,
+                    palette,
+                    &decimal_ctx,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
         let help_buf = buffer_to_string(terminal.backend());
@@ -3039,6 +3162,7 @@ mod tests {
                     &ActiveModal::SortPicker { selected: 2 },
                     palette,
                     &decimal_ctx,
+                    &mut LayoutRegions::default(),
                 );
             })
             .unwrap();
@@ -3235,7 +3359,7 @@ mod tests {
                 .draw(|f| {
                     let area = f.area();
                     fill_background(f, area, palette);
-                    render_auth_view(f, area, &auth_view);
+                    render_auth_view(f, area, &auth_view, &mut LayoutRegions::default());
                 })
                 .unwrap();
 
@@ -3286,8 +3410,15 @@ mod tests {
                 .draw(|f| {
                     let area = f.area();
                     fill_background(f, area, palette);
-                    render_library_base(f, area, &lib_view, &mut table_offset);
-                    render_modal(f, area, &ActiveModal::Help, palette, &modal_ctx);
+                    render_library_base(f, area, &lib_view, &mut table_offset, &mut LayoutRegions::default());
+                    render_modal(
+                        f,
+                        area,
+                        &ActiveModal::Help,
+                        palette,
+                        &modal_ctx,
+                        &mut LayoutRegions::default(),
+                    );
                 })
                 .unwrap();
         }
@@ -3507,7 +3638,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &view, &mut table_offset);
+                render_library_base(f, area, &view, &mut table_offset, &mut LayoutRegions::default());
             })
             .unwrap();
         let wide_buf = buffer_to_string(terminal.backend());
@@ -3531,7 +3662,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &caught_up_view, &mut table_offset);
+                render_library_base(f, area, &caught_up_view, &mut table_offset, &mut LayoutRegions::default());
             })
             .unwrap();
         let caught_up_buf = buffer_to_string(terminal.backend());
@@ -3549,7 +3680,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &finished_view, &mut table_offset);
+                render_library_base(f, area, &finished_view, &mut table_offset, &mut LayoutRegions::default());
             })
             .unwrap();
         let finished_buf = buffer_to_string(terminal.backend());
@@ -3564,7 +3695,7 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &view, &mut narrow_offset);
+                render_library_base(f, area, &view, &mut narrow_offset, &mut LayoutRegions::default());
             })
             .unwrap();
         let narrow_buf = buffer_to_string(narrow_term.backend());
@@ -3622,7 +3753,7 @@ mod tests {
             let mut offset = 0;
             terminal
                 .draw(|f| {
-                    cover = render_library_base(f, f.area(), &view, &mut offset);
+                    cover = render_library_base(f, f.area(), &view, &mut offset, &mut LayoutRegions::default());
                 })
                 .unwrap();
             cover.map(|(_, rect)| rect)
@@ -3630,10 +3761,10 @@ mod tests {
 
         // 55 cols can display cover art when height allows.
         let rect_55 = measure_cover(55, 36).expect("55x36 should display cover art");
-        let rect_63 = measure_cover(63, 36).expect("63x36 should display cover art");
         let rect_78 = measure_cover(78, 36).expect("78x36 should display cover art");
         let rect_140 = measure_cover(140, 45).expect("140x45 should display cover art");
 
+        let rect_63 = measure_cover(63, 36).expect("63x36 should display cover art");
         // Cover at 78 cols (with right sidebar, no top strip) must not shrink below 63 cols.
         assert!(
             rect_78.width >= rect_63.width && rect_78.height >= rect_63.height,
@@ -3703,7 +3834,7 @@ mod tests {
             let mut offset = 0;
             terminal
                 .draw(|f| {
-                    cover = render_library_base(f, f.area(), &view, &mut offset);
+                    cover = render_library_base(f, f.area(), &view, &mut offset, &mut LayoutRegions::default());
                 })
                 .unwrap();
 
@@ -3785,7 +3916,7 @@ mod tests {
         // Scroll down to row 14 => window should be [10..15], offset = 10.
         let view = make_view(palette, 14, &item_refs);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
             .unwrap();
         assert_eq!(offset, 10);
         let buf = buffer_to_string(terminal.backend());
@@ -3797,14 +3928,14 @@ mod tests {
         // Move up inside viewport (14 -> 12): offset remains steady at 10.
         let view = make_view(palette, 12, &item_refs);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
             .unwrap();
         assert_eq!(offset, 10);
 
         // Scroll above viewport (12 -> 7): offset shifts up to 7.
         let view = make_view(palette, 7, &item_refs);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
             .unwrap();
         assert_eq!(offset, 7);
         let buf = buffer_to_string(terminal.backend());
@@ -3815,7 +3946,7 @@ mod tests {
         // Filtering down to fewer rows than viewport resets offset to 0.
         let view = make_view(palette, 1, &item_refs[..3]);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
             .unwrap();
         assert_eq!(offset, 0);
 
@@ -3823,8 +3954,224 @@ mod tests {
         let mut tiny = Terminal::new(TestBackend::new(80, 3)).unwrap();
         offset = 5;
         let view = make_view(palette, 10, &item_refs);
-        tiny.draw(|f| render_anime_table(f, f.area(), &view, &mut offset))
+        tiny.draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
             .unwrap();
         assert_eq!(offset, 0);
+    }
+
+    #[test]
+    fn mouse_interactions_support_click_scroll_modals_compact_tabs_and_ignore_hover() {
+        use std::collections::HashMap;
+
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mouse_event = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let palette = ThemePalette::from_name("anilist");
+        let watching: Vec<_> = (0..18u32)
+            .map(|idx| {
+                make_item(
+                    100 + idx,
+                    &format!("Watching Show {idx:02}"),
+                    None,
+                    LibraryStatus::Watching,
+                    idx,
+                    Some(24),
+                    None,
+                )
+            })
+            .collect();
+        let planning = vec![make_item(
+            500,
+            "Planned Show",
+            None,
+            LibraryStatus::Planning,
+            0,
+            Some(12),
+            None,
+        )];
+
+        let mut lists = HashMap::new();
+        lists.insert(LibraryStatus::Watching, watching);
+        lists.insert(LibraryStatus::Planning, planning);
+
+        let auth = crate::config::AuthSession {
+            client_id: Some("123".to_owned()),
+            access_token: Some("tok".to_owned()),
+            username: Some("nkaet".to_owned()),
+        };
+        let mut state = AppState::new(palette, auth);
+        state.library = crate::domain::LibraryCollection::from_lists(lists);
+        state.rebuild_visible_rows();
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+
+        // Hover/movement is ignored so it never triggers redraws.
+        let moved = state.handle_mouse(mouse_event(
+            MouseEventKind::Moved,
+            state.layout.table_pane.x + 1,
+            state.layout.table_pane.y + 1,
+        ));
+        assert!(!moved.changed);
+        assert!(moved.commands.is_empty());
+
+        // Click a visible table row (row index 2 -> item 2).
+        let rows = state.layout.table_rows_area;
+        let click_row = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            rows.x + 1,
+            rows.y + 2,
+        ));
+        assert!(click_row.changed);
+        assert_eq!(state.table_selected, 2);
+
+        // Scroll down past the bottom of the viewport, then click row 1 inside the scrolled window.
+        state.table_selected = 15;
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+        let scrolled_offset = state.table_offset;
+        assert!(scrolled_offset > 0);
+        let rows = state.layout.table_rows_area;
+        let click_scrolled = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            rows.x + 1,
+            rows.y + 1,
+        ));
+        assert!(click_scrolled.changed);
+        assert_eq!(state.table_selected, scrolled_offset + 1);
+
+        // Focus Details via click and scroll Spotlight without moving table selection.
+        let details = state.layout.details_pane;
+        let focus_details = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            details.x + 1,
+            details.y + 1,
+        ));
+        assert!(focus_details.changed);
+        assert_eq!(state.focus, FocusPane::Details);
+
+        let before_selected = state.table_selected;
+        let scroll_details = state.handle_mouse(mouse_event(
+            MouseEventKind::ScrollDown,
+            details.x + 1,
+            details.y + 1,
+        ));
+        assert!(scroll_details.changed);
+        assert_eq!(state.description_scroll, 1);
+        assert_eq!(state.table_selected, before_selected);
+
+        // Scroll over Table while Details is focused still moves table selection.
+        let table = state.layout.table_pane;
+        let scroll_table = state.handle_mouse(mouse_event(
+            MouseEventKind::ScrollUp,
+            table.x + 1,
+            table.y + 1,
+        ));
+        assert!(scroll_table.changed);
+        assert_eq!(state.table_selected, before_selected - 1);
+        assert_eq!(state.description_scroll, 0);
+
+        // Open SortPicker: clicking outside dismisses it; clicking row 1 selects Title sort.
+        state.modal = ActiveModal::SortPicker { selected: 0 };
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+        let dismiss = state.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 0, 0));
+        assert!(dismiss.changed);
+        assert_eq!(state.modal, ActiveModal::None);
+
+        state.modal = ActiveModal::SortPicker { selected: 0 };
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+        let list_area = state.layout.modal_list_area;
+        let pick_title = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            list_area.x + 1,
+            list_area.y + 1,
+        ));
+        assert!(pick_title.changed);
+        assert_eq!(state.modal, ActiveModal::None);
+        assert_eq!(state.sort_field, SortField::Title);
+
+        // Help modal: clicking Theme row cycles theme.
+        let prev_theme = state.theme_name().to_owned();
+        state.modal = ActiveModal::Help;
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+        let theme_row = state.layout.help_theme_row;
+        let cycle_theme = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            theme_row.x + 1,
+            theme_row.y,
+        ));
+        assert!(cycle_theme.changed);
+        assert_ne!(state.theme_name(), prev_theme);
+        state.modal = ActiveModal::None;
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+
+        // Click Planning in sidebar switches active status.
+        let sidebar_lists = state.layout.sidebar_lists;
+        let pick_planning = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            sidebar_lists.x + 1,
+            sidebar_lists.y + 1,
+        ));
+        assert!(pick_planning.changed);
+        assert_eq!(state.active_status, LibraryStatus::Planning);
+
+        // Compact mode (<76 cols): clicking Watching tab switches back to Watching.
+        let mut narrow = Terminal::new(TestBackend::new(60, 28)).unwrap();
+        narrow.draw(|f| super::render(f, &mut state)).unwrap();
+        let watching_tab = state
+            .layout
+            .compact_tabs
+            .iter()
+            .flatten()
+            .find(|(_, item)| *item == SidebarItem::Status(LibraryStatus::Watching))
+            .map(|(rect, _)| *rect)
+            .expect("watching compact tab should be recorded");
+        let click_tab = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            watching_tab.x,
+            watching_tab.y,
+        ));
+        assert!(click_tab.changed);
+        assert_eq!(state.active_status, LibraryStatus::Watching);
+
+        // Wide mode again: two-click Sign Out safety (first click selects, second click logs out).
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+        let logout_rect = state.layout.sidebar_logout;
+        let first_logout = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            logout_rect.x + 1,
+            logout_rect.y,
+        ));
+        assert!(first_logout.changed);
+        assert!(matches!(state.screen, Screen::Library));
+        assert_eq!(state.focus, FocusPane::Sidebar);
+        assert_eq!(state.sidebar_index, SidebarItem::ALL.len() - 1);
+
+        let second_logout = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            logout_rect.x + 1,
+            logout_rect.y,
+        ));
+        assert!(second_logout.changed);
+        assert!(matches!(state.screen, Screen::Auth(_)));
+
+        // Auth screen: clicking Token field focuses AuthField::Token.
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+        let token_box = state.layout.auth_token;
+        let click_token = state.handle_mouse(mouse_event(
+            MouseEventKind::Down(MouseButton::Left),
+            token_box.x + 1,
+            token_box.y + 1,
+        ));
+        assert!(click_token.changed);
+        assert!(matches!(
+            state.screen,
+            Screen::Auth(ref auth) if auth.focused == AuthField::Token
+        ));
     }
 }

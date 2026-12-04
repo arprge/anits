@@ -7,6 +7,7 @@ use crate::current_unix_secs;
 
 use crossterm::event::{
     Event as CrosstermEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    MouseButton, MouseEvent, MouseEventKind,
 };
 use futures::StreamExt;
 use ratatui::Terminal;
@@ -316,6 +317,58 @@ pub enum AppEvent {
     Tick,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LayoutRegions {
+    pub filter_bar: Rect,
+    pub details_pane: Rect,
+    pub table_pane: Rect,
+    pub table_rows_area: Rect,
+    pub sidebar_pane: Rect,
+    pub sidebar_lists: Rect,
+    pub sidebar_logout: Rect,
+    pub compact_tabs: [Option<(Rect, SidebarItem)>; 7],
+    pub modal_popup: Rect,
+    pub modal_list_area: Rect,
+    pub help_theme_row: Rect,
+    pub help_rating_row: Rect,
+    pub auth_client_id: Rect,
+    pub auth_open_url: Rect,
+    pub auth_token: Rect,
+    pub auth_submit: Rect,
+}
+
+#[derive(Debug, Default)]
+pub struct MouseOutcome {
+    pub changed: bool,
+    pub commands: Vec<AppCommand>,
+}
+
+impl MouseOutcome {
+    #[must_use]
+    pub const fn ignored() -> Self {
+        Self {
+            changed: false,
+            commands: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn redraw() -> Self {
+        Self {
+            changed: true,
+            commands: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn with_commands(commands: Vec<AppCommand>) -> Self {
+        Self {
+            changed: true,
+            commands,
+        }
+    }
+}
+
 pub struct AppState {
     pub screen: Screen,
     pub palette: ThemePalette,
@@ -344,6 +397,7 @@ pub struct AppState {
     pub last_cover_area: Rect,
     pub pending_reencode: Option<(MediaId, Rect)>,
     pub cover_cache: CoverCache,
+    pub layout: LayoutRegions,
     app_config: AppConfig,
     auth_session: AuthSession,
     visible_rows: Vec<(LibraryStatus, usize)>,
@@ -419,6 +473,7 @@ impl AppState {
             last_cover_area: Rect::default(),
             pending_reencode: None,
             cover_cache: CoverCache::default(),
+            layout: LayoutRegions::default(),
             app_config,
             auth_session: auth,
             visible_rows: Vec::new(),
@@ -581,6 +636,20 @@ impl AppState {
         match self.screen {
             Screen::Auth(_) => self.handle_auth_key(key),
             Screen::Library => self.handle_library_key(key),
+        }
+    }
+
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) -> MouseOutcome {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left)
+            | MouseEventKind::ScrollDown
+            | MouseEventKind::ScrollUp => {}
+            _ => return MouseOutcome::ignored(),
+        }
+
+        match self.screen {
+            Screen::Auth(_) => self.handle_auth_mouse(mouse),
+            Screen::Library => self.handle_library_mouse(mouse),
         }
     }
 
@@ -973,6 +1042,325 @@ impl AppState {
                 }
             },
             _ => Vec::new(),
+        }
+    }
+
+    fn handle_auth_mouse(&mut self, mouse: MouseEvent) -> MouseOutcome {
+        if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+            return MouseOutcome::ignored();
+        }
+        let layout = self.layout;
+        let Screen::Auth(ref mut auth) = self.screen else {
+            return MouseOutcome::ignored();
+        };
+        if auth.submitting {
+            return MouseOutcome::ignored();
+        }
+
+        let (col, row) = (mouse.column, mouse.row);
+        if rect_contains(layout.auth_client_id, col, row) {
+            if auth.focused != AuthField::ClientId {
+                auth.focused = AuthField::ClientId;
+                return MouseOutcome::redraw();
+            }
+            return MouseOutcome::ignored();
+        }
+        if rect_contains(layout.auth_token, col, row) {
+            if auth.focused != AuthField::Token {
+                auth.focused = AuthField::Token;
+                return MouseOutcome::redraw();
+            }
+            return MouseOutcome::ignored();
+        }
+        if rect_contains(layout.auth_open_url, col, row) {
+            auth.focused = AuthField::OpenUrl;
+            return MouseOutcome::with_commands(open_auth_url(auth));
+        }
+        if rect_contains(layout.auth_submit, col, row) {
+            auth.focused = AuthField::Submit;
+            return MouseOutcome::with_commands(submit_auth_form(auth));
+        }
+        MouseOutcome::ignored()
+    }
+
+    fn handle_library_mouse(&mut self, mouse: MouseEvent) -> MouseOutcome {
+        if self.modal != ActiveModal::None {
+            return self.handle_modal_mouse(mouse);
+        }
+
+        let (col, row) = (mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if rect_contains(self.layout.filter_bar, col, row) {
+                    if !self.filter_active {
+                        self.filter_active = true;
+                        return MouseOutcome::redraw();
+                    }
+                    return MouseOutcome::ignored();
+                }
+
+                let mut changed = false;
+                if self.filter_active {
+                    self.filter_active = false;
+                    changed = true;
+                }
+
+                for &(rect, item) in self.layout.compact_tabs.iter().flatten() {
+                    if rect_contains(rect, col, row) {
+                        return match item {
+                            SidebarItem::Status(status) => {
+                                self.focus = FocusPane::Table;
+                                MouseOutcome::with_commands(self.switch_active_status(status))
+                            }
+                            SidebarItem::LogOut => {
+                                MouseOutcome::with_commands(self.perform_logout())
+                            }
+                        };
+                    }
+                }
+
+                if rect_contains(self.layout.sidebar_lists, col, row) {
+                    let idx = usize::from(row - self.layout.sidebar_lists.y);
+                    if let Some(status) = LibraryStatus::from_index(idx) {
+                        self.focus = FocusPane::Table;
+                        return MouseOutcome::with_commands(self.switch_active_status(status));
+                    }
+                }
+
+                if rect_contains(self.layout.sidebar_logout, col, row) {
+                    let logout_idx = SidebarItem::ALL.len().saturating_sub(1);
+                    if self.focus == FocusPane::Sidebar && self.sidebar_index == logout_idx {
+                        return MouseOutcome::with_commands(self.perform_logout());
+                    }
+                    self.focus = FocusPane::Sidebar;
+                    self.sidebar_index = logout_idx;
+                    return MouseOutcome::redraw();
+                }
+
+                if rect_contains(self.layout.sidebar_pane, col, row) {
+                    if self.focus != FocusPane::Sidebar {
+                        self.focus = FocusPane::Sidebar;
+                        changed = true;
+                    }
+                    return MouseOutcome {
+                        changed,
+                        commands: Vec::new(),
+                    };
+                }
+
+                if rect_contains(self.layout.table_rows_area, col, row) {
+                    if self.focus != FocusPane::Table {
+                        self.focus = FocusPane::Table;
+                        changed = true;
+                    }
+                    let target_idx =
+                        self.table_offset + usize::from(row - self.layout.table_rows_area.y);
+                    if target_idx < self.visible_rows.len() && self.table_selected != target_idx {
+                        self.table_selected = target_idx;
+                        self.description_scroll = 0;
+                        return MouseOutcome::with_commands(self.ensure_covers_commands());
+                    }
+                    return MouseOutcome {
+                        changed,
+                        commands: Vec::new(),
+                    };
+                }
+
+                if rect_contains(self.layout.table_pane, col, row) {
+                    if self.focus != FocusPane::Table {
+                        self.focus = FocusPane::Table;
+                        changed = true;
+                    }
+                    return MouseOutcome {
+                        changed,
+                        commands: Vec::new(),
+                    };
+                }
+
+                if rect_contains(self.layout.details_pane, col, row) {
+                    if self.focus != FocusPane::Details {
+                        self.focus = FocusPane::Details;
+                        changed = true;
+                    }
+                    return MouseOutcome {
+                        changed,
+                        commands: Vec::new(),
+                    };
+                }
+
+                MouseOutcome {
+                    changed,
+                    commands: Vec::new(),
+                }
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let down = matches!(mouse.kind, MouseEventKind::ScrollDown);
+                if rect_contains(self.layout.details_pane, col, row) {
+                    if self.selected_item().is_none() {
+                        return MouseOutcome::ignored();
+                    }
+                    let next = if down {
+                        self.description_scroll.saturating_add(1)
+                    } else {
+                        self.description_scroll.saturating_sub(1)
+                    };
+                    if next != self.description_scroll {
+                        self.description_scroll = next;
+                        return MouseOutcome::redraw();
+                    }
+                    return MouseOutcome::ignored();
+                }
+
+                if rect_contains(self.layout.table_pane, col, row) {
+                    if self.visible_rows.is_empty() {
+                        return MouseOutcome::ignored();
+                    }
+                    let next = if down {
+                        (self.table_selected + 1).min(self.visible_rows.len() - 1)
+                    } else {
+                        self.table_selected.saturating_sub(1)
+                    };
+                    if next != self.table_selected {
+                        self.table_selected = next;
+                        self.description_scroll = 0;
+                        return MouseOutcome::with_commands(self.ensure_covers_commands());
+                    }
+                    return MouseOutcome::ignored();
+                }
+
+                if rect_contains(self.layout.sidebar_pane, col, row) {
+                    let cur_idx = self.active_status.index();
+                    let next_idx = if down {
+                        (cur_idx + 1).min(LibraryStatus::ALL.len() - 1)
+                    } else {
+                        cur_idx.saturating_sub(1)
+                    };
+                    if next_idx != cur_idx {
+                        if let Some(status) = LibraryStatus::from_index(next_idx) {
+                            return MouseOutcome::with_commands(self.switch_active_status(status));
+                        }
+                    }
+                }
+
+                MouseOutcome::ignored()
+            }
+            _ => MouseOutcome::ignored(),
+        }
+    }
+
+    fn handle_modal_mouse(&mut self, mouse: MouseEvent) -> MouseOutcome {
+        let (col, row) = (mouse.column, mouse.row);
+        let count = self.active_modal_options_count();
+
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !rect_contains(self.layout.modal_popup, col, row) {
+                    self.modal = ActiveModal::None;
+                    self.rating_input_error = None;
+                    return MouseOutcome::redraw();
+                }
+
+                match self.modal {
+                    ActiveModal::None => MouseOutcome::ignored(),
+                    ActiveModal::Help => {
+                        if rect_contains(self.layout.help_theme_row, col, row) {
+                            return MouseOutcome::with_commands(self.cycle_theme());
+                        }
+                        if rect_contains(self.layout.help_rating_row, col, row) {
+                            return MouseOutcome::with_commands(self.cycle_score_format());
+                        }
+                        MouseOutcome::ignored()
+                    }
+                    ActiveModal::StatusPicker { .. } => {
+                        if rect_contains(self.layout.modal_list_area, col, row) {
+                            let idx = usize::from(row - self.layout.modal_list_area.y);
+                            if idx < count {
+                                self.modal = ActiveModal::None;
+                                return MouseOutcome::with_commands(
+                                    self.confirm_status_picker(idx),
+                                );
+                            }
+                        }
+                        MouseOutcome::ignored()
+                    }
+                    ActiveModal::SortPicker { .. } => {
+                        if rect_contains(self.layout.modal_list_area, col, row) {
+                            let idx = usize::from(row - self.layout.modal_list_area.y);
+                            if idx < count {
+                                self.modal = ActiveModal::None;
+                                return MouseOutcome::with_commands(self.confirm_sort_picker(idx));
+                            }
+                        }
+                        MouseOutcome::ignored()
+                    }
+                    ActiveModal::RatingPicker { .. } => {
+                        let format = self.effective_score_format();
+                        if format.uses_choice_picker()
+                            && rect_contains(self.layout.modal_list_area, col, row)
+                        {
+                            let idx = usize::from(row - self.layout.modal_list_area.y);
+                            if idx < count {
+                                self.modal = ActiveModal::None;
+                                return MouseOutcome::with_commands(
+                                    self.confirm_rating_choice(format, idx),
+                                );
+                            }
+                        }
+                        MouseOutcome::ignored()
+                    }
+                }
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let down = matches!(mouse.kind, MouseEventKind::ScrollDown);
+                match self.modal {
+                    ActiveModal::StatusPicker { selected } if count > 0 => {
+                        let next = if down {
+                            (selected + 1).min(count - 1)
+                        } else {
+                            selected.saturating_sub(1)
+                        };
+                        if next != selected {
+                            self.modal = ActiveModal::StatusPicker { selected: next };
+                            return MouseOutcome::redraw();
+                        }
+                        MouseOutcome::ignored()
+                    }
+                    ActiveModal::SortPicker { selected } if count > 0 => {
+                        let next = if down {
+                            (selected + 1).min(count - 1)
+                        } else {
+                            selected.saturating_sub(1)
+                        };
+                        if next != selected {
+                            self.modal = ActiveModal::SortPicker { selected: next };
+                            return MouseOutcome::redraw();
+                        }
+                        MouseOutcome::ignored()
+                    }
+                    ActiveModal::RatingPicker { selected } => {
+                        let format = self.effective_score_format();
+                        if format.uses_choice_picker() {
+                            if count > 0 {
+                                let next = if down {
+                                    (selected + 1).min(count - 1)
+                                } else {
+                                    selected.saturating_sub(1)
+                                };
+                                if next != selected {
+                                    self.modal = ActiveModal::RatingPicker { selected: next };
+                                    return MouseOutcome::redraw();
+                                }
+                            }
+                            MouseOutcome::ignored()
+                        } else {
+                            self.step_rating_input(format, if down { -1 } else { 1 });
+                            MouseOutcome::redraw()
+                        }
+                    }
+                    _ => MouseOutcome::ignored(),
+                }
+            }
+            _ => MouseOutcome::ignored(),
         }
     }
 
@@ -2050,6 +2438,15 @@ impl AppState {
     }
 }
 
+fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && col >= rect.x
+        && col < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
+}
+
 fn open_auth_url(auth: &mut AuthScreenState) -> Vec<AppCommand> {
     match oauth_url(&auth.client_id) {
         Ok(url) => {
@@ -2359,6 +2756,15 @@ pub async fn run_app<B: Backend>(
                             should_quit = true;
                         }
                         needs_redraw = true;
+                    }
+                    Some(Ok(CrosstermEvent::Mouse(mouse))) => {
+                        let outcome = state.handle_mouse(mouse);
+                        if execute_commands(&mut state, &mut ctx, outcome.commands) {
+                            should_quit = true;
+                        }
+                        if outcome.changed {
+                            needs_redraw = true;
+                        }
                     }
                     Some(Ok(CrosstermEvent::Resize(_, _))) => {
                         needs_redraw = true;

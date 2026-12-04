@@ -4,6 +4,7 @@ use std::io::{self, Stdout};
 
 use anyhow::Result;
 use crossterm::cursor::{Hide, Show};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -15,9 +16,9 @@ use ratatui_image::picker::Picker;
 use anits::{AnilistClient, load_app_config, load_auth_session, run_app};
 
 fn restore_terminal() {
-    let _ = disable_raw_mode();
     let mut stdout = io::stdout();
-    let _ = execute!(stdout, LeaveAlternateScreen, Show);
+    let _ = execute!(stdout, DisableMouseCapture, LeaveAlternateScreen, Show);
+    let _ = disable_raw_mode();
 }
 
 struct TerminalGuard;
@@ -51,8 +52,9 @@ async fn main() -> Result<()> {
     terminal.clear()?;
 
     // Query terminal graphics capabilities after entering alternate screen and
-    // before spawning crossterm's EventStream.
+    // before enabling mouse capture or spawning crossterm's EventStream.
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::from_fontsize((8, 16)));
+    execute!(terminal.backend_mut(), EnableMouseCapture)?;
 
     let run_result = run_app(&mut terminal, app_config, auth, client, picker).await;
 
