@@ -1456,7 +1456,7 @@ fn render_anime_table(
 
         let row = match mode {
             TableLayoutMode::WideWithList => {
-                let airing = airing_cell(item, behind, is_selected_focused, palette);
+                let airing = airing_cell(item, behind, is_selected_focused, view.now_unix, palette);
                 let avg = format_avg_score(item.average_score);
                 Row::new([
                     title_cell,
@@ -1469,7 +1469,7 @@ fn render_anime_table(
                 ])
             }
             TableLayoutMode::Wide => {
-                let airing = airing_cell(item, behind, is_selected_focused, palette);
+                let airing = airing_cell(item, behind, is_selected_focused, view.now_unix, palette);
                 let avg = format_avg_score(item.average_score);
                 Row::new([title_cell, progress, rating_cell, Cell::from(avg), airing])
             }
@@ -1618,9 +1618,17 @@ fn airing_cell<'a>(
     item: &AnimeItem,
     behind: Option<NonZeroU32>,
     is_selected_focused: bool,
+    now_unix: u64,
     palette: ThemePalette,
 ) -> Cell<'a> {
-    if let Some(unwatched) = behind {
+    let has_countdown = item.is_releasing()
+        && item
+            .next_airing
+            .and_then(|n| n.countdown_display(now_unix))
+            .is_some();
+    if let Some(unwatched) = behind
+        && !has_countdown
+    {
         let label = if unwatched.get() == 1 {
             Cow::Borrowed("1 ep behind")
         } else {
@@ -1864,8 +1872,7 @@ fn render_details_info(
             Style::default().fg(palette.secondary),
         ));
     }
-    if behind.is_none()
-        && item.is_releasing()
+    if item.is_releasing()
         && let Some(next) = item.next_airing
         && let Some(countdown) = next.countdown_display(now_unix)
     {
@@ -2720,23 +2727,23 @@ fn render_help_modal(
         ]),
         Line::raw(""),
         Line::styled("Navigation", section_style),
-        help_row("Tab / h / l", "Focus workspace / Collections"),
-        help_row("1 - 6", "Switch library collection"),
-        help_row("j / k or ↑ / ↓", "Move cursor / scroll spotlight"),
-        help_row("J / K, PgUp/Dn", "Scroll anime synopsis"),
-        help_row("g / G, Enter", "Jump top/bottom, confirm"),
-        help_row("Click / Scroll", "Focus, select, or scroll pane"),
+        help_row("Tab, h, l", "Switch focus between workspace and lists"),
+        help_row("1 - 6", "Jump to a library collection"),
+        help_row("j, k, ↑, ↓", "Move cursor or scroll spotlight"),
+        help_row("J, K, PgUp, PgDn", "Scroll anime synopsis"),
+        help_row("g, G, Enter", "Jump to top or bottom, confirm"),
+        help_row("Mouse", "Click to focus or select, wheel to scroll"),
         Line::styled("Search & Sync", section_style),
-        help_row("/, Ctrl+A", "Local search / toggle List vs All"),
-        help_row("s / S", "Sort list / reverse order"),
-        help_row("Esc", "Clear search / unfocus / close"),
+        help_row("/, Ctrl+A", "Local search, toggle List or All scope"),
+        help_row("s, S", "Sort list, reverse sort order"),
+        help_row("Esc", "Clear search, unfocus, or close modal"),
         help_row("R", "Refresh library from AniList"),
         Line::styled("Library Actions", section_style),
-        help_row("+ / = / i, - / d", "Increment / decrement episodes"),
-        help_row("a", "Move collection or remove"),
+        help_row("+ / = / i, - / d", "Increment or decrement episodes"),
+        help_row("a", "Move to collection or remove"),
         help_row("r", "Rate anime or clear rating"),
-        help_row("v / V", "Open AniList / copy link"),
-        help_row("? / q / Ctrl+C", "Toggle help / Quit"),
+        help_row("v / V", "Open AniList in browser, copy link"),
+        help_row("?, q, Ctrl+C", "Toggle help, Quit"),
     ];
 
     let [body_area, hint_area] = if inner.height >= 4 {
@@ -3823,10 +3830,10 @@ mod tests {
             .unwrap();
         let wide_buf = buffer_to_string(terminal.backend());
         assert!(wide_buf.contains("1 episode behind"));
+        assert!(wide_buf.contains("Ep 23 in 1d"));
         assert!(wide_buf.contains("21 / 26 +1"));
-        assert!(wide_buf.contains("1 ep behind"));
         assert!(wide_buf.contains("7 / 12 +3"));
-        assert!(wide_buf.contains("3 eps behind"));
+        assert!(wide_buf.contains("Releasing"));
         assert!(wide_buf.contains("Unwatched"));
         // Finished row has no "+N" or "behind" badge.
         assert!(wide_buf.contains("12 / 28"));
@@ -3898,7 +3905,7 @@ mod tests {
             .unwrap();
         let narrow_buf = buffer_to_string(narrow_term.backend());
         assert!(narrow_buf.contains("21 / 26 +1"));
-        assert!(narrow_buf.contains("1 ep behind"));
+        assert!(narrow_buf.contains("Ep 23 in 1d"));
     }
 
     #[test]
