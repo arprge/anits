@@ -1389,13 +1389,15 @@ fn render_anime_table(
     let window_start = if viewport_rows == 0 || total <= viewport_rows {
         0
     } else {
-        let mut off = (*table_offset).min(total - viewport_rows);
-        if selected < off {
-            off = selected;
-        } else if selected >= off + viewport_rows {
-            off = selected + 1 - viewport_rows;
-        }
-        off
+        // Keep `scrolloff` context rows visible above and below cursor
+        let scrolloff = 2usize.min(viewport_rows.saturating_sub(1) / 2);
+        let min_off = selected
+            .saturating_add(scrolloff + 1)
+            .saturating_sub(viewport_rows);
+        let max_off = selected.saturating_sub(scrolloff);
+        (*table_offset)
+            .clamp(min_off, max_off)
+            .min(total - viewport_rows)
     };
     let window_end = (window_start + viewport_rows).min(total);
 
@@ -3523,15 +3525,15 @@ mod tests {
         state.library = library;
         state.rebuild_visible_rows();
 
-        // Scroll down past the bottom of the viewport.
-        state.table_selected = 14;
+        // Scroll down to the bottom of the list.
+        state.table_selected = 19;
         terminal.draw(|f| super::render(f, &mut state)).unwrap();
         let offset_at_bottom = state.table_offset;
         assert!(offset_at_bottom > 0, "table should have scrolled down");
 
-        // Pressing Up once should move the highlight up inside the viewport,
+        // Pressing Up once from the bottom should move the highlight up inside the viewport,
         // keeping the scroll offset steady rather than pinning the cursor to the bottom.
-        state.table_selected = 13;
+        state.table_selected = 18;
         terminal.draw(|f| super::render(f, &mut state)).unwrap();
         assert_eq!(state.table_offset, offset_at_bottom);
     }
@@ -3909,39 +3911,52 @@ mod tests {
             }
         }
 
-        // Area 80x8 => inner height = 6 => 1 header + 5 viewport rows.
+        // Area 80x8 => inner height = 6 => 1 header + 5 viewport rows (scrolloff = 2).
         let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
         let mut offset = 0usize;
 
-        // Scroll down to row 14 => window should be [10..15], offset = 10.
+        // Moving down to row 3 (within 2 rows of bottom of [0..5]) scrolls early by 1 row -> [1..6].
+        let view = make_view(palette, 3, &item_refs);
+        terminal
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
+            .unwrap();
+        assert_eq!(offset, 1);
+
+        // Scroll down to row 14 => window [12..17] (2 rows above & 2 rows below), offset = 12.
         let view = make_view(palette, 14, &item_refs);
         terminal
             .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
             .unwrap();
-        assert_eq!(offset, 10);
+        assert_eq!(offset, 12);
         let buf = buffer_to_string(terminal.backend());
+        assert!(buf.contains("Viewport Show 12"));
         assert!(buf.contains("Viewport Show 14"));
-        assert!(buf.contains("Viewport Show 10"));
-        assert!(!buf.contains("Viewport Show 09"));
-        assert!(!buf.contains("Viewport Show 15"));
+        assert!(buf.contains("Viewport Show 16"));
+        assert!(!buf.contains("Viewport Show 11"));
+        assert!(!buf.contains("Viewport Show 17"));
 
-        // Move up inside viewport (14 -> 12): offset remains steady at 10.
-        let view = make_view(palette, 12, &item_refs);
+        // At the very bottom (row 24), offset clamps at 20 ([20..25]); moving up to 23 keeps offset = 20.
+        let view = make_view(palette, 24, &item_refs);
         terminal
             .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
             .unwrap();
-        assert_eq!(offset, 10);
+        assert_eq!(offset, 20);
+        let view = make_view(palette, 23, &item_refs);
+        terminal
+            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
+            .unwrap();
+        assert_eq!(offset, 20);
 
-        // Scroll above viewport (12 -> 7): offset shifts up to 7.
+        // Scroll up to row 7 => keeps 2 context rows above (offset = 5, window [5..10]).
         let view = make_view(palette, 7, &item_refs);
         terminal
             .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
             .unwrap();
-        assert_eq!(offset, 7);
+        assert_eq!(offset, 5);
         let buf = buffer_to_string(terminal.backend());
-        assert!(buf.contains("Viewport Show 07"));
-        assert!(buf.contains("Viewport Show 11"));
-        assert!(!buf.contains("Viewport Show 12"));
+        assert!(buf.contains("Viewport Show 05"));
+        assert!(buf.contains("Viewport Show 09"));
+        assert!(!buf.contains("Viewport Show 10"));
 
         // Filtering down to fewer rows than viewport resets offset to 0.
         let view = make_view(palette, 1, &item_refs[..3]);
