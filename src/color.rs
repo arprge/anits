@@ -86,31 +86,6 @@ fn oklab_to_srgb_clamped(ok_l: f64, ok_a: f64, ok_b: f64) -> [u8; 3] {
     ]
 }
 
-/// Perceptually interpolates between two `Color::Rgb` colors in OKLab space.
-///
-/// Falls back to `to` if either color is not `Color::Rgb` (e.g. `Color::Reset` or ANSI).
-#[must_use]
-pub fn lerp_oklab(from: Color, to: Color, t: f32) -> Color {
-    let t = f64::from(t.clamp(0.0, 1.0));
-    if t >= 1.0 {
-        return to;
-    }
-    if t <= 0.0 {
-        return from;
-    }
-    let (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) = (from, to) else {
-        return to;
-    };
-    let (l1, a1, b1_) = srgb_to_oklab([r1, g1, b1]);
-    let (l2, a2, b2_) = srgb_to_oklab([r2, g2, b2]);
-    let [r, g, b] = oklab_to_srgb_clamped(
-        l1 + (l2 - l1) * t,
-        a1 + (a2 - a1) * t,
-        b1_ + (b2_ - b1_) * t,
-    );
-    Color::Rgb(r, g, b)
-}
-
 #[inline]
 fn oklab_to_oklch(ok_l: f64, ok_a: f64, ok_b: f64) -> (f64, f64, f64) {
     let c = ok_a.hypot(ok_b);
@@ -620,7 +595,7 @@ mod tests {
             terminal.accent
         );
         // Terminal theme preserves exact OKLCH hue as balanced truecolor RGB (e.g. orange stays warm orange)
-        // and falls back to palette.accent for monochrome covers.
+        // within TERMINAL_MAX_HSL_SATURATION across all vivid covers, and falls back for monochrome covers.
         let orange = adaptive_accent_with_options([235, 145, 45], terminal, true, false);
         match orange {
             Color::Rgb(r, g, b) => {
@@ -630,6 +605,17 @@ mod tests {
                 );
             }
             other => panic!("expected Color::Rgb for terminal adaptive accent, got {other:?}"),
+        }
+        for &(cover_rgb, cover_name) in EXTREME_COVERS {
+            let adapted = adaptive_accent_with_options(cover_rgb, terminal, true, false);
+            let Color::Rgb(r, g, b) = adapted else {
+                panic!("terminal/{cover_name}: expected Color::Rgb, got {adapted:?}");
+            };
+            let sat = hsl_saturation_rgb(r, g, b);
+            assert!(
+                sat <= TERMINAL_MAX_HSL_SATURATION,
+                "terminal/{cover_name}: saturation {sat:.3} > {TERMINAL_MAX_HSL_SATURATION}"
+            );
         }
         assert_eq!(
             adaptive_accent_with_options([128, 128, 128], terminal, true, false),

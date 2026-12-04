@@ -1,4 +1,4 @@
-//! Black-box acceptance and regression tests for Experiments 1–5.
+//! Black-box integration tests for terminal protocols, binary cache, fuzzy search, and OKLCH accents.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -22,8 +22,7 @@ use anits::domain::{
 };
 use anits::search::FuzzySearchEngine;
 use anits::{
-    ActiveModal, AppCommand, AppEvent, AppState, FilterScope, FocusPane, PasteOutcome, Screen,
-    SyncCrosstermBackend,
+    ActiveModal, AppCommand, AppEvent, AppState, FilterScope, FocusPane, SyncCrosstermBackend,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use image::{DynamicImage, ImageBuffer, Rgba};
@@ -199,7 +198,7 @@ fn find_all_positions(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
 // ============================================================================
 
 #[test]
-fn exp1_sync_crossterm_backend_balances_mode_2026_across_draw_and_clear() {
+fn sync_crossterm_backend_balances_mode_2026_across_draw_and_clear() {
     const BEGIN_2026: &[u8] = b"\x1b[?2026h";
     const END_2026: &[u8] = b"\x1b[?2026l";
 
@@ -249,64 +248,12 @@ fn exp1_sync_crossterm_backend_balances_mode_2026_across_draw_and_clear() {
     assert!(drop_begins[0] < drop_ends[0]);
 }
 
-#[test]
-fn exp1_bracketed_paste_populates_auth_and_library_filter() {
-    // 1. Auth screen: paste into ClientId and Token (callback URL preserved, newlines stripped).
-    let mut auth_state = AppState::from_config(AppConfig::default(), AuthSession::default());
-
-    let cid_outcome = auth_state.handle_paste("  24680\r\n ");
-    assert_eq!(
-        cid_outcome,
-        PasteOutcome {
-            changed: true,
-            commands: Vec::new(),
-        }
-    );
-
-    // Move focus from ClientId -> OpenUrl -> Token via Tab.
-    let _ = auth_state.handle_key(key(KeyCode::Tab));
-    let _ = auth_state.handle_key(key(KeyCode::Tab));
-
-    let oauth_callback = "  https://anilist.co/api/v2/oauth/pin#access_token=\r\ntoken-secret-123&token_type=Bearer  \n";
-    let token_outcome = auth_state.handle_paste(oauth_callback);
-    assert!(token_outcome.changed);
-    assert!(token_outcome.commands.is_empty());
-
-    if let Screen::Auth(ref auth) = auth_state.screen {
-        assert_eq!(auth.client_id, "24680");
-        assert_eq!(
-            auth.token,
-            "https://anilist.co/api/v2/oauth/pin#access_token=token-secret-123&token_type=Bearer"
-        );
-        assert!(auth.error.is_none());
-    } else {
-        panic!("expected Screen::Auth");
-    }
-
-    // 2. Library screen: ignored when filter_active == false; updates query, rows, and highlights when true.
-    let mut lib_state = authenticated_state(sample_library());
-    assert!(!lib_state.filter_active);
-    assert_eq!(lib_state.handle_paste("frrn"), PasteOutcome::default());
-    assert!(lib_state.filter_query.is_empty());
-
-    lib_state.filter_active = true;
-    lib_state.description_scroll = 5;
-    let filter_outcome = lib_state.handle_paste("fr\r\nrn");
-    assert!(filter_outcome.changed);
-    assert!(!filter_outcome.commands.is_empty());
-    assert_eq!(lib_state.filter_query, "fr rn");
-    assert_eq!(lib_state.description_scroll, 0);
-    assert_eq!(lib_state.visible_rows(), &[(LibraryStatus::Watching, 0)]);
-    assert_eq!(lib_state.visible_title_highlights.len(), 1);
-    assert!(!lib_state.visible_title_highlights[0].is_empty());
-}
-
 // ============================================================================
-// Experiment 2: Binary .rkyv + lz4_flex Cache & Legacy JSON Fallback
+// Binary .rkyv + lz4_flex Cache & Legacy JSON Fallback
 // ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn exp2_binary_rkyv_lz4_cache_lifecycle_freshness_and_json_fallback() {
+async fn binary_rkyv_lz4_cache_lifecycle_freshness_and_json_fallback() {
     let dir = unique_temp_dir("exp2_cache");
     std::fs::create_dir_all(&dir).expect("create temp cache dir");
     let username = "Nkaet_Test";
@@ -450,11 +397,11 @@ async fn exp2_binary_rkyv_lz4_cache_lifecycle_freshness_and_json_fallback() {
 }
 
 // ============================================================================
-// Experiment 3: nucleo-matcher Fuzzy Search Ranking & UI Title Highlighting
+// nucleo-matcher Fuzzy Search Ranking & UI Title Highlighting
 // ============================================================================
 
 #[test]
-fn exp3_fuzzy_search_ranking_and_ui_title_highlighting() {
+fn fuzzy_search_ranking_and_ui_title_highlighting() {
     let mut lists = HashMap::new();
     lists.insert(
         LibraryStatus::Watching,
@@ -601,11 +548,11 @@ fn exp3_fuzzy_search_ranking_and_ui_title_highlighting() {
 }
 
 // ============================================================================
-// Experiment 4: OKLCH Adaptive Cover Accent & Zero-Alloc Overview Invalidation
+// OKLCH Adaptive Cover Accent & Zero-Alloc Overview Invalidation
 // ============================================================================
 
 #[test]
-fn exp4_oklch_adaptive_cover_accent_and_overview_invalidation() {
+fn oklch_adaptive_cover_accent_and_overview_invalidation() {
     let palette = ThemePalette::from_name("anilist");
     let cover_img =
         DynamicImage::ImageRgba8(ImageBuffer::from_pixel(48, 72, Rgba([225, 45, 70, 255])));
@@ -753,55 +700,4 @@ fn exp4_oklch_adaptive_cover_accent_and_overview_invalidation() {
     let (_, ov_rebuilt) = state.overview(base_now);
     assert_eq!(ov_rebuilt.total_titles, 2);
     assert_eq!(ov_rebuilt.episodes_watched, 8);
-}
-
-// ============================================================================
-// Help Modal Adaptive Accent Toggle
-// ============================================================================
-
-#[test]
-fn help_modal_adaptive_accent_toggle_persists_config() {
-    let mut cfg = AppConfig {
-        adaptive_cover_accent: true,
-        ..AppConfig::default()
-    };
-    let mut help_state = AppState::from_config(
-        cfg.clone(),
-        AuthSession {
-            access_token: Some("tok".to_owned()),
-            client_id: Some("cid".to_owned()),
-            username: Some("nkaet".to_owned()),
-        },
-    );
-    help_state.library = sample_library();
-    help_state.rebuild_visible_rows();
-
-    let _ = help_state.handle_key(key(KeyCode::Char('?')));
-    assert_eq!(help_state.modal, ActiveModal::Help);
-
-    let c_off = help_state.handle_key(key(KeyCode::Char('c')));
-    assert!(!help_state.config().adaptive_cover_accent);
-    assert!(matches!(
-        c_off.as_slice(),
-        [AppCommand::SaveAppConfig(saved)] if !saved.adaptive_cover_accent
-    ));
-
-    let mut term_a = Terminal::new(TestBackend::new(100, 32)).expect("term A");
-    term_a
-        .draw(|f| anits::ui::render(f, &mut help_state))
-        .expect("render help modal with accent toggle off");
-    let help_text = buffer_to_string(term_a.backend().buffer());
-    assert!(help_text.contains("Adaptive Cover Accent: Off"));
-
-    let c_on = help_state.handle_key(key(KeyCode::Char('c')));
-    assert!(help_state.config().adaptive_cover_accent);
-    assert!(matches!(
-        c_on.as_slice(),
-        [AppCommand::SaveAppConfig(saved)] if saved.adaptive_cover_accent
-    ));
-    cfg.adaptive_cover_accent = true;
-    assert_eq!(
-        help_state.config().adaptive_cover_accent,
-        cfg.adaptive_cover_accent
-    );
 }

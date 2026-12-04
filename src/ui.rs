@@ -3906,6 +3906,40 @@ mod tests {
         let narrow_buf = buffer_to_string(narrow_term.backend());
         assert!(narrow_buf.contains("21 / 26 +1"));
         assert!(narrow_buf.contains("Ep 23 in 1d"));
+
+        // Releasing anime without an upcoming countdown falls back to "3 eps behind" in Airing.
+        let mut ongoing_no_next = make_item(
+            5,
+            "No Countdown Show",
+            None,
+            LibraryStatus::Watching,
+            5,
+            Some(12),
+            None,
+        )
+        .with_next_airing(NextAiringEpisode::new(8, now - 60));
+        ongoing_no_next.release_status = "RELEASING".to_owned();
+        let fallback_items = [&ongoing_no_next];
+        let fallback_view = LibraryView {
+            visible_items: VisibleItems::Slice(&fallback_items),
+            selected_item: Some(&ongoing_no_next),
+            ..view
+        };
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_library_base(
+                    f,
+                    area,
+                    &fallback_view,
+                    &mut table_offset,
+                    &mut LayoutRegions::default(),
+                );
+            })
+            .unwrap();
+        let fallback_buf = buffer_to_string(terminal.backend());
+        assert!(fallback_buf.contains("3 eps behind"));
     }
 
     #[test]
@@ -4671,7 +4705,7 @@ mod tests {
     }
 
     #[test]
-    fn help_modal_displays_adaptive_accent_and_motion_toggles() {
+    fn help_modal_displays_adaptive_accent_toggle_without_text_collapse() {
         let backend = TestBackend::new(100, 32);
         let mut terminal = Terminal::new(backend).unwrap();
         let palette = ThemePalette::from_name("anilist");
@@ -4705,6 +4739,8 @@ mod tests {
         let buf = buffer_to_string(terminal.backend());
         assert!(buf.contains("[c]"));
         assert!(buf.contains("Adaptive Cover Accent: Off"));
+        assert!(buf.contains("PgDn  "));
+        assert!(buf.contains("- / d  "));
         assert!(buf.contains("t Theme   s Rating   Esc / ? Close"));
     }
 }
