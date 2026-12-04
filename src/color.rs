@@ -8,9 +8,9 @@ use crate::config::ThemePalette;
 const SAMPLE_GRID_COLS: u32 = 24;
 const SAMPLE_GRID_ROWS: u32 = 36;
 const HUE_SECTORS: usize = 18;
-const MAX_ADAPTIVE_CHROMA: f64 = 0.14;
-const MAX_HSL_SATURATION: f64 = 0.50;
-const TERMINAL_MAX_HSL_SATURATION: f64 = 0.58;
+const MAX_ADAPTIVE_CHROMA: f64 = 0.12;
+const MAX_HSL_SATURATION: f64 = 0.44;
+const TERMINAL_MAX_HSL_SATURATION: f64 = 0.50;
 const MIN_BG_CONTRAST: f64 = 4.5;
 const MIN_SURFACE_CONTRAST: f64 = 3.0;
 const MIN_ON_ACCENT_CONTRAST: f64 = 3.0;
@@ -324,7 +324,7 @@ fn terminal_adaptive_accent(cover_rgb: [u8; 3], fallback: Color) -> Color {
     }
 
     let target_l = if terminal_is_light_bg() { 0.50 } else { 0.74 };
-    let mut c = orig_c.clamp(0.08, MAX_ADAPTIVE_CHROMA);
+    let mut c = orig_c.clamp(0.07, MAX_ADAPTIVE_CHROMA);
     const C_STEP: f64 = 0.005;
 
     loop {
@@ -347,9 +347,9 @@ fn terminal_adaptive_accent(cover_rgb: [u8; 3], fallback: Color) -> Color {
 
 /// Pure variant of [`adaptive_accent`] with explicit `enabled` and `no_color` toggles.
 ///
-/// For RGB themes, steps OKLCH chroma `C` downward from `min(C_orig, 0.14)` and searches
+/// For RGB themes, steps OKLCH chroma `C` downward from `min(C_orig, 0.12)` and searches
 /// lightness `L` for an in-gamut sRGB color that simultaneously satisfies:
-/// - `hsl_saturation <= 0.50`
+/// - `hsl_saturation <= 0.44`
 /// - `contrast_ratio_rgb(accent, palette.background) >= 4.5`
 /// - `contrast_ratio_rgb(accent, palette.surface) >= 3.0`
 /// - `contrast_ratio_rgb(palette.background, accent) >= 3.0`
