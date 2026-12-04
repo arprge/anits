@@ -2644,7 +2644,7 @@ fn render_help_modal(
     ctx: &ModalContext<'_>,
     layout: &mut LayoutRegions,
 ) {
-    let popup = centered_rect(root, 70, 31);
+    let popup = centered_rect(root, 70, 25);
     layout.modal_popup = popup;
     frame.render_widget(Clear, popup);
 
@@ -2679,7 +2679,7 @@ fn render_help_modal(
 
     let help_row = |keys: &'static str, desc: &'static str| -> Line<'static> {
         Line::from(vec![
-            Span::styled(format!("  {keys:<16}"), key_style),
+            Span::styled(format!("  {keys:<18}"), key_style),
             Span::styled(desc, desc_style),
         ])
     };
@@ -2704,43 +2704,39 @@ fn render_help_modal(
     let lines = vec![
         Line::styled("Settings (press key to cycle)", section_style),
         Line::from(vec![
-            Span::styled(format!("  {:<16}", "t"), key_style),
+            Span::styled(format!("  {:<18}", "t"), key_style),
             Span::styled("Theme: ", desc_style),
             Span::styled(theme_label, val_style),
         ]),
         Line::from(vec![
-            Span::styled(format!("  {:<16}", "s"), key_style),
+            Span::styled(format!("  {:<18}", "s"), key_style),
             Span::styled("Rating system: ", desc_style),
             Span::styled(rating_label, val_style),
         ]),
         Line::from(vec![
-            Span::styled(format!("  {:<16}", "[c]"), key_style),
+            Span::styled(format!("  {:<18}", "[c]"), key_style),
             Span::styled("Adaptive Cover Accent: ", desc_style),
             Span::styled(accent_label, val_style),
         ]),
         Line::raw(""),
         Line::styled("Navigation", section_style),
-        help_row("Tab / h / l", "Focus left workspace / right Collections"),
-        help_row("1 - 6", "Switch directly to library collection"),
-        help_row("j / k or ↑ / ↓", "Move cursor or scroll spotlight"),
-        help_row("J / K or PgUp/Dn", "Scroll anime synopsis"),
-        help_row("g / G", "Jump to top / bottom"),
-        help_row("Enter", "Activate collection / confirm"),
-        help_row("Click / Scroll", "Focus, select row/tab, or scroll pane"),
-        Line::raw(""),
+        help_row("Tab / h / l", "Focus workspace / Collections"),
+        help_row("1 - 6", "Switch library collection"),
+        help_row("j / k or ↑ / ↓", "Move cursor / scroll spotlight"),
+        help_row("J / K, PgUp/Dn", "Scroll anime synopsis"),
+        help_row("g / G, Enter", "Jump top/bottom, confirm"),
+        help_row("Click / Scroll", "Focus, select, or scroll pane"),
         Line::styled("Search & Sync", section_style),
-        help_row("/", "Focus instant local search"),
-        help_row("Ctrl+A", "Toggle scope (List / All)"),
-        help_row("s / S", "Sort list / reverse sort order"),
-        help_row("Esc", "Clear search / unfocus / close modal"),
+        help_row("/, Ctrl+A", "Local search / toggle List vs All"),
+        help_row("s / S", "Sort list / reverse order"),
+        help_row("Esc", "Clear search / unfocus / close"),
         help_row("R", "Refresh library from AniList"),
-        Line::raw(""),
         Line::styled("Library Actions", section_style),
-        help_row("+ / = / i, - / d", "Increment / decrement episode progress"),
-        help_row("a", "Move to collection or remove entry"),
+        help_row("+ / = / i, - / d", "Increment / decrement episodes"),
+        help_row("a", "Move collection or remove"),
         help_row("r", "Rate anime or clear rating"),
-        help_row("v / V", "Open AniList page / copy link to clipboard"),
-        help_row("? / q / Ctrl+C", "Toggle help & settings / Quit"),
+        help_row("v / V", "Open AniList / copy link"),
+        help_row("? / q / Ctrl+C", "Toggle help / Quit"),
     ];
 
     let [body_area, hint_area] = if inner.height >= 4 {
