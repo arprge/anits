@@ -221,9 +221,7 @@ impl AnilistClient {
         let data: ViewerData = self
             .post_graphql_with_retry(VIEWER_QUERY, serde_json::json!({}), Some(token))
             .await?;
-        data.viewer
-            .map(|v| v.name)
-            .ok_or(AnilistError::MissingData)
+        data.viewer.map(|v| v.name).ok_or(AnilistError::MissingData)
     }
 
     pub async fn fetch_full_library(
@@ -292,11 +290,7 @@ impl AnilistClient {
         })
     }
 
-    pub async fn delete_entry(
-        &self,
-        token: &str,
-        entry_id: EntryId,
-    ) -> Result<bool, AnilistError> {
+    pub async fn delete_entry(&self, token: &str, entry_id: EntryId) -> Result<bool, AnilistError> {
         #[derive(Deserialize)]
         struct DeleteData {
             #[serde(rename = "DeleteMediaListEntry")]
@@ -350,10 +344,7 @@ impl AnilistClient {
             .http
             .post(&self.endpoint)
             .header(ACCEPT, HeaderValue::from_static("application/json"))
-            .json(&GraphQlRequest {
-                query,
-                variables,
-            });
+            .json(&GraphQlRequest { query, variables });
         if let Some(tok) = token {
             let value = HeaderValue::from_str(&format!("Bearer {tok}"))
                 .map_err(|_| AnilistError::GraphQl("invalid bearer token header".into()))?;
@@ -410,12 +401,7 @@ impl AnilistClient {
         }
     }
 
-    fn record_rate_limit(
-        &self,
-        status: StatusCode,
-        info: RateLimitInfo,
-        retry_hint: Option<u64>,
-    ) {
+    fn record_rate_limit(&self, status: StatusCode, info: RateLimitInfo, retry_hint: Option<u64>) {
         let now = Instant::now();
         let mut tracker = self.rate_limit.lock().unwrap_or_else(|e| e.into_inner());
         if info.limit.is_some() {
@@ -433,11 +419,11 @@ impl AnilistClient {
                 .unwrap_or(DEFAULT_RETRY_AFTER_SECS)
                 .clamp(1, MAX_BACKOFF_SECS);
             tracker.blocked_until = Some(now + Duration::from_secs(wait));
-        } else if info.remaining == Some(0) {
-            if let Some(wait) = retry_hint {
-                let capped = wait.clamp(1, MAX_BACKOFF_SECS);
-                tracker.blocked_until = Some(now + Duration::from_secs(capped));
-            }
+        } else if info.remaining == Some(0)
+            && let Some(wait) = retry_hint
+        {
+            let capped = wait.clamp(1, MAX_BACKOFF_SECS);
+            tracker.blocked_until = Some(now + Duration::from_secs(capped));
         }
     }
 }
@@ -489,7 +475,9 @@ fn parse_rate_limit_headers(headers: &HeaderMap, now_unix: u64) -> (RateLimitInf
     let retry_after = parse_header_u64(headers, "retry-after");
 
     let retry_hint = retry_after.or_else(|| {
-        reset_at_unix.and_then(|reset| reset.checked_sub(now_unix)).filter(|&s| s > 0)
+        reset_at_unix
+            .and_then(|reset| reset.checked_sub(now_unix))
+            .filter(|&s| s > 0)
     });
 
     (
@@ -983,13 +971,8 @@ mod tests {
         assert!(cleared.get("status").is_none());
         assert!(cleared.get("progress").is_none());
 
-        let omitted = serde_json::to_value(build_save_entry_vars(
-            media_id,
-            None,
-            Some(3),
-            None,
-        ))
-        .unwrap();
+        let omitted =
+            serde_json::to_value(build_save_entry_vars(media_id, None, Some(3), None)).unwrap();
         assert!(omitted.get("scoreRaw").is_none());
     }
 
@@ -1079,10 +1062,12 @@ mod tests {
         }
 
         assert!(!AnilistError::Unauthorized.is_transient());
-        assert!(!AnilistError::RateLimited {
-            retry_after_secs: 30
-        }
-        .is_transient());
+        assert!(
+            !AnilistError::RateLimited {
+                retry_after_secs: 30
+            }
+            .is_transient()
+        );
         assert!(!AnilistError::GraphQl("boom".to_owned()).is_transient());
     }
 
@@ -1143,7 +1128,10 @@ mod tests {
 
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(lib.total_count(), 1);
-        assert_eq!(lib.items_for(LibraryStatus::Watching)[0].title, "Cold Start Anime");
+        assert_eq!(
+            lib.items_for(LibraryStatus::Watching)[0].title,
+            "Cold Start Anime"
+        );
         let _ = server.join();
     }
 
@@ -1183,7 +1171,10 @@ mod tests {
 
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(lib.total_count(), 1);
-        assert_eq!(lib.items_for(LibraryStatus::Watching)[0].title, "Gateway Recovery");
+        assert_eq!(
+            lib.items_for(LibraryStatus::Watching)[0].title,
+            "Gateway Recovery"
+        );
         let _ = server.join();
     }
 

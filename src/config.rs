@@ -95,6 +95,7 @@ pub struct AppConfig {
     pub score_format: ScoreFormatPreference,
     pub sort_by: SortField,
     pub sort_order: SortDirection,
+    pub adaptive_cover_accent: bool,
 }
 
 impl Default for AppConfig {
@@ -105,8 +106,13 @@ impl Default for AppConfig {
             score_format: ScoreFormatPreference::Auto,
             sort_by: SortField::Updated,
             sort_order: SortField::Updated.default_direction(),
+            adaptive_cover_accent: true,
         }
     }
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -124,6 +130,8 @@ struct RawUiConfig {
     sort_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sort_order: Option<String>,
+    #[serde(default = "default_true")]
+    adaptive_cover_accent: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +278,7 @@ pub fn load_app_config_from(path: &Path) -> AppConfig {
         score_format,
         sort_by,
         sort_order,
+        adaptive_cover_accent: ui.adaptive_cover_accent,
     }
 }
 
@@ -286,6 +295,7 @@ pub fn save_app_config_to(path: &Path, cfg: &AppConfig) -> Result<(), ConfigErro
             score_format: Some(cfg.score_format.config_value().to_owned()),
             sort_by: Some(cfg.sort_by.config_key().to_owned()),
             sort_order: Some(cfg.sort_order.config_key().to_owned()),
+            adaptive_cover_accent: cfg.adaptive_cover_accent,
         }),
     };
     let toml_text = toml::to_string_pretty(&raw).map_err(|source| ConfigError::Toml {
@@ -315,10 +325,7 @@ pub fn save_auth_session(session: &AuthSession) -> Result<(), ConfigError> {
 
 /// Writes `session` atomically with `0o600` permissions on Unix, or removes `path` if all fields are `None`.
 pub fn save_auth_session_to(path: &Path, session: &AuthSession) -> Result<(), ConfigError> {
-    if session.access_token.is_none()
-        && session.client_id.is_none()
-        && session.username.is_none()
-    {
+    if session.access_token.is_none() && session.client_id.is_none() && session.username.is_none() {
         if path.exists() {
             fs::remove_file(path).map_err(|source| ConfigError::Io {
                 path: path.to_path_buf(),
@@ -741,6 +748,7 @@ mod tests {
             score_format: ScoreFormatPreference::Override(ScoreFormat::Point5),
             sort_by: SortField::Title,
             sort_order: SortDirection::Asc,
+            adaptive_cover_accent: false,
         };
         save_app_config_to(&path, &cfg).unwrap();
 
@@ -752,9 +760,14 @@ mod tests {
         let title_default = load_app_config_from(&path);
         assert_eq!(title_default.sort_by, SortField::Title);
         assert_eq!(title_default.sort_order, SortDirection::Asc);
+        assert!(title_default.adaptive_cover_accent);
 
         // Unrecognized or missing score_format safely defaults to Auto.
-        fs::write(&path, "[ui]\ntheme = \"nord\"\nscore_format = \"unknown\"\n").unwrap();
+        fs::write(
+            &path,
+            "[ui]\ntheme = \"nord\"\nscore_format = \"unknown\"\n",
+        )
+        .unwrap();
         let fallback = load_app_config_from(&path);
         assert_eq!(fallback.score_format, ScoreFormatPreference::Auto);
         assert_eq!(
@@ -790,9 +803,15 @@ mod tests {
         assert_eq!(ThemePalette::from_name("ansi"), terminal);
 
         assert_eq!(ThemePalette::next_theme_name("anilist"), "terminal");
-        assert_eq!(ThemePalette::next_theme_name("terminal"), "catppuccin-mocha");
+        assert_eq!(
+            ThemePalette::next_theme_name("terminal"),
+            "catppuccin-mocha"
+        );
         assert_eq!(ThemePalette::next_theme_name("dracula"), "anilist");
-        assert_eq!(ThemePalette::display_name("terminal"), "Terminal (Transparent)");
+        assert_eq!(
+            ThemePalette::display_name("terminal"),
+            "Terminal (Transparent)"
+        );
     }
 
     fn relative_luminance(color: Color) -> Option<f64> {
@@ -855,7 +874,10 @@ mod tests {
         for &theme in THEMES {
             let palette = ThemePalette::from_name(theme);
             if theme != DEFAULT_THEME {
-                assert_ne!(palette, fallback, "{theme}: unknown key fell back to AniList");
+                assert_ne!(
+                    palette, fallback,
+                    "{theme}: unknown key fell back to AniList"
+                );
             }
 
             let contrast = |a: Color, b: Color| contrast_ratio(a, b).expect("RGB palette");
@@ -896,9 +918,18 @@ mod tests {
                 contrast(palette.surface, palette.background) >= 1.05,
                 "{theme}: surface does not stand out from the background"
             );
-            assert_ne!(palette.surface, palette.background, "{theme}: surface matches background");
-            assert_ne!(palette.border, palette.background, "{theme}: border matches background");
-            assert_ne!(palette.border, palette.surface, "{theme}: border matches surface");
+            assert_ne!(
+                palette.surface, palette.background,
+                "{theme}: surface matches background"
+            );
+            assert_ne!(
+                palette.border, palette.background,
+                "{theme}: border matches background"
+            );
+            assert_ne!(
+                palette.border, palette.surface,
+                "{theme}: border matches surface"
+            );
             assert!(
                 contrast(palette.border, palette.background) >= 1.35,
                 "{theme}: border is invisible"
@@ -906,11 +937,26 @@ mod tests {
 
             // Semantic roles must be distinguishable from each other and
             // from the primary accent - otherwise status color is ambiguous.
-            assert_ne!(palette.muted, palette.text, "{theme}: muted duplicates text");
-            assert_ne!(palette.accent, palette.secondary, "{theme}: accent duplicates secondary");
-            assert_ne!(palette.accent, palette.error, "{theme}: accent duplicates error");
-            assert_ne!(palette.success, palette.warning, "{theme}: success duplicates warning");
-            assert_ne!(palette.warning, palette.error, "{theme}: warning duplicates error");
+            assert_ne!(
+                palette.muted, palette.text,
+                "{theme}: muted duplicates text"
+            );
+            assert_ne!(
+                palette.accent, palette.secondary,
+                "{theme}: accent duplicates secondary"
+            );
+            assert_ne!(
+                palette.accent, palette.error,
+                "{theme}: accent duplicates error"
+            );
+            assert_ne!(
+                palette.success, palette.warning,
+                "{theme}: success duplicates warning"
+            );
+            assert_ne!(
+                palette.warning, palette.error,
+                "{theme}: warning duplicates error"
+            );
 
             // Keep TUI palettes calm and cohesive rather than neon/oversaturated.
             for (role, color) in [

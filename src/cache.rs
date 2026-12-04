@@ -1,6 +1,7 @@
 //! On-disk library snapshots and bounded async cover-image caching.
 
 use std::collections::HashSet;
+use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,9 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lru::LruCache;
 use ratatui::layout::Rect;
-use ratatui_image::Resize;
 use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
+use ratatui_image::{Resize, ResizeEncodeRender};
+use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Semaphore, mpsc};
@@ -19,6 +21,11 @@ use tokio::sync::{Semaphore, mpsc};
 use crate::domain::{LibraryCollection, MediaId};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+pub const BINARY_SNAPSHOT_MAGIC: &[u8; 8] = b"ANITSRK2";
+pub const BINARY_SNAPSHOT_HEADER_LEN: usize = 32;
+pub const SNAPSHOT_FLAG_RAW: u32 = 0;
+pub const SNAPSHOT_FLAG_LZ4: u32 = 1;
+pub const MAX_UNCOMPRESSED_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) const COVER_RESIZE: Resize = Resize::Scale(Some(image::imageops::FilterType::Triangle));
 
@@ -39,11 +46,30 @@ pub enum CacheError {
     },
     #[error("failed to serialize library snapshot JSON: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("failed to serialize binary library snapshot: {0}")]
+    Binary(String),
     #[error("background snapshot task failed: {0}")]
     Join(#[from] tokio::task::JoinError),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnapshotMode {
+    Raw,
+    #[default]
+    Lz4,
+}
+
+impl SnapshotMode {
+    #[must_use]
+    pub const fn flag(self) -> u32 {
+        match self {
+            Self::Raw => SNAPSHOT_FLAG_RAW,
+            Self::Lz4 => SNAPSHOT_FLAG_LZ4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize)]
 pub struct LibrarySnapshot {
     pub version: u32,
     pub username: String,
@@ -74,10 +100,118 @@ pub fn snapshot_path(cache_dir: &Path, username: &str) -> PathBuf {
     cache_dir.join(format!("library_{}.json", sanitize_username(username)))
 }
 
-/// Returns `None` if the snapshot is missing, unreadable, invalid JSON, has a mismatched
-/// schema version, or belongs to a different username. Rebuilds search indexes before returning.
 #[must_use]
-pub fn load_library_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapshot> {
+pub fn binary_snapshot_path(cache_dir: &Path, username: &str) -> PathBuf {
+    cache_dir.join(format!("library_{}.rkyv", sanitize_username(username)))
+}
+
+/// Encodes `snapshot` into the 32-byte-aligned `ANITSRK2` binary format.
+pub fn encode_binary_snapshot(
+    snapshot: &LibrarySnapshot,
+    mode: SnapshotMode,
+) -> Result<Vec<u8>, CacheError> {
+    let archived = rkyv::to_bytes::<rkyv::rancor::Error>(snapshot)
+        .map_err(|e| CacheError::Binary(e.to_string()))?;
+
+    let compressed;
+    let payload: &[u8] = match mode {
+        SnapshotMode::Raw => archived.as_slice(),
+        SnapshotMode::Lz4 => {
+            compressed = lz4_flex::block::compress_prepend_size(archived.as_slice());
+            compressed.as_slice()
+        }
+    };
+
+    let mut out = Vec::with_capacity(BINARY_SNAPSHOT_HEADER_LEN + payload.len());
+    out.extend_from_slice(BINARY_SNAPSHOT_MAGIC);
+    out.extend_from_slice(&snapshot.version.to_le_bytes());
+    out.extend_from_slice(&mode.flag().to_le_bytes());
+    out.extend_from_slice(&snapshot.saved_at_unix.to_le_bytes());
+    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+enum AlignedArchiveBuffer {
+    Framed(rkyv::util::AlignedVec),
+    Payload(rkyv::util::AlignedVec),
+}
+
+impl AlignedArchiveBuffer {
+    fn payload_slice(&self) -> &[u8] {
+        match self {
+            Self::Framed(buf) => &buf[BINARY_SNAPSHOT_HEADER_LEN..],
+            Self::Payload(buf) => buf.as_slice(),
+        }
+    }
+}
+
+fn read_aligned_binary_archive(path: &Path) -> Option<AlignedArchiveBuffer> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let file_len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if !(BINARY_SNAPSHOT_HEADER_LEN..=BINARY_SNAPSHOT_HEADER_LEN + MAX_UNCOMPRESSED_SNAPSHOT_BYTES)
+        .contains(&file_len)
+    {
+        return None;
+    }
+
+    let mut framed = rkyv::util::AlignedVec::with_capacity(file_len);
+    framed.resize(file_len, 0);
+    file.read_exact(framed.as_mut_slice()).ok()?;
+
+    let header = &framed[..BINARY_SNAPSHOT_HEADER_LEN];
+    if &header[0..8] != BINARY_SNAPSHOT_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(header[8..12].try_into().ok()?);
+    if version != SNAPSHOT_SCHEMA_VERSION {
+        return None;
+    }
+    let flags = u32::from_le_bytes(header[12..16].try_into().ok()?);
+
+    match flags {
+        SNAPSHOT_FLAG_RAW => Some(AlignedArchiveBuffer::Framed(framed)),
+        SNAPSHOT_FLAG_LZ4 => {
+            let compressed = &framed[BINARY_SNAPSHOT_HEADER_LEN..];
+            let (uncompressed_len, input) = lz4_flex::block::uncompressed_size(compressed).ok()?;
+            if uncompressed_len > MAX_UNCOMPRESSED_SNAPSHOT_BYTES {
+                return None;
+            }
+            let mut decompressed = rkyv::util::AlignedVec::with_capacity(uncompressed_len);
+            decompressed.resize(uncompressed_len, 0);
+            let written =
+                lz4_flex::block::decompress_into(input, decompressed.as_mut_slice()).ok()?;
+            if written != uncompressed_len {
+                return None;
+            }
+            Some(AlignedArchiveBuffer::Payload(decompressed))
+        }
+        _ => None,
+    }
+}
+
+fn access_verified_snapshot<'a>(
+    buf: &'a AlignedArchiveBuffer,
+    username: &str,
+) -> Option<&'a ArchivedLibrarySnapshot> {
+    let archived =
+        rkyv::access::<ArchivedLibrarySnapshot, rkyv::rancor::Error>(buf.payload_slice()).ok()?;
+    if archived.version.to_native() != SNAPSHOT_SCHEMA_VERSION
+        || !archived.username.eq_ignore_ascii_case(username.trim())
+    {
+        return None;
+    }
+    Some(archived)
+}
+
+fn load_binary_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapshot> {
+    let path = binary_snapshot_path(cache_dir, username);
+    let buf = read_aligned_binary_archive(&path)?;
+    let archived = access_verified_snapshot(&buf, username)?;
+    rkyv::deserialize::<LibrarySnapshot, rkyv::rancor::Error>(archived).ok()
+}
+
+fn load_json_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapshot> {
     let path = snapshot_path(cache_dir, username);
     let bytes = std::fs::read(path).ok()?;
     let mut snap: LibrarySnapshot = serde_json::from_slice(&bytes).ok()?;
@@ -90,10 +224,43 @@ pub fn load_library_snapshot(cache_dir: &Path, username: &str) -> Option<Library
     Some(snap)
 }
 
+/// Validates `.rkyv` header + `archived.username` via `rkyv::access` without deserializing
+/// `LibraryCollection` or rebuilding search indexes, returning `Some(is_fresh)` when valid.
+#[must_use]
+pub fn peek_snapshot_freshness(
+    cache_dir: &Path,
+    username: &str,
+    now_unix: u64,
+    window_secs: u64,
+) -> Option<bool> {
+    let path = binary_snapshot_path(cache_dir, username);
+    let buf = read_aligned_binary_archive(&path)?;
+    let archived = access_verified_snapshot(&buf, username)?;
+    let saved_at = archived.saved_at_unix.to_native();
+    Some(now_unix >= saved_at && (now_unix - saved_at) < window_secs)
+}
+
+/// Returns `None` if the snapshot is missing, unreadable, corrupt, has a mismatched schema
+/// version, or belongs to a different username. Prefers `.rkyv` (skipping index rebuild) and
+/// falls back seamlessly to legacy `.json` snapshots.
+#[must_use]
+pub fn load_library_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapshot> {
+    load_binary_snapshot(cache_dir, username).or_else(|| load_json_snapshot(cache_dir, username))
+}
+
 pub async fn save_library_snapshot(
     cache_dir: PathBuf,
     username: String,
     library: LibraryCollection,
+) -> Result<(), CacheError> {
+    save_library_snapshot_with_mode(cache_dir, username, library, SnapshotMode::default()).await
+}
+
+pub async fn save_library_snapshot_with_mode(
+    cache_dir: PathBuf,
+    username: String,
+    library: LibraryCollection,
+    mode: SnapshotMode,
 ) -> Result<(), CacheError> {
     tokio::fs::create_dir_all(&cache_dir)
         .await
@@ -102,7 +269,8 @@ pub async fn save_library_snapshot(
             source,
         })?;
 
-    let dest = snapshot_path(&cache_dir, &username);
+    let dest = binary_snapshot_path(&cache_dir, &username);
+    let legacy_json = snapshot_path(&cache_dir, &username);
     let saved_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -113,22 +281,31 @@ pub async fn save_library_snapshot(
         library,
     };
 
-    let bytes = tokio::task::spawn_blocking(move || serde_json::to_vec(&snapshot)).await??;
-    write_file_atomic(&cache_dir, &dest, "library", &bytes).await
+    let bytes =
+        tokio::task::spawn_blocking(move || encode_binary_snapshot(&snapshot, mode)).await??;
+    write_file_atomic(&cache_dir, &dest, "library", &bytes).await?;
+    let _ = tokio::fs::remove_file(legacy_json).await;
+    Ok(())
 }
 
 pub fn remove_library_snapshot(cache_dir: &Path, username: &str) {
-    let path = snapshot_path(cache_dir, username);
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(binary_snapshot_path(cache_dir, username));
+    let _ = std::fs::remove_file(snapshot_path(cache_dir, username));
 }
 
 pub struct CoverLoaded {
     pub media_id: MediaId,
     pub result: Result<StatefulProtocol, String>,
+    pub accent: Option<[u8; 3]>,
+}
+
+struct CoverCacheEntry {
+    proto: StatefulProtocol,
+    accent: Option<[u8; 3]>,
 }
 
 pub struct CoverCache {
-    entries: LruCache<MediaId, StatefulProtocol>,
+    entries: LruCache<MediaId, CoverCacheEntry>,
     in_flight: HashSet<MediaId>,
     failed: HashSet<MediaId>,
 }
@@ -151,24 +328,35 @@ impl CoverCache {
     }
 
     pub fn get_mut(&mut self, id: MediaId) -> Option<&mut StatefulProtocol> {
-        self.entries.get_mut(&id)
+        self.entries.get_mut(&id).map(|entry| &mut entry.proto)
+    }
+
+    #[must_use]
+    pub fn get_accent(&self, id: MediaId) -> Option<[u8; 3]> {
+        self.entries.peek(&id).and_then(|entry| entry.accent)
     }
 
     pub fn take(&mut self, id: MediaId) -> Option<StatefulProtocol> {
-        self.entries.pop(&id)
+        self.entries.pop(&id).map(|entry| entry.proto)
     }
 
     pub fn insert(&mut self, id: MediaId, proto: StatefulProtocol) {
+        self.insert_with_accent(id, proto, None);
+    }
+
+    pub fn insert_with_accent(
+        &mut self,
+        id: MediaId,
+        proto: StatefulProtocol,
+        accent: Option<[u8; 3]>,
+    ) {
         self.in_flight.remove(&id);
         self.failed.remove(&id);
-        self.entries.put(id, proto);
+        self.entries.put(id, CoverCacheEntry { proto, accent });
     }
 
     pub fn try_mark_in_flight(&mut self, id: MediaId) -> bool {
-        if self.entries.contains(&id)
-            || self.in_flight.contains(&id)
-            || self.failed.contains(&id)
-        {
+        if self.entries.contains(&id) || self.in_flight.contains(&id) || self.failed.contains(&id) {
             return false;
         }
         self.in_flight.insert(id);
@@ -239,12 +427,12 @@ impl CoverLoader {
         let http = self.http.clone();
         let covers_dir = self.covers_dir.clone();
         let disk_path = self.cover_path(media_id, &url);
-        let picker = self.picker;
+        let picker = self.picker.clone();
         let semaphore = Arc::clone(&self.semaphore);
         let decode_semaphore = Arc::clone(&self.decode_semaphore);
 
         tokio::spawn(async move {
-            let result = load_or_fetch_cover(
+            let (result, accent) = load_or_fetch_cover(
                 http,
                 covers_dir,
                 disk_path,
@@ -255,7 +443,11 @@ impl CoverLoader {
                 target_area,
             )
             .await;
-            let _ = tx.send(CoverLoaded { media_id, result });
+            let _ = tx.send(CoverLoaded {
+                media_id,
+                result,
+                accent,
+            });
         });
     }
 
@@ -273,7 +465,11 @@ impl CoverLoader {
             .await
             .map_err(|e| format!("cover resize task failed: {e}"));
 
-            let _ = tx.send(CoverLoaded { media_id, result });
+            let _ = tx.send(CoverLoaded {
+                media_id,
+                result,
+                accent: None,
+            });
         });
     }
 }
@@ -350,76 +546,78 @@ async fn load_or_fetch_cover(
     decode_semaphore: Arc<Semaphore>,
     url: String,
     target_area: Rect,
-) -> Result<StatefulProtocol, String> {
+) -> (Result<StatefulProtocol, String>, Option<[u8; 3]>) {
     {
-        let decode_permit = Arc::clone(&decode_semaphore)
-            .acquire_owned()
-            .await
-            .map_err(|e| format!("cover decode semaphore closed: {e}"))?;
-        if let Ok(disk_bytes) = tokio::fs::read(&disk_path).await {
-            if !disk_bytes.is_empty() {
-                match decode_and_encode(disk_bytes, picker, target_area).await {
-                    Ok(proto) => return Ok(proto),
-                    Err(_) => {
-                        // Corrupt cached image: delete it and fall back to one fresh download.
-                        let _ = tokio::fs::remove_file(&disk_path).await;
-                    }
+        let Ok(decode_permit) = Arc::clone(&decode_semaphore).acquire_owned().await else {
+            return (Err("cover decode semaphore closed".to_owned()), None);
+        };
+        if let Ok(disk_bytes) = tokio::fs::read(&disk_path).await
+            && !disk_bytes.is_empty()
+        {
+            match decode_and_encode(disk_bytes, picker.clone(), target_area).await {
+                Ok((proto, accent)) => return (Ok(proto), accent),
+                Err(_) => {
+                    // Corrupt cached image: delete it and fall back to one fresh download.
+                    let _ = tokio::fs::remove_file(&disk_path).await;
                 }
             }
         }
         drop(decode_permit);
     }
 
-    let permit = semaphore
-        .acquire_owned()
-        .await
-        .map_err(|e| format!("cover semaphore closed: {e}"))?;
+    let Ok(permit) = semaphore.acquire_owned().await else {
+        return (Err("cover semaphore closed".to_owned()), None);
+    };
 
-    let response = http
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("cover download failed: {e}"))?;
+    let response = match http.get(&url).send().await {
+        Ok(resp) => resp,
+        Err(e) => return (Err(format!("cover download failed: {e}")), None),
+    };
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("cover download returned HTTP {status}"));
+        return (Err(format!("cover download returned HTTP {status}")), None);
     }
-    let body = response
-        .bytes()
-        .await
-        .map_err(|e| format!("cover response read failed: {e}"))?;
+    let body = match response.bytes().await {
+        Ok(bytes) => bytes,
+        Err(e) => return (Err(format!("cover response read failed: {e}")), None),
+    };
     // Release network concurrency slot before blocking decode or disk I/O.
     drop(permit);
 
     if body.is_empty() {
-        return Err("cover download returned empty body".to_owned());
+        return (Err("cover download returned empty body".to_owned()), None);
     }
 
-    let decode_permit = decode_semaphore
-        .acquire_owned()
-        .await
-        .map_err(|e| format!("cover decode semaphore closed: {e}"))?;
-    let proto = decode_and_encode(body.clone(), picker, target_area).await?;
+    let Ok(decode_permit) = decode_semaphore.acquire_owned().await else {
+        return (Err("cover decode semaphore closed".to_owned()), None);
+    };
+    let decoded = decode_and_encode(body.clone(), picker, target_area).await;
     drop(decode_permit);
-    let _ = write_file_atomic(&covers_dir, &disk_path, "cover", body.as_ref()).await;
-    Ok(proto)
+    match decoded {
+        Ok((proto, accent)) => {
+            let _ = write_file_atomic(&covers_dir, &disk_path, "cover", body.as_ref()).await;
+            (Ok(proto), accent)
+        }
+        Err(e) => (Err(e), None),
+    }
 }
 
 async fn decode_and_encode<B>(
     bytes: B,
     picker: Picker,
     target_area: Rect,
-) -> Result<StatefulProtocol, String>
+) -> Result<(StatefulProtocol, Option<[u8; 3]>), String>
 where
     B: AsRef<[u8]> + Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
         let img = image::load_from_memory(bytes.as_ref())
             .map_err(|e| format!("image decode failed: {e}"))?;
+        let accent = crate::color::extract_cover_accent(&img);
         let img = pad_cover_vertical(img);
         let mut proto = picker.new_resize_protocol(img);
         pre_encode_protocol(&mut proto, target_area);
-        Ok(proto)
+        Ok((proto, accent))
     })
     .await
     .map_err(|e| format!("cover decode task failed: {e}"))?
@@ -427,24 +625,57 @@ where
 
 /// Adds subtle transparent vertical padding (~4% top and bottom) to a decoded cover
 /// so terminal image protocols show a balanced sub-cell margin without sacrificing full rows.
-fn pad_cover_vertical(img: image::DynamicImage) -> image::DynamicImage {
+pub fn pad_cover_vertical(img: image::DynamicImage) -> image::DynamicImage {
     let (w, h) = (img.width(), img.height());
     let pad_y = h / 25;
     if w == 0 || h == 0 || pad_y == 0 {
         return img;
     }
-    let rgba = img.to_rgba8();
-    let mut canvas = image::RgbaImage::from_pixel(w, h + pad_y * 2, image::Rgba([0, 0, 0, 0]));
-    image::imageops::replace(&mut canvas, &rgba, 0, i64::from(pad_y));
+    let Some(new_h) = pad_y.checked_mul(2).and_then(|p| h.checked_add(p)) else {
+        return img;
+    };
+    let Some(row_bytes) = (w as usize).checked_mul(4) else {
+        return img;
+    };
+    let Some(total_bytes) = row_bytes.checked_mul(new_h as usize) else {
+        return img;
+    };
+
+    let mut buf = vec![0u8; total_bytes];
+    let top_offset = (pad_y as usize) * row_bytes;
+    let copy_rows = |src: &[u8], dst: &mut [u8]| {
+        for (dst_row, src_row) in dst
+            .chunks_exact_mut(row_bytes)
+            .zip(src.chunks_exact(row_bytes))
+        {
+            dst_row.copy_from_slice(src_row);
+        }
+    };
+
+    if let Some(rgba) = img.as_rgba8() {
+        let src = rgba.as_raw();
+        if let Some(dst) = buf.get_mut(top_offset..top_offset + src.len()) {
+            copy_rows(src, dst);
+        }
+    } else {
+        let rgba = img.to_rgba8();
+        let src = rgba.as_raw();
+        if let Some(dst) = buf.get_mut(top_offset..top_offset + src.len()) {
+            copy_rows(src, dst);
+        }
+    }
+
+    let canvas = image::RgbaImage::from_raw(w, new_h, buf)
+        .expect("allocated RGBA buffer matches dimensions");
     image::DynamicImage::ImageRgba8(canvas)
 }
 
 fn pre_encode_protocol(proto: &mut StatefulProtocol, target_area: Rect) {
-    if target_area.width > 0 && target_area.height > 0 {
-        if let Some(rect) = proto.needs_resize(&COVER_RESIZE, target_area) {
-            let bg = proto.background_color();
-            proto.resize_encode(&COVER_RESIZE, bg, rect);
-        }
+    if target_area.width > 0
+        && target_area.height > 0
+        && let Some(rect) = proto.needs_resize(&COVER_RESIZE, target_area.into())
+    {
+        proto.resize_encode(&COVER_RESIZE, rect);
     }
 }
 
@@ -541,24 +772,18 @@ mod tests {
     }
 
     fn test_picker() -> Picker {
-        Picker::from_fontsize((8, 16))
+        Picker::halfblocks()
     }
 
     fn dummy_protocol() -> StatefulProtocol {
-        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
-            4,
-            4,
-            Rgba([200, 100, 50, 255]),
-        ));
+        let img =
+            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(4, 4, Rgba([200, 100, 50, 255])));
         test_picker().new_resize_protocol(img)
     }
 
     fn tiny_png_bytes() -> Vec<u8> {
-        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
-            8,
-            12,
-            Rgba([120, 180, 240, 255]),
-        ));
+        let img =
+            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(8, 12, Rgba([120, 180, 240, 255])));
         let mut cursor = std::io::Cursor::new(Vec::new());
         img.write_to(&mut cursor, ImageFormat::Png)
             .expect("encode PNG");
@@ -582,11 +807,20 @@ mod tests {
         let dir = unique_temp_dir("roundtrip");
         let library = sample_library();
 
+        // Seed a stale legacy JSON file to verify `save_library_snapshot` cleans it up.
+        std::fs::create_dir_all(&dir).expect("create cache dir");
+        let legacy_path = snapshot_path(&dir, "Alice");
+        std::fs::write(&legacy_path, b"{}").expect("write stale json");
+
         save_library_snapshot(dir.clone(), "Alice".to_owned(), library.clone())
             .await
             .expect("save snapshot");
 
-        let loaded = load_library_snapshot(&dir, "alice").expect("load snapshot");
+        let binary_path = binary_snapshot_path(&dir, "Alice");
+        assert!(binary_path.exists());
+        assert!(!legacy_path.exists());
+
+        let loaded = load_library_snapshot(&dir, "alice").expect("load .rkyv snapshot");
         assert_eq!(loaded.version, SNAPSHOT_SCHEMA_VERSION);
         assert_eq!(loaded.username, "Alice");
         assert_eq!(loaded.library, library);
@@ -604,22 +838,68 @@ mod tests {
             crate::domain::NextAiringEpisode::new(14, 1_732_888_800)
         );
 
-        // Verify backward compatibility with v2 snapshots lacking `next_airing`.
-        let path = snapshot_path(&dir, "Alice");
-        let raw_json = std::fs::read_to_string(&path).expect("read snapshot json");
-        let mut val: serde_json::Value = serde_json::from_str(&raw_json).expect("parse json");
+        // Verify raw mode (`flags = 0`) also roundtrips cleanly.
+        save_library_snapshot_with_mode(
+            dir.clone(),
+            "Alice".to_owned(),
+            library.clone(),
+            SnapshotMode::Raw,
+        )
+        .await
+        .expect("save raw snapshot");
+        let raw_bytes = std::fs::read(&binary_path).expect("read raw .rkyv");
+        assert_eq!(&raw_bytes[0..8], BINARY_SNAPSHOT_MAGIC);
+        assert_eq!(
+            u32::from_le_bytes(raw_bytes[12..16].try_into().unwrap()),
+            SNAPSHOT_FLAG_RAW
+        );
+        let raw_loaded = load_library_snapshot(&dir, "Alice").expect("load raw .rkyv snapshot");
+        assert_eq!(raw_loaded.library, library);
+        assert!(
+            raw_loaded
+                .library
+                .get(media_id(42))
+                .expect("item")
+                .matches_filter("sousou")
+        );
+
+        // Verify legacy JSON fallback and backward compatibility with v2 JSON snapshots lacking `next_airing`.
+        std::fs::remove_file(&binary_path).expect("remove .rkyv to exercise json fallback");
+        let json_snap = LibrarySnapshot {
+            version: SNAPSHOT_SCHEMA_VERSION,
+            username: "Alice".to_owned(),
+            saved_at_unix: loaded.saved_at_unix,
+            library: library.clone(),
+        };
+        let mut val: serde_json::Value =
+            serde_json::to_value(&json_snap).expect("serialize legacy json");
         val["library"]["lists"][0][0]
             .as_object_mut()
             .expect("item object")
             .remove("next_airing");
-        std::fs::write(&path, serde_json::to_vec(&val).expect("serialize legacy")).expect("write");
+        std::fs::write(
+            &legacy_path,
+            serde_json::to_vec(&val).expect("serialize legacy"),
+        )
+        .expect("write");
         let legacy_loaded = load_library_snapshot(&dir, "Alice").expect("load legacy v2 snapshot");
         assert_eq!(
             legacy_loaded.library.get(media_id(42)).unwrap().next_airing,
             None
         );
+        assert!(
+            legacy_loaded
+                .library
+                .get(media_id(42))
+                .unwrap()
+                .matches_filter("frieren")
+        );
 
+        // Recreate .rkyv alongside .json and verify `remove_library_snapshot` removes both.
+        std::fs::write(&binary_path, &raw_bytes).expect("restore .rkyv");
         remove_library_snapshot(&dir, "Alice");
+        assert!(!binary_path.exists());
+        assert!(!legacy_path.exists());
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         let _ = std::fs::remove_dir_all(dir);
@@ -630,26 +910,168 @@ mod tests {
         let dir = unique_temp_dir("mismatch");
         let library = sample_library();
 
-        save_library_snapshot(dir.clone(), "Alice".to_owned(), library)
+        save_library_snapshot(dir.clone(), "Alice".to_owned(), library.clone())
             .await
             .expect("save snapshot");
 
-        let path = snapshot_path(&dir, "Alice");
-        let raw = std::fs::read(&path).expect("read saved snapshot");
-        let mut snap: LibrarySnapshot = serde_json::from_slice(&raw).expect("parse snapshot");
-
+        let bin_path = binary_snapshot_path(&dir, "Alice");
         assert!(load_library_snapshot(&dir, "Bob").is_none());
-        snap.username = "Charlie".to_owned();
-        std::fs::write(&path, serde_json::to_vec(&snap).expect("serialize")).expect("write");
+
+        // Username mismatch inside .rkyv archive
+        let mut wrong_user = load_library_snapshot(&dir, "Alice").expect("load valid");
+        wrong_user.username = "Charlie".to_owned();
+        let wrong_user_bytes =
+            encode_binary_snapshot(&wrong_user, SnapshotMode::Lz4).expect("encode wrong user");
+        std::fs::write(&bin_path, wrong_user_bytes).expect("write wrong user .rkyv");
+        assert!(load_library_snapshot(&dir, "Alice").is_none());
+
+        // Version mismatch in header + archive
+        let mut wrong_ver = wrong_user;
+        wrong_ver.username = "Alice".to_owned();
+        wrong_ver.version = SNAPSHOT_SCHEMA_VERSION + 1;
+        let wrong_ver_bytes =
+            encode_binary_snapshot(&wrong_ver, SnapshotMode::Raw).expect("encode wrong ver");
+        std::fs::write(&bin_path, wrong_ver_bytes).expect("write wrong ver .rkyv");
+        assert!(load_library_snapshot(&dir, "Alice").is_none());
+
+        // Legacy JSON mismatch and invalid JSON rejection when .rkyv is absent
+        std::fs::remove_file(&bin_path).expect("remove .rkyv");
+        let json_path = snapshot_path(&dir, "Alice");
+        let mut snap = LibrarySnapshot {
+            version: SNAPSHOT_SCHEMA_VERSION,
+            username: "Charlie".to_owned(),
+            saved_at_unix: 1_700_000_000,
+            library,
+        };
+        std::fs::write(&json_path, serde_json::to_vec(&snap).expect("serialize")).expect("write");
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         snap.username = "Alice".to_owned();
         snap.version = SNAPSHOT_SCHEMA_VERSION + 1;
-        std::fs::write(&path, serde_json::to_vec(&snap).expect("serialize")).expect("write");
+        std::fs::write(&json_path, serde_json::to_vec(&snap).expect("serialize")).expect("write");
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
-        std::fs::write(&path, b"{not valid json").expect("write invalid json");
+        std::fs::write(&json_path, b"{not valid json").expect("write invalid json");
         assert!(load_library_snapshot(&dir, "Alice").is_none());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn binary_snapshot_rejects_corruption_and_falls_back_to_json() {
+        let dir = unique_temp_dir("corrupt_rkyv");
+        let library = sample_library();
+        std::fs::create_dir_all(&dir).expect("create dir");
+
+        let valid_snap = LibrarySnapshot {
+            version: SNAPSHOT_SCHEMA_VERSION,
+            username: "Alice".to_owned(),
+            saved_at_unix: 1_700_000_000,
+            library: library.clone(),
+        };
+        let bin_path = binary_snapshot_path(&dir, "Alice");
+        let json_path = snapshot_path(&dir, "Alice");
+        std::fs::write(&json_path, serde_json::to_vec(&valid_snap).expect("json"))
+            .expect("write fallback json");
+
+        // 1. Bad magic falls back to JSON
+        let mut raw_bytes =
+            encode_binary_snapshot(&valid_snap, SnapshotMode::Raw).expect("encode raw");
+        let mut bad_magic = raw_bytes.clone();
+        bad_magic[0..4].copy_from_slice(b"NOPE");
+        std::fs::write(&bin_path, &bad_magic).expect("write bad magic");
+        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
+        assert_eq!(
+            load_library_snapshot(&dir, "Alice")
+                .expect("fallback json")
+                .library,
+            library
+        );
+
+        // 2. Truncated header / payload returns None from binary and falls back to JSON
+        std::fs::write(&bin_path, &raw_bytes[..16]).expect("write short header");
+        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
+        assert!(load_library_snapshot(&dir, "Alice").is_some());
+
+        std::fs::write(&bin_path, &raw_bytes[..raw_bytes.len() - 8]).expect("write truncated body");
+        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
+        assert!(load_library_snapshot(&dir, "Alice").is_some());
+
+        // 3. Unknown flags rejected
+        let mut bad_flags = raw_bytes.clone();
+        bad_flags[12..16].copy_from_slice(&99u32.to_le_bytes());
+        std::fs::write(&bin_path, &bad_flags).expect("write bad flags");
+        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
+
+        // 4. Oversized LZ4 length prefix (> 64 MiB) rejected without large allocation
+        let mut oversized_lz4 =
+            encode_binary_snapshot(&valid_snap, SnapshotMode::Lz4).expect("encode lz4");
+        let huge_len: u32 = (MAX_UNCOMPRESSED_SNAPSHOT_BYTES as u32) + 1024;
+        oversized_lz4[BINARY_SNAPSHOT_HEADER_LEN..BINARY_SNAPSHOT_HEADER_LEN + 4]
+            .copy_from_slice(&huge_len.to_le_bytes());
+        std::fs::write(&bin_path, &oversized_lz4).expect("write oversized lz4");
+        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
+        assert!(load_library_snapshot(&dir, "Alice").is_some());
+
+        // 5. Bytecheck corruption inside raw rkyv payload rejected safely
+        let last = raw_bytes.len() - 1;
+        raw_bytes[last] ^= 0xFF;
+        // Flip every byte of the payload region until bytecheck/archive fails (e.g. corrupt whole payload)
+        for b in &mut raw_bytes[BINARY_SNAPSHOT_HEADER_LEN..] {
+            *b = 0xFF;
+        }
+        std::fs::write(&bin_path, &raw_bytes).expect("write corrupt rkyv payload");
+        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
+        assert!(load_library_snapshot(&dir, "Alice").is_some());
+
+        // 6. Without fallback JSON, corrupt .rkyv yields None
+        std::fs::remove_file(&json_path).expect("remove json");
+        assert!(load_library_snapshot(&dir, "Alice").is_none());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn peek_snapshot_freshness_checks_raw_and_lz4_without_deserializing() {
+        let dir = unique_temp_dir("peek_freshness");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let library = sample_library();
+
+        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_005, 10).is_none());
+
+        let snap = LibrarySnapshot {
+            version: SNAPSHOT_SCHEMA_VERSION,
+            username: "Alice".to_owned(),
+            saved_at_unix: 1_700_000_000,
+            library,
+        };
+        let bin_path = binary_snapshot_path(&dir, "Alice");
+
+        for mode in [SnapshotMode::Raw, SnapshotMode::Lz4] {
+            let bytes = encode_binary_snapshot(&snap, mode).expect("encode");
+            std::fs::write(&bin_path, bytes).expect("write");
+
+            assert_eq!(
+                peek_snapshot_freshness(&dir, "alice", 1_700_000_000, 10),
+                Some(true)
+            );
+            assert_eq!(
+                peek_snapshot_freshness(&dir, "alice", 1_700_000_009, 10),
+                Some(true)
+            );
+            assert_eq!(
+                peek_snapshot_freshness(&dir, "alice", 1_700_000_010, 10),
+                Some(false)
+            );
+            assert_eq!(
+                peek_snapshot_freshness(&dir, "alice", 1_699_999_999, 10),
+                Some(false)
+            );
+            assert_eq!(
+                peek_snapshot_freshness(&dir, "bob", 1_700_000_000, 10),
+                None
+            );
+        }
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -705,19 +1127,16 @@ mod tests {
         let id = media_id(77);
         let url = "http://127.0.0.1:9/unused.png";
         let disk_path = loader.cover_path(id, url);
-        assert!(disk_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("77_") && n.ends_with(".img")));
+        assert!(
+            disk_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("77_") && n.ends_with(".img"))
+        );
         std::fs::write(&disk_path, tiny_png_bytes()).expect("write valid png");
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-        loader.request_cover(
-            id,
-            url.to_owned(),
-            Rect::new(0, 0, 10, 10),
-            tx.clone(),
-        );
+        loader.request_cover(id, url.to_owned(), Rect::new(0, 0, 10, 10), tx.clone());
 
         let loaded = rx.recv().await.expect("receive loaded cover");
         assert_eq!(loaded.media_id, id);
@@ -759,24 +1178,14 @@ mod tests {
 
         let id_404 = media_id(91);
         let url_404 = format!("http://{addr}/404.png");
-        loader.request_cover(
-            id_404,
-            url_404.clone(),
-            Rect::new(0, 0, 8, 8),
-            tx.clone(),
-        );
+        loader.request_cover(id_404, url_404.clone(), Rect::new(0, 0, 8, 8), tx.clone());
         let res_404 = rx.recv().await.expect("receive 404 result");
         assert!(res_404.result.is_err());
         assert!(!loader.cover_path(id_404, &url_404).exists());
 
         let id_empty = media_id(92);
         let url_empty = format!("http://{addr}/empty.png");
-        loader.request_cover(
-            id_empty,
-            url_empty.clone(),
-            Rect::new(0, 0, 8, 8),
-            tx,
-        );
+        loader.request_cover(id_empty, url_empty.clone(), Rect::new(0, 0, 8, 8), tx);
         let res_empty = rx.recv().await.expect("receive empty body result");
         assert!(res_empty.result.is_err());
         assert!(!loader.cover_path(id_empty, &url_empty).exists());
@@ -815,12 +1224,7 @@ mod tests {
         std::fs::write(&disk_path, b"corrupt image payload").expect("write corrupt cache");
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-        loader.request_cover(
-            id,
-            url,
-            Rect::new(0, 0, 12, 12),
-            tx,
-        );
+        loader.request_cover(id, url, Rect::new(0, 0, 12, 12), tx);
 
         let loaded = rx.recv().await.expect("receive recovered cover");
         assert_eq!(loaded.media_id, id);
@@ -899,11 +1303,8 @@ mod tests {
 
     #[test]
     fn pad_cover_vertical_adds_transparent_subcell_margin_around_image() {
-        let src = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
-            20,
-            100,
-            Rgba([200, 100, 50, 255]),
-        ));
+        let src =
+            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(20, 100, Rgba([200, 100, 50, 255])));
         let padded = pad_cover_vertical(src).to_rgba8();
         assert_eq!(padded.width(), 20);
         // 100 / 25 = 4 px top + 4 px bottom
@@ -914,5 +1315,38 @@ mod tests {
         assert_eq!(*padded.get_pixel(0, 103), Rgba([200, 100, 50, 255]));
         assert_eq!(*padded.get_pixel(0, 104), Rgba([0, 0, 0, 0]));
         assert_eq!(*padded.get_pixel(0, 107), Rgba([0, 0, 0, 0]));
+
+        // Non-RGBA8 input also converts and preserves exact pixels.
+        let rgb_src =
+            DynamicImage::ImageRgb8(ImageBuffer::from_pixel(10, 50, image::Rgb([10, 20, 30])));
+        let rgb_padded = pad_cover_vertical(rgb_src).to_rgba8();
+        assert_eq!(rgb_padded.width(), 10);
+        assert_eq!(rgb_padded.height(), 54);
+        assert_eq!(*rgb_padded.get_pixel(5, 1), Rgba([0, 0, 0, 0]));
+        assert_eq!(*rgb_padded.get_pixel(5, 2), Rgba([10, 20, 30, 255]));
+        assert_eq!(*rgb_padded.get_pixel(5, 51), Rgba([10, 20, 30, 255]));
+        assert_eq!(*rgb_padded.get_pixel(5, 52), Rgba([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn cover_cache_stores_and_evicts_accent_with_entry() {
+        let mut cache = CoverCache::new(2);
+        let id1 = media_id(1);
+        let id2 = media_id(2);
+        let id3 = media_id(3);
+
+        cache.insert_with_accent(id1, dummy_protocol(), Some([240, 120, 40]));
+        cache.insert(id2, dummy_protocol());
+
+        assert_eq!(cache.get_accent(id1), Some([240, 120, 40]));
+        assert_eq!(cache.get_accent(id2), None);
+        assert_eq!(cache.get_accent(id3), None);
+
+        // Touch id1 so id2 is evicted when id3 arrives; id1's accent remains.
+        assert!(cache.get_mut(id1).is_some());
+        cache.insert_with_accent(id3, dummy_protocol(), Some([80, 160, 220]));
+        assert_eq!(cache.get_accent(id1), Some([240, 120, 40]));
+        assert_eq!(cache.get_accent(id2), None);
+        assert_eq!(cache.get_accent(id3), Some([80, 160, 220]));
     }
 }

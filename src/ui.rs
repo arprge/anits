@@ -13,7 +13,7 @@ use ratatui::widgets::{
     Block, BorderType, Borders, Cell, Clear, List, ListItem, ListState, Padding, Paragraph, Row,
     Table, TableState, Wrap,
 };
-use ratatui_image::{StatefulImage, protocol::StatefulProtocol};
+use ratatui_image::{ResizeEncodeRender, StatefulImage, protocol::StatefulProtocol};
 
 use crate::api::RateLimitInfo;
 use crate::app::{
@@ -23,21 +23,19 @@ use crate::app::{
 use crate::cache::COVER_RESIZE;
 use crate::config::{ANILIST_OAUTH_PIN, ScoreFormatPreference, ThemePalette};
 use crate::domain::{
-    AnimeItem, LibraryStatus, MediaId, Point3Score, ScoreFormat, ScoreRaw, SortDirection, SortField,
+    AnimeItem, LibraryCollection, LibraryOverview, LibraryStatus, MediaId, Point3Score,
+    ScoreFormat, ScoreRaw, SortDirection, SortField,
 };
 
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-const AUTH_FOOTER_HINT: &str =
-    "Tab/↑↓ Field   Ctrl+O Open OAuth   Enter Confirm   Ctrl+C Quit";
-const TABLE_FOOTER_HINT: &str =
-    "1-6 List   s Sort   j/k Move   +/- Ep   a Move   r Rate   v Web   V Copy   R Sync   ? Help   q Quit";
+const AUTH_FOOTER_HINT: &str = "Tab/↑↓ Field   Ctrl+O Open OAuth   Enter Confirm   Ctrl+C Quit";
+const TABLE_FOOTER_HINT: &str = "1-6 List   s Sort   j/k Move   +/- Ep   a Move   r Rate   v Web   V Copy   R Sync   ? Help   q Quit";
 const SIDEBAR_FOOTER_HINT: &str =
     "j/k Select   Enter Open/Sign Out   h Workspace   1-6 List   R Sync   ? Help   q Quit";
 const DETAILS_FOOTER_HINT: &str =
     "j/k Scroll   +/- Ep   a Move   r Rate   v Web   V Copy   Tab Next Pane   ? Help   q Quit";
-const FILTER_FOOTER_HINT: &str =
-    "Search: Type query   Ctrl+A Toggle List/All   Enter/Esc Done";
+const FILTER_FOOTER_HINT: &str = "Search: Type query   Ctrl+A Toggle List/All   Enter/Esc Done";
 
 struct AuthView<'a> {
     palette: ThemePalette,
@@ -51,16 +49,50 @@ struct AuthView<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct LibraryOverview {
-    total_titles: usize,
-    episodes_watched: u64,
-    rated_count: usize,
-    mean_avg_score: Option<u8>,
-    unwatched_episodes: u32,
+pub enum VisibleItems<'a> {
+    Slice(&'a [&'a AnimeItem]),
+    Indexed {
+        library: &'a LibraryCollection,
+        rows: &'a [(LibraryStatus, usize)],
+        highlights: &'a [Vec<u32>],
+    },
+}
+
+impl<'a> VisibleItems<'a> {
+    #[must_use]
+    fn len(&self) -> usize {
+        match self {
+            Self::Slice(items) => items.len(),
+            Self::Indexed { rows, .. } => rows.len(),
+        }
+    }
+
+    #[must_use]
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
+    fn get(&self, idx: usize) -> Option<(&'a AnimeItem, &'a [u32])> {
+        match self {
+            Self::Slice(items) => items.get(idx).map(|&item| (item, &[][..])),
+            Self::Indexed {
+                library,
+                rows,
+                highlights,
+            } => rows.get(idx).and_then(|&loc| {
+                library.get_by_loc(loc).map(|item| {
+                    let hl = highlights.get(idx).map_or(&[][..], Vec::as_slice);
+                    (item, hl)
+                })
+            }),
+        }
+    }
 }
 
 struct LibraryView<'a> {
     palette: ThemePalette,
+    spotlight_accent: Color,
     username: Option<&'a str>,
     counts: [usize; 6],
     overview: LibraryOverview,
@@ -80,7 +112,7 @@ struct LibraryView<'a> {
     score_format: ScoreFormat,
     toast: Option<(&'a str, &'a ToastLevel)>,
     now_unix: u64,
-    visible_items: &'a [&'a AnimeItem],
+    visible_items: VisibleItems<'a>,
     selected_item: Option<&'a AnimeItem>,
 }
 
@@ -114,45 +146,17 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
             let palette = state.palette;
             let score_format = state.effective_score_format();
             let now_unix = current_unix_secs();
+            let (counts, overview) = state.overview(now_unix);
+            let spotlight_accent = if state.config().adaptive_cover_accent
+                && let Some(item) = state.selected_item()
+                && let Some(rgb) = state.cover_cache.get_accent(item.id)
+            {
+                crate::color::adaptive_accent(rgb, palette)
+            } else {
+                palette.accent
+            };
             let mut table_offset = state.table_offset;
             let (cover_target, selected_status, selected_score) = {
-                let mut counts = [0usize; 6];
-                let mut total_titles = 0usize;
-                let mut episodes_watched = 0u64;
-                let mut rated_count = 0usize;
-                let mut avg_score_sum = 0u64;
-                let mut avg_score_count = 0u64;
-                let mut unwatched_episodes = 0u32;
-
-                for status in LibraryStatus::ALL {
-                    let items = state.library.items_for(status);
-                    counts[status.index()] = items.len();
-                    total_titles += items.len();
-                    for item in items {
-                        episodes_watched += u64::from(item.entry.progress);
-                        if item.entry.score.is_some() {
-                            rated_count += 1;
-                        }
-                        if let Some(avg) = item.average_score {
-                            avg_score_sum += u64::from(avg);
-                            avg_score_count += 1;
-                        }
-                        if let Some(behind) = item.episodes_behind(now_unix) {
-                            unwatched_episodes = unwatched_episodes.saturating_add(behind.get());
-                        }
-                    }
-                }
-
-                let overview = LibraryOverview {
-                    total_titles,
-                    episodes_watched,
-                    rated_count,
-                    mean_avg_score: (avg_score_count > 0)
-                        .then(|| (avg_score_sum / avg_score_count) as u8),
-                    unwatched_episodes,
-                };
-
-                let visible_items = state.visible_items();
                 let selected_item = state.selected_item();
                 let selected_status = selected_item.map(|item| item.entry.status);
                 let selected_score = selected_item.and_then(|item| item.entry.score);
@@ -160,6 +164,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
 
                 let view = LibraryView {
                     palette,
+                    spotlight_accent,
                     username: state.username.as_deref(),
                     counts,
                     overview,
@@ -179,7 +184,11 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                     score_format,
                     toast,
                     now_unix,
-                    visible_items: &visible_items,
+                    visible_items: VisibleItems::Indexed {
+                        library: &state.library,
+                        rows: state.visible_rows(),
+                        highlights: &state.visible_title_highlights,
+                    },
                     selected_item,
                 };
                 (
@@ -190,23 +199,24 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
             };
             state.table_offset = table_offset;
 
-            if let Some((media_id, cover_area)) = cover_target {
-                if cover_area.width > 0 && cover_area.height > 0 {
-                    let is_loading = state.cover_cache.is_loading(media_id);
-                    let proto = state.cover_cache.get_mut(media_id);
-                    render_cover_slot(
-                        frame,
-                        CoverSlot {
-                            cover_area,
-                            media_id,
-                            palette,
-                            proto,
-                            is_loading,
-                            last_cover_area: &mut state.last_cover_area,
-                            pending_reencode: &mut state.pending_reencode,
-                        },
-                    );
-                }
+            if let Some((media_id, cover_area)) = cover_target
+                && cover_area.width > 0
+                && cover_area.height > 0
+            {
+                let is_loading = state.cover_cache.is_loading(media_id);
+                let proto = state.cover_cache.get_mut(media_id);
+                render_cover_slot(
+                    frame,
+                    CoverSlot {
+                        cover_area,
+                        media_id,
+                        palette,
+                        proto,
+                        is_loading,
+                        last_cover_area: &mut state.last_cover_area,
+                        pending_reencode: &mut state.pending_reencode,
+                    },
+                );
             }
 
             let modal_ctx = ModalContext {
@@ -220,6 +230,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 rating_input_error: state.rating_input_error.as_deref(),
                 sort_field: state.sort_field,
                 sort_direction: state.sort_direction,
+                adaptive_cover_accent: state.config().adaptive_cover_accent,
             };
             render_modal(frame, root, &state.modal, palette, &modal_ctx, &mut layout);
         }
@@ -330,28 +341,34 @@ fn render_auth_view(
 
     if inner.width > 0 && inner.height > 0 {
         let err_height = if view.error.is_some() { 2 } else { 0 };
-        let [note_area, step1_area, step2_area, step3_area, step4_area, err_area] =
-            if inner.height >= 15 {
-                Layout::vertical([
-                    Constraint::Length(2),
-                    Constraint::Length(3),
-                    Constraint::Length(4),
-                    Constraint::Length(3),
-                    Constraint::Length(3),
-                    Constraint::Length(err_height),
-                ])
-                .areas(inner)
-            } else {
-                Layout::vertical([
-                    Constraint::Length(1),
-                    Constraint::Min(1),
-                    Constraint::Min(1),
-                    Constraint::Min(1),
-                    Constraint::Length(1),
-                    Constraint::Length(if view.error.is_some() { 1 } else { 0 }),
-                ])
-                .areas(inner)
-            };
+        let [
+            note_area,
+            step1_area,
+            step2_area,
+            step3_area,
+            step4_area,
+            err_area,
+        ] = if inner.height >= 15 {
+            Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Length(3),
+                Constraint::Length(4),
+                Constraint::Length(3),
+                Constraint::Length(3),
+                Constraint::Length(err_height),
+            ])
+            .areas(inner)
+        } else {
+            Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Min(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(if view.error.is_some() { 1 } else { 0 }),
+            ])
+            .areas(inner)
+        };
 
         layout.auth_client_id = step1_area;
         layout.auth_open_url = step2_area;
@@ -376,7 +393,10 @@ fn render_auth_view(
                 Style::default().fg(palette.muted),
             ),
         };
-        frame.render_widget(Paragraph::new(note_line).wrap(Wrap { trim: true }), note_area);
+        frame.render_widget(
+            Paragraph::new(note_line).wrap(Wrap { trim: true }),
+            note_area,
+        );
 
         let client_id_focused = matches!(view.focused, AuthField::ClientId);
         let client_id_line = if view.client_id.is_empty() {
@@ -391,7 +411,10 @@ fn render_auth_view(
             Line::from(spans)
         } else {
             let mut spans = Vec::with_capacity(2);
-            spans.push(Span::styled(view.client_id, Style::default().fg(palette.text)));
+            spans.push(Span::styled(
+                view.client_id,
+                Style::default().fg(palette.text),
+            ));
             if client_id_focused {
                 spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
             }
@@ -444,7 +467,10 @@ fn render_auth_view(
             Line::from(spans)
         } else {
             let mut spans = Vec::with_capacity(2);
-            spans.push(Span::styled(masked_token, Style::default().fg(palette.text)));
+            spans.push(Span::styled(
+                masked_token,
+                Style::default().fg(palette.text),
+            ));
             if token_focused {
                 spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
             }
@@ -508,21 +534,22 @@ fn render_auth_view(
             );
         }
 
-        if let Some(err) = view.error {
-            if err_area.height > 0 {
-                let err_para = Paragraph::new(Line::styled(
-                    err,
-                    Style::default()
-                        .fg(palette.error)
-                        .add_modifier(Modifier::BOLD),
-                ))
-                .wrap(Wrap { trim: true });
-                frame.render_widget(err_para, err_area);
-            }
+        if let Some(err) = view.error
+            && err_area.height > 0
+        {
+            let err_para = Paragraph::new(Line::styled(
+                err,
+                Style::default()
+                    .fg(palette.error)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .wrap(Wrap { trim: true });
+            frame.render_widget(err_para, err_area);
         }
     }
 
     if footer_area.height > 0 && footer_area.width > 0 {
+        layout.footer_area = footer_area;
         let footer = Paragraph::new(Line::styled(
             AUTH_FOOTER_HINT,
             Style::default().fg(palette.muted),
@@ -664,6 +691,7 @@ fn render_library_base(
         None
     };
 
+    layout.footer_area = footer_area;
     render_footer(frame, footer_area, view);
     cover_target
 }
@@ -691,7 +719,7 @@ fn render_left_workspace(
     layout.details_pane = details_area;
     layout.table_pane = table_area;
 
-    let cover_target = render_details_base(frame, details_area, root_width, view);
+    let cover_target = render_details_base(frame, details_area, root_width, view, layout);
     render_anime_table(frame, table_area, view, table_offset, layout);
     cover_target
 }
@@ -748,13 +776,13 @@ fn render_top_bar(
             .fg(palette.text)
             .add_modifier(Modifier::BOLD),
     ));
-    if let Some(user) = view.username {
-        if inner.width >= 68 {
-            brand_spans.push(Span::styled(
-                format!("  @{user}"),
-                Style::default().fg(palette.muted),
-            ));
-        }
+    if let Some(user) = view.username
+        && inner.width >= 68
+    {
+        brand_spans.push(Span::styled(
+            format!("  @{user}"),
+            Style::default().fg(palette.muted),
+        ));
     }
     let brand_line = Line::from(brand_spans);
     let brand_w = if inner.width >= 58 {
@@ -1403,16 +1431,25 @@ fn render_anime_table(
     };
     let window_end = (window_start + viewport_rows).min(total);
 
+    let show_status_suffix = show_all_lists && !matches!(mode, TableLayoutMode::WideWithList);
+    let transparent_theme = palette.background == Color::Reset || palette.surface == Color::Reset;
     let mut rows = Vec::with_capacity(window_end.saturating_sub(window_start));
-    for (rel_idx, item) in view.visible_items[window_start..window_end].iter().enumerate() {
-        let abs_idx = window_start + rel_idx;
-        let is_selected_focused = is_focused && abs_idx == selected;
-        let title_cell: Cow<'_, str> =
-            if show_all_lists && !matches!(mode, TableLayoutMode::WideWithList) {
-                Cow::Owned(format!("{} [{}]", item.title, item.entry.status.label()))
-            } else {
-                Cow::Borrowed(item.title.as_str())
-            };
+    for abs_idx in window_start..window_end {
+        let Some((item, title_indices)) = view.visible_items.get(abs_idx) else {
+            continue;
+        };
+        let is_selected = abs_idx == selected;
+        let is_selected_focused = is_focused && is_selected;
+        let is_selected_transparent = is_selected && transparent_theme;
+        let title_cell = build_title_cell(
+            item,
+            title_indices,
+            show_status_suffix,
+            is_selected,
+            is_selected_focused,
+            is_selected_transparent,
+            palette,
+        );
         let behind = item.episodes_behind(view.now_unix);
         let progress = progress_cell(item, behind, is_selected_focused, palette);
         let rating_cell = rating_cell(item.entry.score, view.score_format, palette);
@@ -1422,7 +1459,7 @@ fn render_anime_table(
                 let airing = airing_cell(item, behind, is_selected_focused, palette);
                 let avg = format_avg_score(item.average_score);
                 Row::new([
-                    Cell::from(title_cell),
+                    title_cell,
                     Cell::from(item.entry.status.label())
                         .style(Style::default().fg(palette.secondary)),
                     progress,
@@ -1434,24 +1471,13 @@ fn render_anime_table(
             TableLayoutMode::Wide => {
                 let airing = airing_cell(item, behind, is_selected_focused, palette);
                 let avg = format_avg_score(item.average_score);
-                Row::new([
-                    Cell::from(title_cell),
-                    progress,
-                    rating_cell,
-                    Cell::from(avg),
-                    airing,
-                ])
+                Row::new([title_cell, progress, rating_cell, Cell::from(avg), airing])
             }
             TableLayoutMode::Medium => {
                 let avg = format_avg_score(item.average_score);
-                Row::new([
-                    Cell::from(title_cell),
-                    progress,
-                    rating_cell,
-                    Cell::from(avg),
-                ])
+                Row::new([title_cell, progress, rating_cell, Cell::from(avg)])
             }
-            TableLayoutMode::Compact => Row::new([Cell::from(title_cell), progress, rating_cell]),
+            TableLayoutMode::Compact => Row::new([title_cell, progress, rating_cell]),
         };
         rows.push(row);
     }
@@ -1482,6 +1508,80 @@ fn render_anime_table(
 
     frame.render_stateful_widget(table, inner, &mut table_state);
     *table_offset = window_start;
+}
+
+fn build_title_cell<'a>(
+    item: &'a AnimeItem,
+    title_indices: &[u32],
+    show_status_suffix: bool,
+    is_selected: bool,
+    is_selected_focused: bool,
+    is_selected_transparent: bool,
+    palette: ThemePalette,
+) -> Cell<'a> {
+    if title_indices.is_empty() {
+        let title_cell: Cow<'_, str> = if show_status_suffix {
+            Cow::Owned(format!("{} [{}]", item.title, item.entry.status.label()))
+        } else {
+            Cow::Borrowed(item.title.as_str())
+        };
+        return Cell::from(title_cell);
+    }
+
+    let hl_style = if is_selected_focused || is_selected_transparent {
+        Style::default().add_modifier(Modifier::UNDERLINED)
+    } else if is_selected {
+        Style::default()
+            .fg(palette.accent)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        Style::default()
+            .fg(palette.accent)
+            .add_modifier(Modifier::BOLD)
+    };
+
+    let mut spans: Vec<Span<'a>> = Vec::with_capacity(title_indices.len().min(8) * 2 + 2);
+    let mut hl_pos = 0usize;
+    let mut run_start_byte = 0usize;
+    let mut run_is_hl: Option<bool> = None;
+
+    for (char_idx, (byte_idx, _)) in item.title.char_indices().enumerate() {
+        while hl_pos < title_indices.len() && (title_indices[hl_pos] as usize) < char_idx {
+            hl_pos += 1;
+        }
+        let is_hl = hl_pos < title_indices.len() && (title_indices[hl_pos] as usize) == char_idx;
+        match run_is_hl {
+            None => {
+                run_is_hl = Some(is_hl);
+                run_start_byte = byte_idx;
+            }
+            Some(prev_hl) if prev_hl != is_hl => {
+                let slice = &item.title[run_start_byte..byte_idx];
+                if prev_hl {
+                    spans.push(Span::styled(slice, hl_style));
+                } else {
+                    spans.push(Span::raw(slice));
+                }
+                run_start_byte = byte_idx;
+                run_is_hl = Some(is_hl);
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(last_hl) = run_is_hl {
+        let slice = &item.title[run_start_byte..];
+        if last_hl {
+            spans.push(Span::styled(slice, hl_style));
+        } else {
+            spans.push(Span::raw(slice));
+        }
+    }
+
+    if show_status_suffix {
+        spans.push(Span::raw(format!(" [{}]", item.entry.status.label())));
+    }
+
+    Cell::from(Line::from(spans))
 }
 
 fn format_table_progress(item: &AnimeItem) -> String {
@@ -1574,12 +1674,14 @@ fn render_details_base(
     area: Rect,
     root_width: u16,
     view: &LibraryView<'_>,
+    layout: &mut LayoutRegions,
 ) -> Option<(MediaId, Rect)> {
     if area.width == 0 || area.height == 0 {
         return None;
     }
 
     let palette = view.palette;
+    let spotlight_accent = view.spotlight_accent;
     let is_focused = matches!(view.focus, FocusPane::Details);
     let title = if is_focused && area.width >= 32 {
         " Spotlight (j/k: Scroll) "
@@ -1594,14 +1696,14 @@ fn render_details_base(
             title,
             Style::default()
                 .fg(if is_focused {
-                    palette.accent
+                    spotlight_accent
                 } else {
                     palette.muted
                 })
                 .add_modifier(Modifier::BOLD),
         ))
         .border_style(Style::default().fg(if is_focused {
-            palette.accent
+            spotlight_accent
         } else {
             palette.border
         }));
@@ -1627,11 +1729,13 @@ fn render_details_base(
     };
 
     let (cover_area, info_area) = split_details_area(inner, root_width);
+    layout.details_info_area = info_area;
     render_details_info(
         frame,
         info_area,
         item,
         palette,
+        spotlight_accent,
         view.description_scroll,
         view.score_format,
         view.now_unix,
@@ -1686,11 +1790,16 @@ fn split_details_area(inner: Rect, root_width: u16) -> (Rect, Rect) {
     (Rect::default(), inner)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "renders spotlight metadata using theme palette plus optional cover-adapted accent"
+)]
 fn render_details_info(
     frame: &mut Frame<'_>,
     area: Rect,
     item: &AnimeItem,
     palette: ThemePalette,
+    spotlight_accent: Color,
     description_scroll: u16,
     score_format: ScoreFormat,
     now_unix: u64,
@@ -1702,7 +1811,7 @@ fn render_details_info(
     let title_line = Line::from(vec![Span::styled(
         item.title.as_str(),
         Style::default()
-            .fg(palette.accent)
+            .fg(spotlight_accent)
             .add_modifier(Modifier::BOLD),
     )]);
 
@@ -1744,7 +1853,7 @@ fn render_details_info(
         stats_spans.push(Span::styled(
             behind_label,
             Style::default()
-                .fg(palette.accent)
+                .fg(spotlight_accent)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -1755,16 +1864,16 @@ fn render_details_info(
             Style::default().fg(palette.secondary),
         ));
     }
-    if behind.is_none() && item.is_releasing() {
-        if let Some(next) = item.next_airing {
-            if let Some(countdown) = next.countdown_display(now_unix) {
-                stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
-                stats_spans.push(Span::styled(
-                    format!("Ep {} in {countdown}", next.episode),
-                    Style::default().fg(palette.muted),
-                ));
-            }
-        }
+    if behind.is_none()
+        && item.is_releasing()
+        && let Some(next) = item.next_airing
+        && let Some(countdown) = next.countdown_display(now_unix)
+    {
+        stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
+        stats_spans.push(Span::styled(
+            format!("Ep {} in {countdown}", next.episode),
+            Style::default().fg(palette.muted),
+        ));
     }
     if !compact_info || area.width >= 34 {
         stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
@@ -1780,12 +1889,17 @@ fn render_details_info(
     let genres_text = if item.genres.is_empty() {
         "No genres listed".to_owned()
     } else {
-        item.genres.iter().take(5).cloned().collect::<Vec<_>>().join(" · ")
+        item.genres
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" · ")
     };
     let genre_line = Line::styled(genres_text, Style::default().fg(palette.muted));
 
     let key_style = Style::default()
-        .fg(palette.accent)
+        .fg(spotlight_accent)
         .add_modifier(Modifier::BOLD);
     let label_style = Style::default().fg(palette.text);
     let muted_style = Style::default().fg(palette.muted);
@@ -1953,14 +2067,12 @@ fn render_cover_slot(frame: &mut Frame<'_>, slot: CoverSlot<'_>) {
 
     match slot.proto {
         Some(proto) => {
-            if proto.needs_resize(&COVER_RESIZE, slot.cover_area).is_some() {
+            if proto
+                .needs_resize(&COVER_RESIZE, slot.cover_area.into())
+                .is_some()
+            {
                 *slot.pending_reencode = Some((slot.media_id, slot.cover_area));
-                render_cover_placeholder(
-                    frame,
-                    slot.cover_area,
-                    "Sizing...",
-                    slot.palette,
-                );
+                render_cover_placeholder(frame, slot.cover_area, "Sizing...", slot.palette);
             } else {
                 frame.render_stateful_widget(
                     StatefulImage::default().resize(COVER_RESIZE),
@@ -1980,12 +2092,7 @@ fn render_cover_slot(frame: &mut Frame<'_>, slot: CoverSlot<'_>) {
     }
 }
 
-fn render_cover_placeholder(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    label: &str,
-    palette: ThemePalette,
-) {
+fn render_cover_placeholder(frame: &mut Frame<'_>, area: Rect, label: &str, palette: ThemePalette) {
     let style = Style::default().bg(palette.surface).fg(palette.muted);
     if area.width >= 6 && area.height >= 3 {
         let block = Block::bordered()
@@ -2041,7 +2148,10 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
                     .add_modifier(Modifier::BOLD),
             ),
         ]);
-        frame.render_widget(Paragraph::new(line).style(Style::default().bg(bar_bg)), area);
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(bar_bg)),
+            area,
+        );
     } else {
         let hint = if view.filter_active {
             if area.width >= 64 {
@@ -2105,6 +2215,7 @@ struct ModalContext<'a> {
     rating_input_error: Option<&'a str>,
     sort_field: SortField,
     sort_direction: SortDirection,
+    adaptive_cover_accent: bool,
 }
 
 fn render_modal(
@@ -2466,7 +2577,10 @@ fn render_numeric_rating_modal(
     };
 
     frame.render_widget(
-        Paragraph::new(Line::styled(range_prompt, Style::default().fg(palette.muted))),
+        Paragraph::new(Line::styled(
+            range_prompt,
+            Style::default().fg(palette.muted),
+        )),
         prompt_area,
     );
 
@@ -2502,7 +2616,10 @@ fn render_numeric_rating_modal(
                 .map(|_| format!("Current: {}", ctx.score_format.format_badge(ctx.score)))
                 .unwrap_or_else(|| "Current: unrated".to_owned());
             frame.render_widget(
-                Paragraph::new(Line::styled(current_line, Style::default().fg(palette.muted))),
+                Paragraph::new(Line::styled(
+                    current_line,
+                    Style::default().fg(palette.muted),
+                )),
                 status_area,
             );
         }
@@ -2578,6 +2695,12 @@ fn render_help_modal(
         ScoreFormatPreference::Override(fmt) => fmt.label().to_owned(),
     };
 
+    let accent_label = if ctx.adaptive_cover_accent {
+        "On"
+    } else {
+        "Off"
+    };
+
     let lines = vec![
         Line::styled("Settings (press key to cycle)", section_style),
         Line::from(vec![
@@ -2589,6 +2712,11 @@ fn render_help_modal(
             Span::styled(format!("  {:<16}", "s"), key_style),
             Span::styled("Rating system: ", desc_style),
             Span::styled(rating_label, val_style),
+        ]),
+        Line::from(vec![
+            Span::styled(format!("  {:<16}", "[c]"), key_style),
+            Span::styled("Adaptive Cover Accent: ", desc_style),
+            Span::styled(accent_label, val_style),
         ]),
         Line::raw(""),
         Line::styled("Navigation", section_style),
@@ -2622,12 +2750,28 @@ fn render_help_modal(
     };
 
     if body_area.height > 1 {
-        layout.help_theme_row =
-            Rect::new(body_area.x, body_area.y.saturating_add(1), body_area.width, 1);
+        layout.help_theme_row = Rect::new(
+            body_area.x,
+            body_area.y.saturating_add(1),
+            body_area.width,
+            1,
+        );
     }
     if body_area.height > 2 {
-        layout.help_rating_row =
-            Rect::new(body_area.x, body_area.y.saturating_add(2), body_area.width, 1);
+        layout.help_rating_row = Rect::new(
+            body_area.x,
+            body_area.y.saturating_add(2),
+            body_area.width,
+            1,
+        );
+    }
+    if body_area.height > 3 {
+        layout.help_accent_row = Rect::new(
+            body_area.x,
+            body_area.y.saturating_add(3),
+            body_area.width,
+            1,
+        );
     }
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
@@ -2805,6 +2949,7 @@ mod tests {
 
         let view = LibraryView {
             palette,
+            spotlight_accent: palette.accent,
             username: Some("nkaet"),
             counts: [2, 5, 10, 1, 0, 0],
             overview: LibraryOverview {
@@ -2834,7 +2979,7 @@ mod tests {
             score_format: ScoreFormat::Point10Decimal,
             toast: None,
             now_unix: 1_700_000_000,
-            visible_items: &items,
+            visible_items: VisibleItems::Slice(&items),
             selected_item: Some(&item1),
         };
 
@@ -2844,7 +2989,13 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                cover_rect = render_library_base(f, area, &view, &mut table_offset, &mut LayoutRegions::default());
+                cover_rect = render_library_base(
+                    f,
+                    area,
+                    &view,
+                    &mut table_offset,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
 
@@ -2906,6 +3057,7 @@ mod tests {
 
         let view = LibraryView {
             palette,
+            spotlight_accent: palette.accent,
             username: Some("nkaet"),
             counts: [1, 3, 7, 0, 0, 0],
             overview: LibraryOverview {
@@ -2935,7 +3087,7 @@ mod tests {
             score_format: ScoreFormat::Point3,
             toast: None,
             now_unix: 1_700_000_000,
-            visible_items: &items,
+            visible_items: VisibleItems::Slice(&items),
             selected_item: Some(&item1),
         };
 
@@ -2945,7 +3097,13 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                cover_rect = render_library_base(f, area, &view, &mut table_offset, &mut LayoutRegions::default());
+                cover_rect = render_library_base(
+                    f,
+                    area,
+                    &view,
+                    &mut table_offset,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
 
@@ -2968,6 +3126,7 @@ mod tests {
 
         let empty_view = LibraryView {
             palette,
+            spotlight_accent: palette.accent,
             username: None,
             counts: [0; 6],
             overview: LibraryOverview {
@@ -2993,7 +3152,7 @@ mod tests {
             score_format: ScoreFormat::Point10Decimal,
             toast: None,
             now_unix: 1_700_000_000,
-            visible_items: &[],
+            visible_items: VisibleItems::Slice(&[]),
             selected_item: None,
         };
 
@@ -3002,7 +3161,13 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &empty_view, &mut table_offset, &mut LayoutRegions::default());
+                render_library_base(
+                    f,
+                    area,
+                    &empty_view,
+                    &mut table_offset,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
 
@@ -3020,7 +3185,13 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &filtered_empty_view, &mut table_offset, &mut LayoutRegions::default());
+                render_library_base(
+                    f,
+                    area,
+                    &filtered_empty_view,
+                    &mut table_offset,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
 
@@ -3045,6 +3216,7 @@ mod tests {
             rating_input_error: None,
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
+            adaptive_cover_accent: true,
         };
 
         terminal
@@ -3078,6 +3250,7 @@ mod tests {
             rating_input_error: None,
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
+            adaptive_cover_accent: true,
         };
 
         terminal
@@ -3113,6 +3286,7 @@ mod tests {
             rating_input_error: None,
             sort_field: SortField::Score,
             sort_direction: SortDirection::Desc,
+            adaptive_cover_accent: true,
         };
         terminal
             .draw(|f| {
@@ -3193,6 +3367,7 @@ mod tests {
         ] {
             let view = LibraryView {
                 palette,
+                spotlight_accent: palette.accent,
                 username: None,
                 counts: [0; 6],
                 overview: LibraryOverview {
@@ -3218,7 +3393,7 @@ mod tests {
                 score_format: ScoreFormat::Point10Decimal,
                 toast: Some((msg, &level)),
                 now_unix: 1_700_000_000,
-                visible_items: &[],
+                visible_items: VisibleItems::Slice(&[]),
                 selected_item: None,
             };
 
@@ -3286,7 +3461,7 @@ mod tests {
         assert!(buffer_to_string(terminal.backend()).contains("No Cover"));
 
         // 3. Unresized StatefulProtocol triggers pending_reencode + Sizing placeholder
-        let picker = Picker::from_fontsize((8, 16));
+        let picker = Picker::halfblocks();
         let mut proto = picker.new_resize_protocol(DynamicImage::new_rgba8(64, 96));
         terminal
             .draw(|f| {
@@ -3308,8 +3483,8 @@ mod tests {
         assert!(buffer_to_string(terminal.backend()).contains("Sizing..."));
 
         // 4. After background resize_encode, renders StatefulImage without pending_reencode
-        if let Some(target) = proto.needs_resize(&COVER_RESIZE, cover_area) {
-            proto.resize_encode(&COVER_RESIZE, proto.background_color(), target);
+        if let Some(target) = proto.needs_resize(&COVER_RESIZE, cover_area.into()) {
+            proto.resize_encode(&COVER_RESIZE, target);
         }
         pending = None;
         terminal
@@ -3334,15 +3509,7 @@ mod tests {
     #[test]
     fn extreme_small_terminals_render_without_panic() {
         let palette = ThemePalette::from_name("catppuccin-mocha");
-        let item = make_item(
-            1,
-            "Short",
-            None,
-            LibraryStatus::Watching,
-            1,
-            Some(12),
-            None,
-        );
+        let item = make_item(1, "Short", None, LibraryStatus::Watching, 1, Some(12), None);
         let items = [&item];
 
         for (w, h) in [(0, 0), (1, 1), (8, 3), (20, 8)] {
@@ -3369,6 +3536,7 @@ mod tests {
 
             let lib_view = LibraryView {
                 palette,
+                spotlight_accent: palette.accent,
                 username: None,
                 counts: [1, 0, 0, 0, 0, 0],
                 overview: LibraryOverview {
@@ -3394,7 +3562,7 @@ mod tests {
                 score_format: ScoreFormat::Point10Decimal,
                 toast: None,
                 now_unix: 1_700_000_000,
-                visible_items: &items,
+                visible_items: VisibleItems::Slice(&items),
                 selected_item: Some(&item),
             };
             let modal_ctx = ModalContext {
@@ -3408,13 +3576,20 @@ mod tests {
                 rating_input_error: None,
                 sort_field: SortField::Updated,
                 sort_direction: SortDirection::Desc,
+                adaptive_cover_accent: true,
             };
             let mut table_offset = 0;
             terminal
                 .draw(|f| {
                     let area = f.area();
                     fill_background(f, area, palette);
-                    render_library_base(f, area, &lib_view, &mut table_offset, &mut LayoutRegions::default());
+                    render_library_base(
+                        f,
+                        area,
+                        &lib_view,
+                        &mut table_offset,
+                        &mut LayoutRegions::default(),
+                    );
                     render_modal(
                         f,
                         area,
@@ -3430,9 +3605,9 @@ mod tests {
 
     #[test]
     fn render_entrypoint_renders_auth_and_library_app_state() {
-        use std::collections::HashMap;
         use crate::config::AuthSession;
         use crate::domain::LibraryCollection;
+        use std::collections::HashMap;
 
         let palette = ThemePalette::from_name("catppuccin-mocha");
 
@@ -3477,9 +3652,7 @@ mod tests {
         lib_state.rebuild_visible_rows();
 
         let mut lib_term = Terminal::new(TestBackend::new(140, 45)).unwrap();
-        lib_term
-            .draw(|f| super::render(f, &mut lib_state))
-            .unwrap();
+        lib_term.draw(|f| super::render(f, &mut lib_state)).unwrap();
         let lib_buf = buffer_to_string(lib_term.backend());
         assert!(lib_buf.contains("Frieren: Beyond Journey's End"));
         assert!(lib_buf.contains("Watching • 1"));
@@ -3607,6 +3780,7 @@ mod tests {
         // Wide layout (140x45) with ongoing_behind_1 selected
         let view = LibraryView {
             palette,
+            spotlight_accent: palette.accent,
             username: Some("nkaet"),
             counts: [4, 0, 0, 0, 0, 0],
             overview: LibraryOverview {
@@ -3632,7 +3806,7 @@ mod tests {
             score_format: ScoreFormat::Point10Decimal,
             toast: None,
             now_unix: now,
-            visible_items: &items,
+            visible_items: VisibleItems::Slice(&items),
             selected_item: Some(&ongoing_behind_1),
         };
 
@@ -3642,7 +3816,13 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &view, &mut table_offset, &mut LayoutRegions::default());
+                render_library_base(
+                    f,
+                    area,
+                    &view,
+                    &mut table_offset,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
         let wide_buf = buffer_to_string(terminal.backend());
@@ -3666,7 +3846,13 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &caught_up_view, &mut table_offset, &mut LayoutRegions::default());
+                render_library_base(
+                    f,
+                    area,
+                    &caught_up_view,
+                    &mut table_offset,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
         let caught_up_buf = buffer_to_string(terminal.backend());
@@ -3684,7 +3870,13 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &finished_view, &mut table_offset, &mut LayoutRegions::default());
+                render_library_base(
+                    f,
+                    area,
+                    &finished_view,
+                    &mut table_offset,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
         let finished_buf = buffer_to_string(terminal.backend());
@@ -3699,7 +3891,13 @@ mod tests {
             .draw(|f| {
                 let area = f.area();
                 fill_background(f, area, palette);
-                render_library_base(f, area, &view, &mut narrow_offset, &mut LayoutRegions::default());
+                render_library_base(
+                    f,
+                    area,
+                    &view,
+                    &mut narrow_offset,
+                    &mut LayoutRegions::default(),
+                );
             })
             .unwrap();
         let narrow_buf = buffer_to_string(narrow_term.backend());
@@ -3725,6 +3923,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             let view = LibraryView {
                 palette,
+                spotlight_accent: palette.accent,
                 username: Some("nkaet"),
                 counts: [1, 0, 0, 0, 0, 0],
                 overview: LibraryOverview {
@@ -3750,14 +3949,20 @@ mod tests {
                 score_format: ScoreFormat::Point10Decimal,
                 toast: None,
                 now_unix: 1_700_000_000,
-                visible_items: &items,
+                visible_items: VisibleItems::Slice(&items),
                 selected_item: Some(&item),
             };
             let mut cover = None;
             let mut offset = 0;
             terminal
                 .draw(|f| {
-                    cover = render_library_base(f, f.area(), &view, &mut offset, &mut LayoutRegions::default());
+                    cover = render_library_base(
+                        f,
+                        f.area(),
+                        &view,
+                        &mut offset,
+                        &mut LayoutRegions::default(),
+                    );
                 })
                 .unwrap();
             cover.map(|(_, rect)| rect)
@@ -3778,7 +3983,10 @@ mod tests {
                 rect.width >= prev_w && rect.height >= prev_h,
                 "cover shrank when widening to {w} cols: {rect:?} < ({prev_w}, {prev_h})"
             );
-            assert!(rect.y >= 3, "cover escaped Spotlight interior at {w} cols: {rect:?}");
+            assert!(
+                rect.y >= 3,
+                "cover escaped Spotlight interior at {w} cols: {rect:?}"
+            );
             prev_w = rect.width;
             prev_h = rect.height;
         }
@@ -3789,8 +3997,12 @@ mod tests {
             "small cover at 48x36 should be vertically centered: {rect_48:?}"
         );
         for (w, h) in [(48u16, 24u16), (55, 24), (60, 26), (78, 24)] {
-            let rect = measure_cover(w, h).expect("compact/short terminal should display cover art");
-            assert!(rect.y >= 3, "cover escaped Spotlight interior at {w}x{h}: {rect:?}");
+            let rect =
+                measure_cover(w, h).expect("compact/short terminal should display cover art");
+            assert!(
+                rect.y >= 3,
+                "cover escaped Spotlight interior at {w}x{h}: {rect:?}"
+            );
         }
         assert!(rect_140.width > rect_78.width && rect_78.width > rect_55.width);
     }
@@ -3813,6 +4025,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
             let view = LibraryView {
                 palette,
+                spotlight_accent: palette.accent,
                 username: Some("nkaet"),
                 counts: [1, 0, 0, 0, 0, 0],
                 overview: LibraryOverview {
@@ -3838,14 +4051,20 @@ mod tests {
                 score_format: ScoreFormat::Point10Decimal,
                 toast: None,
                 now_unix: 1_700_000_000,
-                visible_items: &items,
+                visible_items: VisibleItems::Slice(&items),
                 selected_item: Some(&item),
             };
             let mut cover = None;
             let mut offset = 0;
             terminal
                 .draw(|f| {
-                    cover = render_library_base(f, f.area(), &view, &mut offset, &mut LayoutRegions::default());
+                    cover = render_library_base(
+                        f,
+                        f.area(),
+                        &view,
+                        &mut offset,
+                        &mut LayoutRegions::default(),
+                    );
                 })
                 .unwrap();
 
@@ -3861,7 +4080,10 @@ mod tests {
             // All 4 Spotlight actions stay visible.
             assert!(rendered.contains("v Web"));
             // Footer ends cleanly with `q Quit` (never clipped mid-word).
-            assert!(rendered.contains("q Quit"), "footer clipped at {w}x{h}:\n{rendered}");
+            assert!(
+                rendered.contains("q Quit"),
+                "footer clipped at {w}x{h}:\n{rendered}"
+            );
         }
     }
 
@@ -3890,6 +4112,7 @@ mod tests {
         ) -> LibraryView<'a> {
             LibraryView {
                 palette,
+                spotlight_accent: palette.accent,
                 username: Some("nkaet"),
                 counts: [visible.len(), 0, 0, 0, 0, 0],
                 overview: LibraryOverview {
@@ -3915,7 +4138,7 @@ mod tests {
                 score_format: ScoreFormat::Point10Decimal,
                 toast: None,
                 now_unix: 1_700_000_000,
-                visible_items: visible,
+                visible_items: VisibleItems::Slice(visible),
                 selected_item: visible.get(selected).copied(),
             }
         }
@@ -3927,14 +4150,30 @@ mod tests {
         // Moving down to row 3 (within 2 rows of bottom of [0..5]) scrolls early by 1 row -> [1..6].
         let view = make_view(palette, 3, &item_refs);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
+            .draw(|f| {
+                render_anime_table(
+                    f,
+                    f.area(),
+                    &view,
+                    &mut offset,
+                    &mut LayoutRegions::default(),
+                )
+            })
             .unwrap();
         assert_eq!(offset, 1);
 
         // Scroll down to row 14 => window [12..17] (2 rows above & 2 rows below), offset = 12.
         let view = make_view(palette, 14, &item_refs);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
+            .draw(|f| {
+                render_anime_table(
+                    f,
+                    f.area(),
+                    &view,
+                    &mut offset,
+                    &mut LayoutRegions::default(),
+                )
+            })
             .unwrap();
         assert_eq!(offset, 12);
         let buf = buffer_to_string(terminal.backend());
@@ -3947,19 +4186,43 @@ mod tests {
         // At the very bottom (row 24), offset clamps at 20 ([20..25]); moving up to 23 keeps offset = 20.
         let view = make_view(palette, 24, &item_refs);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
+            .draw(|f| {
+                render_anime_table(
+                    f,
+                    f.area(),
+                    &view,
+                    &mut offset,
+                    &mut LayoutRegions::default(),
+                )
+            })
             .unwrap();
         assert_eq!(offset, 20);
         let view = make_view(palette, 23, &item_refs);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
+            .draw(|f| {
+                render_anime_table(
+                    f,
+                    f.area(),
+                    &view,
+                    &mut offset,
+                    &mut LayoutRegions::default(),
+                )
+            })
             .unwrap();
         assert_eq!(offset, 20);
 
         // Scroll up to row 7 => keeps 2 context rows above (offset = 5, window [5..10]).
         let view = make_view(palette, 7, &item_refs);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
+            .draw(|f| {
+                render_anime_table(
+                    f,
+                    f.area(),
+                    &view,
+                    &mut offset,
+                    &mut LayoutRegions::default(),
+                )
+            })
             .unwrap();
         assert_eq!(offset, 5);
         let buf = buffer_to_string(terminal.backend());
@@ -3970,7 +4233,15 @@ mod tests {
         // Filtering down to fewer rows than viewport resets offset to 0.
         let view = make_view(palette, 1, &item_refs[..3]);
         terminal
-            .draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
+            .draw(|f| {
+                render_anime_table(
+                    f,
+                    f.area(),
+                    &view,
+                    &mut offset,
+                    &mut LayoutRegions::default(),
+                )
+            })
             .unwrap();
         assert_eq!(offset, 0);
 
@@ -3978,8 +4249,16 @@ mod tests {
         let mut tiny = Terminal::new(TestBackend::new(80, 3)).unwrap();
         offset = 5;
         let view = make_view(palette, 10, &item_refs);
-        tiny.draw(|f| render_anime_table(f, f.area(), &view, &mut offset, &mut LayoutRegions::default()))
-            .unwrap();
+        tiny.draw(|f| {
+            render_anime_table(
+                f,
+                f.area(),
+                &view,
+                &mut offset,
+                &mut LayoutRegions::default(),
+            )
+        })
+        .unwrap();
         assert_eq!(offset, 0);
     }
 
@@ -4103,7 +4382,8 @@ mod tests {
         // Open SortPicker: clicking outside dismisses it; clicking row 1 selects Title sort.
         state.modal = ActiveModal::SortPicker { selected: 0 };
         terminal.draw(|f| super::render(f, &mut state)).unwrap();
-        let dismiss = state.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 0, 0));
+        let dismiss =
+            state.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 0, 0));
         assert!(dismiss.changed);
         assert_eq!(state.modal, ActiveModal::None);
 
@@ -4197,5 +4477,231 @@ mod tests {
             state.screen,
             Screen::Auth(ref auth) if auth.focused == AuthField::Token
         ));
+    }
+
+    #[test]
+    fn fuzzy_title_match_highlights_spans_without_spilling_into_status_suffix() {
+        use crate::config::AuthSession;
+        use crate::domain::LibraryCollection;
+        use std::collections::HashMap;
+
+        let palette = ThemePalette::from_name("catppuccin-mocha");
+        let auth = AuthSession {
+            access_token: Some("tok".to_owned()),
+            client_id: Some("cid".to_owned()),
+            username: Some("nkaet".to_owned()),
+        };
+        let mut state = AppState::new(palette, auth);
+        let mut lists = HashMap::new();
+        lists.insert(
+            LibraryStatus::Planning,
+            vec![make_item(
+                10,
+                "Café Terrace",
+                None,
+                LibraryStatus::Planning,
+                0,
+                Some(12),
+                None,
+            )],
+        );
+        lists.insert(
+            LibraryStatus::Watching,
+            vec![make_item(
+                20,
+                "Frieren Terrace",
+                None,
+                LibraryStatus::Watching,
+                1,
+                Some(28),
+                None,
+            )],
+        );
+        state.library = LibraryCollection::from_lists(lists);
+        state.filter_scope = FilterScope::AllLists;
+        state.filter_query = "terrace".to_owned();
+        state.rebuild_visible_rows();
+        assert_eq!(state.visible_rows().len(), 2);
+        // Tie-broken alphabetically: Row 0 is "Café Terrace" (selected), Row 1 is "Frieren Terrace" (unselected).
+        assert_eq!(
+            state.visible_title_highlights[0],
+            vec![5, 6, 7, 8, 9, 10, 11]
+        );
+        assert_eq!(
+            state.visible_title_highlights[1],
+            vec![8, 9, 10, 11, 12, 13, 14]
+        );
+
+        // Compact width (64 cols) appends " [Status]" suffix instead of a separate List column.
+        let mut terminal = Terminal::new(TestBackend::new(64, 28)).unwrap();
+
+        let find_title_row = |buf: &ratatui::buffer::Buffer, needle: &str| -> (u16, u16) {
+            for y in 0..buf.area.height {
+                let mut row_str = String::with_capacity(buf.area.width as usize);
+                for x in 0..buf.area.width {
+                    row_str.push_str(buf[(x, y)].symbol());
+                }
+                if let Some(byte_pos) = row_str.find(needle) {
+                    let col = u16::try_from(row_str[..byte_pos].chars().count()).unwrap();
+                    return (col, y);
+                }
+            }
+            panic!("expected '{needle}' in rendered buffer");
+        };
+
+        state.focus = FocusPane::Table;
+        state.table_selected = 0;
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+        let buf = terminal.backend().buffer();
+
+        // 1. Selected + focused row 0 ("Café Terrace [Planning]"): matched "Terrace" (5..12) uses UNDERLINED;
+        // unmatched prefix (0..4) and status suffix (13..23) do not.
+        let (sel_x, sel_y) = find_title_row(buf, "Café Terrace [Planning]");
+        for offset in 0..4u16 {
+            assert!(
+                !buf[(sel_x + offset, sel_y)]
+                    .modifier
+                    .contains(Modifier::UNDERLINED),
+                "unmatched prefix char at offset {offset} should not be underlined"
+            );
+        }
+        for offset in 5..12u16 {
+            assert!(
+                buf[(sel_x + offset, sel_y)]
+                    .modifier
+                    .contains(Modifier::UNDERLINED),
+                "matched char at offset {offset} should be underlined when selected & focused"
+            );
+        }
+        for offset in 13..23u16 {
+            assert!(
+                !buf[(sel_x + offset, sel_y)]
+                    .modifier
+                    .contains(Modifier::UNDERLINED),
+                "status suffix at offset {offset} must never be underlined"
+            );
+        }
+
+        // 2. Unselected row 1 ("Frieren Terrace [Watching]"): matched "Terrace" (8..15) uses palette.accent + BOLD,
+        // while unmatched prefix (0..7) and " [Watching]" suffix (16..26) do not.
+        let (unsel_x, unsel_y) = find_title_row(buf, "Frieren Terrace [Watching]");
+        for offset in 0..7u16 {
+            assert_ne!(buf[(unsel_x + offset, unsel_y)].fg, palette.accent);
+        }
+        for offset in 8..15u16 {
+            let cell = &buf[(unsel_x + offset, unsel_y)];
+            assert_eq!(cell.fg, palette.accent);
+            assert!(cell.modifier.contains(Modifier::BOLD));
+        }
+        for offset in 16..26u16 {
+            assert_ne!(buf[(unsel_x + offset, unsel_y)].fg, palette.accent);
+        }
+    }
+
+    #[test]
+    fn adaptive_cover_accent_tints_spotlight_only_when_enabled() {
+        use crate::config::{AppConfig, AuthSession};
+        use crate::domain::LibraryCollection;
+        use image::{ImageBuffer, Rgba};
+        use std::collections::HashMap;
+
+        let palette = ThemePalette::from_name("anilist");
+        let auth = AuthSession {
+            access_token: Some("tok".to_owned()),
+            client_id: Some("cid".to_owned()),
+            username: Some("nkaet".to_owned()),
+        };
+        let mut state = AppState::new_with_config(palette, AppConfig::default(), auth);
+        let item = make_item(
+            42,
+            "Crimson Title",
+            None,
+            LibraryStatus::Watching,
+            5,
+            Some(12),
+            None,
+        );
+        let mut lists = HashMap::new();
+        lists.insert(LibraryStatus::Watching, vec![item]);
+        state.library = LibraryCollection::from_lists(lists);
+        state.rebuild_visible_rows();
+        state.focus = FocusPane::Details;
+
+        let picker = Picker::halfblocks();
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(4, 4, Rgba([220, 40, 60, 255])));
+        let proto = picker.new_resize_protocol(img);
+        let cover_rgb = [220, 40, 60];
+        let expected_spotlight = crate::color::adaptive_accent(cover_rgb, palette);
+        assert_ne!(expected_spotlight, palette.accent);
+        state.cover_cache.insert_with_accent(
+            MediaId(NonZeroU32::new(42).unwrap()),
+            proto,
+            Some(cover_rgb),
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|f| super::render(f, &mut state)).unwrap();
+        let buf = terminal.backend().buffer();
+
+        // Spotlight border uses adaptive accent when focused.
+        let details = state.layout.details_pane;
+        assert_eq!(buf[(details.x, details.y)].fg, expected_spotlight);
+
+        // Anime title inside Spotlight uses adaptive accent.
+        let mut found_title_fg = None;
+        for y in details.y..details.bottom() {
+            let mut row_str = String::new();
+            for x in details.x..details.right() {
+                row_str.push_str(buf[(x, y)].symbol());
+            }
+            if let Some(pos) = row_str.find("Crimson Title") {
+                let col = details.x + u16::try_from(row_str[..pos].chars().count()).unwrap();
+                found_title_fg = Some(buf[(col, y)].fg);
+                break;
+            }
+        }
+        assert_eq!(found_title_fg, Some(expected_spotlight));
+
+        // Sidebar active list still uses static palette.accent.
+        let sidebar_lists = state.layout.sidebar_lists;
+        assert_eq!(buf[(sidebar_lists.x, sidebar_lists.y)].fg, palette.accent);
+    }
+
+    #[test]
+    fn help_modal_displays_adaptive_accent_and_motion_toggles() {
+        let backend = TestBackend::new(100, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let palette = ThemePalette::from_name("anilist");
+        let off_ctx = ModalContext {
+            status: None,
+            score: None,
+            score_format: ScoreFormat::Point10Decimal,
+            score_pref: ScoreFormatPreference::Auto,
+            api_score_format: None,
+            theme_name: "anilist",
+            rating_input: "",
+            rating_input_error: None,
+            sort_field: SortField::Updated,
+            sort_direction: SortDirection::Desc,
+            adaptive_cover_accent: false,
+        };
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_modal(
+                    f,
+                    area,
+                    &ActiveModal::Help,
+                    palette,
+                    &off_ctx,
+                    &mut LayoutRegions::default(),
+                );
+            })
+            .unwrap();
+        let buf = buffer_to_string(terminal.backend());
+        assert!(buf.contains("[c]"));
+        assert!(buf.contains("Adaptive Cover Accent: Off"));
+        assert!(buf.contains("t Theme   s Rating   Esc / ? Close"));
     }
 }

@@ -9,10 +9,12 @@ use crossterm::event::{
     Event as CrosstermEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
     MouseButton, MouseEvent, MouseEventKind,
 };
+use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures::StreamExt;
 use ratatui::Terminal;
-use ratatui::backend::Backend;
-use ratatui::layout::Rect;
+use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
+use ratatui::buffer::Cell;
+use ratatui::layout::{Position, Rect, Size};
 use ratatui_image::picker::Picker;
 use tokio::sync::mpsc;
 
@@ -26,13 +28,13 @@ use crate::config::{
     oauth_url, save_app_config, save_auth_session,
 };
 use crate::domain::{
-    AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, Point3Score,
-    ScoreFormat, ScoreRaw, ScoreUpdate, SortDirection, SortField,
+    AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryOverview, LibraryStatus, MediaId,
+    Point3Score, ScoreFormat, ScoreRaw, ScoreUpdate, SortDirection, SortField,
 };
+use crate::search::FuzzySearchEngine;
 
 const PROGRESS_DEBOUNCE: Duration = Duration::from_millis(340);
 const STARTUP_SNAPSHOT_FRESHNESS_SECS: u64 = 10;
-const TICK_INTERVAL: Duration = Duration::from_millis(120);
 const QUIT_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const QUIT_FLUSH_PACE_DELAY: Duration = Duration::from_millis(150);
 const TOAST_SHORT: Duration = Duration::from_secs(3);
@@ -321,20 +323,29 @@ pub enum AppEvent {
 pub struct LayoutRegions {
     pub filter_bar: Rect,
     pub details_pane: Rect,
+    pub details_info_area: Rect,
     pub table_pane: Rect,
     pub table_rows_area: Rect,
     pub sidebar_pane: Rect,
     pub sidebar_lists: Rect,
     pub sidebar_logout: Rect,
     pub compact_tabs: [Option<(Rect, SidebarItem)>; 7],
+    pub footer_area: Rect,
     pub modal_popup: Rect,
     pub modal_list_area: Rect,
     pub help_theme_row: Rect,
     pub help_rating_row: Rect,
+    pub help_accent_row: Rect,
     pub auth_client_id: Rect,
     pub auth_open_url: Rect,
     pub auth_token: Rect,
     pub auth_submit: Rect,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PasteOutcome {
+    pub changed: bool,
+    pub commands: Vec<AppCommand>,
 }
 
 #[derive(Debug, Default)]
@@ -398,9 +409,13 @@ pub struct AppState {
     pub pending_reencode: Option<(MediaId, Rect)>,
     pub cover_cache: CoverCache,
     pub layout: LayoutRegions,
+    pub visible_title_highlights: Vec<Vec<u32>>,
     app_config: AppConfig,
     auth_session: AuthSession,
     visible_rows: Vec<(LibraryStatus, usize)>,
+    search_engine: FuzzySearchEngine,
+    cached_overview: Option<([usize; 6], LibraryOverview, u64)>,
+    pending_reencode_accents: HashMap<MediaId, [u8; 3]>,
     session_epoch: u64,
     next_mutation_seq: u64,
     active_mutations: HashMap<MediaId, u64>,
@@ -423,7 +438,11 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn new_with_config(palette: ThemePalette, app_config: AppConfig, auth: AuthSession) -> Self {
+    pub fn new_with_config(
+        palette: ThemePalette,
+        app_config: AppConfig,
+        auth: AuthSession,
+    ) -> Self {
         let screen = if auth.is_authenticated() {
             Screen::Library
         } else {
@@ -474,9 +493,13 @@ impl AppState {
             pending_reencode: None,
             cover_cache: CoverCache::default(),
             layout: LayoutRegions::default(),
+            visible_title_highlights: Vec::new(),
             app_config,
             auth_session: auth,
             visible_rows: Vec::new(),
+            search_engine: FuzzySearchEngine::new(),
+            cached_overview: None,
+            pending_reencode_accents: HashMap::new(),
             session_epoch: 0,
             next_mutation_seq: 0,
             active_mutations: HashMap::new(),
@@ -494,6 +517,36 @@ impl AppState {
     #[must_use]
     pub fn theme_name(&self) -> &str {
         &self.app_config.theme
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> &AppConfig {
+        &self.app_config
+    }
+
+    #[must_use]
+    pub fn visible_rows(&self) -> &[(LibraryStatus, usize)] {
+        &self.visible_rows
+    }
+
+    pub fn invalidate_overview(&mut self) {
+        self.cached_overview = None;
+    }
+
+    #[must_use]
+    pub fn overview(&mut self, now_unix: u64) -> ([usize; 6], LibraryOverview) {
+        if let Some((counts, overview, cached_at_unix)) = self.cached_overview {
+            let airing_crossed = self
+                .next_airing_refresh_at
+                .is_some_and(|refresh_at| cached_at_unix < refresh_at && now_unix >= refresh_at);
+            if !airing_crossed && (now_unix / 60 == cached_at_unix / 60) {
+                return (counts, overview);
+            }
+        }
+
+        let computed = self.library.compute_overview(now_unix);
+        self.cached_overview = Some((computed.0, computed.1, now_unix));
+        computed
     }
 
     /// Monotonic epoch used to fence stale async responses across logout/re-auth.
@@ -559,57 +612,89 @@ impl AppState {
     }
 
     pub fn rebuild_visible_rows(&mut self) {
+        self.invalidate_overview();
         self.visible_rows.clear();
-        let trimmed = self.filter_query.trim();
-        let needle_lower = if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_lowercase())
-        };
+        self.visible_title_highlights.clear();
 
         let statuses: &[LibraryStatus] = match self.filter_scope {
             FilterScope::CurrentList => std::slice::from_ref(&self.active_status),
             FilterScope::AllLists => &LibraryStatus::ALL,
         };
 
-        for &status in statuses {
-            for (idx, item) in self.library.items_for(status).iter().enumerate() {
-                let matches = match needle_lower.as_deref() {
-                    Some(needle) => item.matches_normalized(needle),
-                    None => true,
-                };
-                if matches {
+        let trimmed = self.filter_query.trim();
+        if trimmed.is_empty() {
+            for &status in statuses {
+                for idx in 0..self.library.items_for(status).len() {
                     self.visible_rows.push((status, idx));
                 }
             }
-        }
 
-        match self.sort_field {
-            SortField::Updated => {
-                if self.sort_direction == SortDirection::Asc {
-                    self.visible_rows.reverse();
+            match self.sort_field {
+                SortField::Updated => {
+                    if self.sort_direction == SortDirection::Asc {
+                        self.visible_rows.reverse();
+                    }
+                }
+                field => {
+                    let direction = self.sort_direction;
+                    let now_unix = if field == SortField::Unwatched {
+                        current_unix_secs()
+                    } else {
+                        0
+                    };
+                    let library = &self.library;
+                    self.visible_rows
+                        .sort_by(|&(status_a, idx_a), &(status_b, idx_b)| {
+                            match (
+                                library.get_by_loc((status_a, idx_a)),
+                                library.get_by_loc((status_b, idx_b)),
+                            ) {
+                                (Some(a), Some(b)) => {
+                                    field.compare_items_at(a, b, direction, now_unix)
+                                }
+                                _ => status_a
+                                    .index()
+                                    .cmp(&status_b.index())
+                                    .then_with(|| idx_a.cmp(&idx_b)),
+                            }
+                        });
                 }
             }
-            field => {
-                let direction = self.sort_direction;
-                let now_unix = if field == SortField::Unwatched {
-                    current_unix_secs()
-                } else {
-                    0
-                };
-                let library = &self.library;
-                self.visible_rows.sort_by(|&(status_a, idx_a), &(status_b, idx_b)| {
+        } else {
+            let mut hits = self
+                .search_engine
+                .filter_and_rank(&self.library, statuses, trimmed);
+            let sort_field = self.sort_field;
+            let sort_direction = self.sort_direction;
+            let now_unix = if sort_field == SortField::Unwatched {
+                current_unix_secs()
+            } else {
+                0
+            };
+            let library = &self.library;
+            hits.sort_by(|a, b| {
+                b.score.cmp(&a.score).then_with(|| {
                     match (
-                        library.items_for(status_a).get(idx_a),
-                        library.items_for(status_b).get(idx_b),
+                        library.get_by_loc((a.status, a.item_idx)),
+                        library.get_by_loc((b.status, b.item_idx)),
                     ) {
-                        (Some(a), Some(b)) => field.compare_items_at(a, b, direction, now_unix),
-                        _ => status_a
+                        (Some(item_a), Some(item_b)) => {
+                            sort_field.compare_items_at(item_a, item_b, sort_direction, now_unix)
+                        }
+                        _ => a
+                            .status
                             .index()
-                            .cmp(&status_b.index())
-                            .then_with(|| idx_a.cmp(&idx_b)),
+                            .cmp(&b.status.index())
+                            .then_with(|| a.item_idx.cmp(&b.item_idx)),
                     }
-                });
+                })
+            });
+
+            self.visible_rows.reserve(hits.len());
+            self.visible_title_highlights.reserve(hits.len());
+            for hit in hits {
+                self.visible_rows.push((hit.status, hit.item_idx));
+                self.visible_title_highlights.push(hit.title_indices);
             }
         }
 
@@ -653,6 +738,56 @@ impl AppState {
         }
     }
 
+    pub fn handle_paste(&mut self, text: &str) -> PasteOutcome {
+        match self.screen {
+            Screen::Auth(ref mut auth) => {
+                if auth.submitting {
+                    return PasteOutcome::default();
+                }
+                let cleaned: String = text.chars().filter(|&c| c != '\r' && c != '\n').collect();
+                let trimmed = cleaned.trim();
+                if trimmed.is_empty() {
+                    return PasteOutcome::default();
+                }
+                match auth.focused {
+                    AuthField::ClientId => {
+                        auth.client_id.push_str(trimmed);
+                        auth.error = None;
+                        PasteOutcome {
+                            changed: true,
+                            commands: Vec::new(),
+                        }
+                    }
+                    AuthField::Token => {
+                        auth.token.push_str(trimmed);
+                        auth.error = None;
+                        PasteOutcome {
+                            changed: true,
+                            commands: Vec::new(),
+                        }
+                    }
+                    AuthField::OpenUrl | AuthField::Submit => PasteOutcome::default(),
+                }
+            }
+            Screen::Library => {
+                if self.modal != ActiveModal::None || !self.filter_active {
+                    return PasteOutcome::default();
+                }
+                let sanitized = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+                if sanitized.is_empty() {
+                    return PasteOutcome::default();
+                }
+                self.filter_query.push_str(&sanitized);
+                self.description_scroll = 0;
+                self.rebuild_visible_rows();
+                PasteOutcome {
+                    changed: true,
+                    commands: self.ensure_covers_commands(),
+                }
+            }
+        }
+    }
+
     pub fn apply_event(&mut self, event: AppEvent) -> Vec<AppCommand> {
         match event {
             AppEvent::AuthSucceeded {
@@ -669,8 +804,11 @@ impl AppState {
                 self.username = Some(username.clone());
                 self.library = LibraryCollection::default();
                 self.visible_rows.clear();
+                self.visible_title_highlights.clear();
+                self.invalidate_overview();
                 self.cover_cache.clear();
                 self.pending_reencode = None;
+                self.pending_reencode_accents.clear();
                 self.active_mutations.clear();
                 self.progress_rollback_base.clear();
                 self.next_airing_refresh_at = None;
@@ -714,6 +852,7 @@ impl AppState {
                 }
                 library.rebuild_search_indexes();
                 self.library = library;
+                self.invalidate_overview();
                 self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
                 self.ensure_covers_commands()
@@ -771,15 +910,17 @@ impl AppState {
 
                 for status in LibraryStatus::ALL {
                     for item in library.items_for(status) {
-                        if let Some(prev) = self.library.get(item.id) {
-                            if prev.cover_url != item.cover_url {
-                                let _ = self.cover_cache.take(item.id);
-                            }
+                        if let Some(prev) = self.library.get(item.id)
+                            && prev.cover_url != item.cover_url
+                        {
+                            let _ = self.cover_cache.take(item.id);
+                            self.pending_reencode_accents.remove(&item.id);
                         }
                     }
                 }
 
                 self.library = library;
+                self.invalidate_overview();
                 self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
 
@@ -825,12 +966,11 @@ impl AppState {
                 if latest_seq != Some(rollback.seq()) {
                     // A newer optimistic edit is pending/in-flight; keep newer local values,
                     // though we can record the newly assigned EntryId if it was missing.
-                    if let Some(entry_id) = entry.id {
-                        if let Some(item) = self.library.get_mut(media_id) {
-                            if item.entry.id.is_none() {
-                                item.entry.id = Some(entry_id);
-                            }
-                        }
+                    if let Some(entry_id) = entry.id
+                        && let Some(item) = self.library.get_mut(media_id)
+                        && item.entry.id.is_none()
+                    {
+                        item.entry.id = Some(entry_id);
                     }
                     return Vec::new();
                 }
@@ -849,13 +989,16 @@ impl AppState {
                     }
                 }
 
+                self.invalidate_overview();
                 self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
                 if let Some(prev_id) = prev_selected_id {
                     self.select_media_id_if_visible(prev_id);
                 }
 
-                let mut cmds = vec![AppCommand::SaveSnapshot { prune_covers: false }];
+                let mut cmds = vec![AppCommand::SaveSnapshot {
+                    prune_covers: false,
+                }];
                 if self.selected_item().map(|item| item.id) != prev_selected_id {
                     self.description_scroll = 0;
                     cmds.extend(self.ensure_covers_commands());
@@ -875,9 +1018,12 @@ impl AppState {
                 if self.active_mutations.get(&media_id).copied() == Some(rollback.seq()) {
                     self.active_mutations.remove(&media_id);
                     self.progress_rollback_base.remove(&media_id);
+                    self.invalidate_overview();
                     self.recompute_next_airing_refresh(current_unix_secs());
                     self.set_toast("Removed from library.".to_owned(), ToastLevel::Success);
-                    return vec![AppCommand::SaveSnapshot { prune_covers: false }];
+                    return vec![AppCommand::SaveSnapshot {
+                        prune_covers: false,
+                    }];
                 }
                 Vec::new()
             }
@@ -900,6 +1046,7 @@ impl AppState {
                     self.active_mutations.remove(&media_id);
                     self.progress_rollback_base.remove(&media_id);
                     self.apply_rollback(media_id, rollback);
+                    self.invalidate_overview();
                     self.rebuild_visible_rows();
                     if let Some(prev_id) = prev_selected_id {
                         self.select_media_id_if_visible(prev_id);
@@ -934,8 +1081,17 @@ impl AppState {
             }
             AppEvent::CoverLoaded(loaded) => {
                 match loaded.result {
-                    Ok(proto) => self.cover_cache.insert(loaded.media_id, proto),
-                    Err(_) => self.cover_cache.mark_failed(loaded.media_id),
+                    Ok(proto) => {
+                        let accent = loaded
+                            .accent
+                            .or_else(|| self.pending_reencode_accents.remove(&loaded.media_id));
+                        self.cover_cache
+                            .insert_with_accent(loaded.media_id, proto, accent);
+                    }
+                    Err(_) => {
+                        self.pending_reencode_accents.remove(&loaded.media_id);
+                        self.cover_cache.mark_failed(loaded.media_id);
+                    }
                 }
                 Vec::new()
             }
@@ -943,14 +1099,15 @@ impl AppState {
                 if self.syncing {
                     self.sync_tick = self.sync_tick.wrapping_add(1);
                 }
-                if let Some(toast) = &self.toast {
-                    if Instant::now() >= toast.expires_at {
-                        self.toast = None;
-                    }
+                if let Some(toast) = &self.toast
+                    && Instant::now() >= toast.expires_at
+                {
+                    self.toast = None;
                 }
                 if let Some(refresh_at) = self.next_airing_refresh_at {
                     let now = current_unix_secs();
                     if now >= refresh_at {
+                        self.invalidate_overview();
                         self.recompute_next_airing_refresh(now);
                         if self.sort_field == SortField::Unwatched {
                             let prev_selected_id = self.selected_item().map(|item| item.id);
@@ -1235,10 +1392,10 @@ impl AppState {
                     } else {
                         cur_idx.saturating_sub(1)
                     };
-                    if next_idx != cur_idx {
-                        if let Some(status) = LibraryStatus::from_index(next_idx) {
-                            return MouseOutcome::with_commands(self.switch_active_status(status));
-                        }
+                    if next_idx != cur_idx
+                        && let Some(status) = LibraryStatus::from_index(next_idx)
+                    {
+                        return MouseOutcome::with_commands(self.switch_active_status(status));
                     }
                 }
 
@@ -1268,6 +1425,11 @@ impl AppState {
                         }
                         if rect_contains(self.layout.help_rating_row, col, row) {
                             return MouseOutcome::with_commands(self.cycle_score_format());
+                        }
+                        if rect_contains(self.layout.help_accent_row, col, row) {
+                            return MouseOutcome::with_commands(
+                                self.toggle_adaptive_cover_accent(),
+                            );
                         }
                         MouseOutcome::ignored()
                     }
@@ -1487,9 +1649,7 @@ impl AppState {
                                 .entry
                                 .score
                                 .map(Point3Score::from_score_raw)
-                                .and_then(|score| {
-                                    Point3Score::ALL.iter().position(|&s| s == score)
-                                })
+                                .and_then(|score| Point3Score::ALL.iter().position(|&s| s == score))
                                 .unwrap_or(0);
                             self.modal = ActiveModal::RatingPicker { selected };
                         }
@@ -1631,12 +1791,12 @@ impl AppState {
                     Vec::new()
                 }
                 KeyCode::Char('G') | KeyCode::End => {
-                    if let Some(last) = self.visible_rows.len().checked_sub(1) {
-                        if self.table_selected != last {
-                            self.table_selected = last;
-                            self.description_scroll = 0;
-                            return self.ensure_covers_commands();
-                        }
+                    if let Some(last) = self.visible_rows.len().checked_sub(1)
+                        && self.table_selected != last
+                    {
+                        self.table_selected = last;
+                        self.description_scroll = 0;
+                        return self.ensure_covers_commands();
                     }
                     Vec::new()
                 }
@@ -1750,6 +1910,7 @@ impl AppState {
                 }
                 KeyCode::Char('t') => self.cycle_theme(),
                 KeyCode::Char('s') => self.cycle_score_format(),
+                KeyCode::Char('c') => self.toggle_adaptive_cover_accent(),
                 _ => Vec::new(),
             },
             ActiveModal::StatusPicker { selected } => match key.code {
@@ -1881,6 +2042,20 @@ impl AppState {
         vec![AppCommand::SaveAppConfig(self.app_config.clone())]
     }
 
+    fn toggle_adaptive_cover_accent(&mut self) -> Vec<AppCommand> {
+        self.app_config.adaptive_cover_accent = !self.app_config.adaptive_cover_accent;
+        let state_label = if self.app_config.adaptive_cover_accent {
+            "On"
+        } else {
+            "Off"
+        };
+        self.set_toast(
+            format!("Adaptive Cover Accent: {state_label}"),
+            ToastLevel::Success,
+        );
+        vec![AppCommand::SaveAppConfig(self.app_config.clone())]
+    }
+
     fn handle_rating_modal_key(
         &mut self,
         key: KeyEvent,
@@ -1954,12 +2129,20 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::PageUp => {
-                let step = if format == ScoreFormat::Point10 { 2 } else { 10 };
+                let step = if format == ScoreFormat::Point10 {
+                    2
+                } else {
+                    10
+                };
                 self.step_rating_input(format, step);
                 Vec::new()
             }
             KeyCode::PageDown => {
-                let step = if format == ScoreFormat::Point10 { -2 } else { -10 };
+                let step = if format == ScoreFormat::Point10 {
+                    -2
+                } else {
+                    -10
+                };
                 self.step_rating_input(format, step);
                 Vec::new()
             }
@@ -1977,7 +2160,8 @@ impl AppState {
                 if ch.is_ascii_digit()
                     || (ch == '.'
                         && format == ScoreFormat::Point10Decimal
-                        && (self.clear_rating_input_on_edit || !self.rating_input.contains('.'))) =>
+                        && (self.clear_rating_input_on_edit
+                            || !self.rating_input.contains('.'))) =>
             {
                 if self.clear_rating_input_on_edit {
                     self.rating_input.clear();
@@ -2038,6 +2222,8 @@ impl AppState {
         self.auth_session.clear_credentials();
         self.library = LibraryCollection::default();
         self.visible_rows.clear();
+        self.visible_title_highlights.clear();
+        self.invalidate_overview();
         self.active_status = LibraryStatus::Watching;
         self.focus = FocusPane::Table;
         self.sidebar_index = 0;
@@ -2052,6 +2238,7 @@ impl AppState {
         self.syncing = false;
         self.toast = None;
         self.pending_reencode = None;
+        self.pending_reencode_accents.clear();
         self.cover_cache.clear();
         self.active_mutations.clear();
         self.progress_rollback_base.clear();
@@ -2077,6 +2264,8 @@ impl AppState {
         self.username = None;
         self.library = LibraryCollection::default();
         self.visible_rows.clear();
+        self.visible_title_highlights.clear();
+        self.invalidate_overview();
         self.table_selected = 0;
         self.table_offset = 0;
         self.description_scroll = 0;
@@ -2086,6 +2275,7 @@ impl AppState {
         self.filter_query.clear();
         self.filter_active = false;
         self.pending_reencode = None;
+        self.pending_reencode_accents.clear();
         self.cover_cache.clear();
         self.active_mutations.clear();
         self.progress_rollback_base.clear();
@@ -2129,6 +2319,7 @@ impl AppState {
 
         let media_id = item.id;
         item.entry.progress = next;
+        self.invalidate_overview();
 
         let base_progress = *self
             .progress_rollback_base
@@ -2178,6 +2369,7 @@ impl AppState {
             let seq = self.next_mutation_seq();
             self.active_mutations.insert(media_id, seq);
             self.description_scroll = 0;
+            self.invalidate_overview();
             self.rebuild_visible_rows();
 
             let mut cmds = vec![AppCommand::DeleteEntry {
@@ -2217,6 +2409,7 @@ impl AppState {
         let seq = self.next_mutation_seq();
         self.active_mutations.insert(media_id, seq);
         self.description_scroll = 0;
+        self.invalidate_overview();
         self.rebuild_visible_rows();
         self.select_media_id_if_visible(media_id);
 
@@ -2283,6 +2476,7 @@ impl AppState {
         let media_id = item.id;
         let previous_score = item.entry.score;
         item.entry.score = next_score;
+        self.invalidate_overview();
 
         let previous_progress = self.progress_rollback_base.remove(&media_id);
         let seq = self.next_mutation_seq();
@@ -2579,6 +2773,132 @@ struct RuntimeContext {
     pending_progress: HashMap<MediaId, PendingProgress>,
 }
 
+/// Crossterm backend wrapper that frames each render/clear cycle with DEC Mode 2026
+/// synchronized update sequences (`BeginSynchronizedUpdate` / `EndSynchronizedUpdate`).
+pub struct SyncCrosstermBackend<W: std::io::Write> {
+    inner: CrosstermBackend<W>,
+    in_sync: bool,
+}
+
+impl<W: std::io::Write> SyncCrosstermBackend<W> {
+    #[must_use]
+    pub fn new(writer: W) -> Self {
+        Self {
+            inner: CrosstermBackend::new(writer),
+            in_sync: false,
+        }
+    }
+
+    fn begin_sync(&mut self) -> std::io::Result<()> {
+        if !self.in_sync {
+            crossterm::queue!(&mut self.inner, BeginSynchronizedUpdate)?;
+            self.in_sync = true;
+        }
+        Ok(())
+    }
+
+    fn end_sync_if_active(&mut self) -> std::io::Result<()> {
+        if self.in_sync {
+            self.in_sync = false;
+            let q_res = crossterm::queue!(&mut self.inner, EndSynchronizedUpdate);
+            let f_res = Backend::flush(&mut self.inner);
+            return q_res.and(f_res);
+        }
+        Ok(())
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for SyncCrosstermBackend<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        std::io::Write::write(&mut self.inner, buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.inner)
+    }
+}
+
+impl<W: std::io::Write> Backend for SyncCrosstermBackend<W> {
+    type Error = std::io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> Result<(), Self::Error>
+    where
+        I: Iterator<Item = (u16, u16, &'a Cell)>,
+    {
+        self.begin_sync()?;
+        if let Err(err) = self.inner.draw(content) {
+            let _ = self.end_sync_if_active();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn hide_cursor(&mut self) -> Result<(), Self::Error> {
+        let res = self.inner.hide_cursor();
+        if res.is_err() {
+            let _ = self.end_sync_if_active();
+        }
+        res
+    }
+
+    fn show_cursor(&mut self) -> Result<(), Self::Error> {
+        let res = self.inner.show_cursor();
+        if res.is_err() {
+            let _ = self.end_sync_if_active();
+        }
+        res
+    }
+
+    fn get_cursor_position(&mut self) -> Result<Position, Self::Error> {
+        self.inner.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> Result<(), Self::Error> {
+        let res = self.inner.set_cursor_position(position);
+        if res.is_err() {
+            let _ = self.end_sync_if_active();
+        }
+        res
+    }
+
+    fn clear(&mut self) -> Result<(), Self::Error> {
+        self.begin_sync()?;
+        if let Err(err) = self.inner.clear() {
+            let _ = self.end_sync_if_active();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn clear_region(&mut self, clear_type: ClearType) -> Result<(), Self::Error> {
+        self.inner.clear_region(clear_type)
+    }
+
+    fn size(&self) -> Result<Size, Self::Error> {
+        self.inner.size()
+    }
+
+    fn window_size(&mut self) -> Result<WindowSize, Self::Error> {
+        self.inner.window_size()
+    }
+
+    fn flush(&mut self) -> Result<(), Self::Error> {
+        if self.in_sync {
+            self.in_sync = false;
+            let q_res = crossterm::queue!(&mut self.inner, EndSynchronizedUpdate);
+            let f_res = Backend::flush(&mut self.inner);
+            return q_res.and(f_res);
+        }
+        Backend::flush(&mut self.inner)
+    }
+}
+
+impl<W: std::io::Write> Drop for SyncCrosstermBackend<W> {
+    fn drop(&mut self) {
+        let _ = self.end_sync_if_active();
+    }
+}
+
 pub async fn run_app<B: Backend>(
     terminal: &mut Terminal<B>,
     app_config: AppConfig,
@@ -2588,8 +2908,7 @@ pub async fn run_app<B: Backend>(
 ) -> anyhow::Result<()> {
     let mut state = AppState::from_config(app_config, auth.clone());
 
-    let resolved_cache_dir =
-        cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("anits"));
+    let resolved_cache_dir = cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("anits"));
     let cover_loader = CoverLoader::new(
         client.http().clone(),
         resolved_cache_dir.join("covers"),
@@ -2638,12 +2957,8 @@ pub async fn run_app<B: Backend>(
                     } else {
                         None
                     };
-                    let _ = save_library_snapshot(
-                        persist_cache_dir.clone(),
-                        username,
-                        library,
-                    )
-                    .await;
+                    let _ =
+                        save_library_snapshot(persist_cache_dir.clone(), username, library).await;
                     if let Some(active_covers) = active_covers {
                         prune_cover_cache(&persist_cache_dir.join("covers"), &active_covers).await;
                     }
@@ -2675,8 +2990,7 @@ pub async fn run_app<B: Backend>(
                     }
                 }
                 PersistOp::SaveAppConfig(cfg) => {
-                    let res =
-                        tokio::task::spawn_blocking(move || save_app_config(&cfg)).await;
+                    let res = tokio::task::spawn_blocking(move || save_app_config(&cfg)).await;
                     match res {
                         Ok(Ok(())) => {}
                         Ok(Err(err)) => {
@@ -2706,32 +3020,31 @@ pub async fn run_app<B: Backend>(
         pending_progress: HashMap::new(),
     };
 
-    if auth.is_authenticated() {
-        if let Some(username) = state.username.clone() {
-            let snap_dir = resolved_cache_dir;
-            let snap_epoch = state.session_epoch;
-            let mut snapshot_is_fresh = false;
-            if let Ok(Some(snapshot)) =
-                tokio::task::spawn_blocking(move || load_library_snapshot(&snap_dir, &username))
-                    .await
-            {
-                snapshot_is_fresh =
-                    is_snapshot_fresh(snapshot.saved_at_unix, crate::current_unix_secs());
-                let snap_cmds = state.apply_event(AppEvent::SnapshotLoaded {
-                    epoch: snap_epoch,
-                    library: snapshot.library,
-                });
-                execute_commands(&mut state, &mut ctx, snap_cmds);
-            }
-            if !snapshot_is_fresh {
-                state.syncing = true;
-                execute_commands(&mut state, &mut ctx, vec![AppCommand::FetchLibrary]);
-            }
+    if auth.is_authenticated()
+        && let Some(username) = state.username.clone()
+    {
+        let snap_dir = resolved_cache_dir;
+        let snap_epoch = state.session_epoch;
+        let mut snapshot_is_fresh = false;
+        if let Ok(Some(snapshot)) =
+            tokio::task::spawn_blocking(move || load_library_snapshot(&snap_dir, &username)).await
+        {
+            snapshot_is_fresh =
+                is_snapshot_fresh(snapshot.saved_at_unix, crate::current_unix_secs());
+            let snap_cmds = state.apply_event(AppEvent::SnapshotLoaded {
+                epoch: snap_epoch,
+                library: snapshot.library,
+            });
+            execute_commands(&mut state, &mut ctx, snap_cmds);
+        }
+        if !snapshot_is_fresh {
+            state.syncing = true;
+            execute_commands(&mut state, &mut ctx, vec![AppCommand::FetchLibrary]);
         }
     }
 
     let mut event_stream = EventStream::new();
-    let mut tick = tokio::time::interval(TICK_INTERVAL);
+    let mut tick = tokio::time::interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut needs_redraw = true;
@@ -2759,6 +3072,15 @@ pub async fn run_app<B: Backend>(
                     }
                     Some(Ok(CrosstermEvent::Mouse(mouse))) => {
                         let outcome = state.handle_mouse(mouse);
+                        if execute_commands(&mut state, &mut ctx, outcome.commands) {
+                            should_quit = true;
+                        }
+                        if outcome.changed {
+                            needs_redraw = true;
+                        }
+                    }
+                    Some(Ok(CrosstermEvent::Paste(text))) => {
+                        let outcome = state.handle_paste(&text);
                         if execute_commands(&mut state, &mut ctx, outcome.commands) {
                             should_quit = true;
                         }
@@ -2822,16 +3144,27 @@ fn draw_and_schedule_reencode<B: Backend>(
     state: &mut AppState,
     ctx: &mut RuntimeContext,
 ) -> anyhow::Result<()> {
-    terminal.draw(|frame| crate::ui::render(frame, state))?;
+    terminal
+        .draw(|frame| {
+            crate::ui::render(frame, state);
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-    if let Some((media_id, area)) = state.pending_reencode.take() {
-        if area.width > 0 && area.height > 0 {
-            if let Some(proto) = state.cover_cache.take(media_id) {
-                if state.cover_cache.try_mark_in_flight(media_id) {
-                    CoverLoader::reencode_cover(media_id, proto, area, ctx.cover_tx.clone());
-                } else {
-                    state.cover_cache.insert(media_id, proto);
+    if let Some((media_id, area)) = state.pending_reencode.take()
+        && area.width > 0
+        && area.height > 0
+    {
+        let prev_accent = state.cover_cache.get_accent(media_id);
+        if let Some(proto) = state.cover_cache.take(media_id) {
+            if state.cover_cache.try_mark_in_flight(media_id) {
+                if let Some(rgb) = prev_accent {
+                    state.pending_reencode_accents.insert(media_id, rgb);
                 }
+                CoverLoader::reencode_cover(media_id, proto, area, ctx.cover_tx.clone());
+            } else {
+                state
+                    .cover_cache
+                    .insert_with_accent(media_id, proto, prev_accent);
             }
         }
     }
@@ -2961,7 +3294,7 @@ fn execute_commands(
                     let _ = ctx.app_tx.send(AppEvent::MutationFailed {
                         epoch: current_epoch,
                         media_id,
-                        rollback, 
+                        rollback,
                         error: "Missing AniList access token.".to_owned(),
                         is_auth_error: true,
                         retry_after_secs: None,
@@ -3107,8 +3440,7 @@ fn try_system_clipboard(text: &str) -> bool {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some()
-            && run_clipboard_cmd("wl-copy", &[], text)
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() && run_clipboard_cmd("wl-copy", &[], text)
         {
             return true;
         }
@@ -3141,12 +3473,12 @@ fn run_clipboard_cmd(program: &str, args: &[&str], text: &str) -> bool {
         return false;
     };
 
-    if let Some(mut stdin) = child.stdin.take() {
-        if stdin.write_all(text.as_bytes()).is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return false;
-        }
+    if let Some(mut stdin) = child.stdin.take()
+        && stdin.write_all(text.as_bytes()).is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
     }
     child.wait().is_ok_and(|status| status.success())
 }
@@ -3165,8 +3497,7 @@ fn write_osc52(text: &str) -> std::io::Result<()> {
 }
 
 fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0];
@@ -3483,9 +3814,10 @@ mod tests {
             c,
             AppCommand::SaveAuthSession(s) if s.access_token.is_none() && s.client_id.as_deref() == Some("cid-999")
         )));
-        assert!(cmds
-            .iter()
-            .any(|c| matches!(c, AppCommand::RemoveSnapshot(u) if u == "nkaet")));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, AppCommand::RemoveSnapshot(u) if u == "nkaet"))
+        );
     }
 
     #[test]
@@ -3546,11 +3878,13 @@ mod tests {
         assert_eq!(state.selected_item().unwrap().entry.progress, 6);
 
         let rollback2 = match cmds2.as_slice() {
-            [AppCommand::ScheduleProgress {
-                media_id: id,
-                progress: 6,
-                rollback,
-            }] => {
+            [
+                AppCommand::ScheduleProgress {
+                    media_id: id,
+                    progress: 6,
+                    rollback,
+                },
+            ] => {
                 assert_eq!(*id, media_id(2));
                 rollback.clone()
             }
@@ -3661,9 +3995,12 @@ mod tests {
             state.library.get(media_id(3)).unwrap().entry.status,
             LibraryStatus::Watching
         );
-        assert!(follow_up
-            .iter()
-            .any(|c| matches!(c, AppCommand::SaveSnapshot { prune_covers: false })));
+        assert!(follow_up.iter().any(|c| matches!(
+            c,
+            AppCommand::SaveSnapshot {
+                prune_covers: false
+            }
+        )));
         assert!(cmds.iter().any(|c| matches!(
             c,
             AppCommand::SaveStatus {
@@ -3751,11 +4088,13 @@ mod tests {
             ScoreRaw::new(87)
         );
         let rollback = match cmds.as_slice() {
-            [AppCommand::SaveScore {
-                media_id: id,
-                score: ScoreUpdate::Set(raw),
-                rollback,
-            }] => {
+            [
+                AppCommand::SaveScore {
+                    media_id: id,
+                    score: ScoreUpdate::Set(raw),
+                    rollback,
+                },
+            ] => {
                 assert_eq!(*id, media_id(1));
                 assert_eq!(raw.get(), 87);
                 rollback.clone()
@@ -3782,11 +4121,13 @@ mod tests {
         let clear_cmds = state.handle_key(key(KeyCode::Char('c')));
         assert_eq!(state.selected_item().unwrap().entry.score, None);
         let clear_rb = match clear_cmds.as_slice() {
-            [AppCommand::SaveScore {
-                score: ScoreUpdate::Clear,
-                rollback,
-                ..
-            }] => rollback.clone(),
+            [
+                AppCommand::SaveScore {
+                    score: ScoreUpdate::Clear,
+                    rollback,
+                    ..
+                },
+            ] => rollback.clone(),
             other => panic!("expected SaveScore(Clear), got {other:?}"),
         };
 
@@ -3872,10 +4213,7 @@ mod tests {
 
     #[test]
     fn auth_screen_validation_field_cycling_and_submission() {
-        let mut state = AppState::new(
-            ThemePalette::from_name("nord"),
-            AuthSession::default(),
-        );
+        let mut state = AppState::new(ThemePalette::from_name("nord"), AuthSession::default());
         let Screen::Auth(auth) = &state.screen else {
             panic!("expected Auth screen");
         };
@@ -4000,20 +4338,36 @@ mod tests {
         assert_eq!(state.screen, Screen::Library);
         assert_eq!(state.username.as_deref(), Some("nkaet"));
         assert!(state.syncing);
-        assert!(ok_cmds
-            .iter()
-            .any(|c| matches!(c, AppCommand::SaveAuthSession(_))));
-        assert!(ok_cmds
-            .iter()
-            .any(|c| matches!(c, AppCommand::FetchLibrary)));
+        assert!(
+            ok_cmds
+                .iter()
+                .any(|c| matches!(c, AppCommand::SaveAuthSession(_)))
+        );
+        assert!(
+            ok_cmds
+                .iter()
+                .any(|c| matches!(c, AppCommand::FetchLibrary))
+        );
     }
 
     #[test]
     fn access_token_input_accepts_raw_headers_and_callback_urls() {
-        assert_eq!(extract_access_token("  eyJ.a.b  ").as_deref(), Some("eyJ.a.b"));
-        assert_eq!(extract_access_token("\"eyJ.a.b\"").as_deref(), Some("eyJ.a.b"));
-        assert_eq!(extract_access_token("Bearer eyJ.a.b").as_deref(), Some("eyJ.a.b"));
-        assert_eq!(extract_access_token("bearer eyJ.a.b").as_deref(), Some("eyJ.a.b"));
+        assert_eq!(
+            extract_access_token("  eyJ.a.b  ").as_deref(),
+            Some("eyJ.a.b")
+        );
+        assert_eq!(
+            extract_access_token("\"eyJ.a.b\"").as_deref(),
+            Some("eyJ.a.b")
+        );
+        assert_eq!(
+            extract_access_token("Bearer eyJ.a.b").as_deref(),
+            Some("eyJ.a.b")
+        );
+        assert_eq!(
+            extract_access_token("bearer eyJ.a.b").as_deref(),
+            Some("eyJ.a.b")
+        );
         assert_eq!(
             extract_access_token(
                 "https://anilist.co/api/v2/oauth/pin#access_token=eyJ.a.b&token_type=Bearer"
@@ -4056,10 +4410,11 @@ mod tests {
         let cmds = submit_auth_form(&mut auth);
         assert!(cmds.is_empty());
         assert!(!auth.submitting);
-        assert!(auth
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("Redirect URL")));
+        assert!(
+            auth.error
+                .as_deref()
+                .is_some_and(|error| error.contains("Redirect URL"))
+        );
     }
 
     #[test]
@@ -4142,9 +4497,11 @@ mod tests {
                 ..
             })
         ));
-        assert!(auth_cmds
-            .iter()
-            .any(|c| matches!(c, AppCommand::SaveAuthSession(s) if s.access_token.is_none())));
+        assert!(
+            auth_cmds
+                .iter()
+                .any(|c| matches!(c, AppCommand::SaveAuthSession(s) if s.access_token.is_none()))
+        );
     }
 
     #[test]
@@ -4202,28 +4559,32 @@ mod tests {
         assert_ne!(new_epoch, auth_epoch);
         assert!(state.library.is_empty());
 
-        assert!(state
-            .apply_event(AppEvent::SnapshotLoaded {
-                epoch: old_epoch,
-                library: sample_library(),
-            })
-            .is_empty());
+        assert!(
+            state
+                .apply_event(AppEvent::SnapshotLoaded {
+                    epoch: old_epoch,
+                    library: sample_library(),
+                })
+                .is_empty()
+        );
         assert!(state.library.is_empty());
 
-        assert!(state
-            .apply_event(AppEvent::EntrySaved {
-                epoch: old_epoch,
-                media_id: media_id(1),
-                entry: LibraryEntry {
-                    id: Some(entry_id(1001)),
-                    status: LibraryStatus::Completed,
-                    progress: 28,
-                    score: None,
-                },
-                rollback: old_rollback,
-                rate_limit: RateLimitInfo::default(),
-            })
-            .is_empty());
+        assert!(
+            state
+                .apply_event(AppEvent::EntrySaved {
+                    epoch: old_epoch,
+                    media_id: media_id(1),
+                    entry: LibraryEntry {
+                        id: Some(entry_id(1001)),
+                        status: LibraryStatus::Completed,
+                        progress: 28,
+                        score: None,
+                    },
+                    rollback: old_rollback,
+                    rate_limit: RateLimitInfo::default(),
+                })
+                .is_empty()
+        );
         assert!(state.library.is_empty());
 
         let snap_cmds = state.apply_event(AppEvent::SnapshotLoaded {
@@ -4284,24 +4645,46 @@ mod tests {
 
     #[test]
     fn airing_schedule_tracks_next_refresh_and_optimistic_progress_updates_unwatched() {
-        use std::num::NonZeroU32;
         use crate::domain::NextAiringEpisode;
+        use std::num::NonZeroU32;
 
         let now = current_unix_secs();
         let soon_airing = now + 120;
         let later_airing = now + 3_600;
 
-        let mut ongoing_a =
-            sample_item(10, "Show A", None, LibraryStatus::Watching, 4, Some(12), None)
-                .with_next_airing(NextAiringEpisode::new(7, soon_airing));
+        let mut ongoing_a = sample_item(
+            10,
+            "Show A",
+            None,
+            LibraryStatus::Watching,
+            4,
+            Some(12),
+            None,
+        )
+        .with_next_airing(NextAiringEpisode::new(7, soon_airing));
         ongoing_a.release_status = "RELEASING".to_owned();
 
-        let mut ongoing_b =
-            sample_item(20, "Show B", None, LibraryStatus::Watching, 5, Some(12), None)
-                .with_next_airing(NextAiringEpisode::new(7, later_airing));
+        let mut ongoing_b = sample_item(
+            20,
+            "Show B",
+            None,
+            LibraryStatus::Watching,
+            5,
+            Some(12),
+            None,
+        )
+        .with_next_airing(NextAiringEpisode::new(7, later_airing));
         ongoing_b.release_status = "RELEASING".to_owned();
 
-        let finished = sample_item(30, "Show C", None, LibraryStatus::Watching, 1, Some(12), None);
+        let finished = sample_item(
+            30,
+            "Show C",
+            None,
+            LibraryStatus::Watching,
+            1,
+            Some(12),
+            None,
+        );
 
         let mut map = HashMap::new();
         map.insert(
@@ -4430,7 +4813,10 @@ mod tests {
 
         assert!(matches!(
             pop_next_persist_op(&mut barrier_queue),
-            Some(PersistOp::SaveSnapshot { prune_covers: false, .. })
+            Some(PersistOp::SaveSnapshot {
+                prune_covers: false,
+                ..
+            })
         ));
         assert!(matches!(
             pop_next_persist_op(&mut barrier_queue),
@@ -4442,8 +4828,375 @@ mod tests {
         ));
         assert!(matches!(
             pop_next_persist_op(&mut barrier_queue),
-            Some(PersistOp::SaveSnapshot { prune_covers: false, .. })
+            Some(PersistOp::SaveSnapshot {
+                prune_covers: false,
+                ..
+            })
         ));
         assert!(pop_next_persist_op(&mut barrier_queue).is_none());
+    }
+
+    #[test]
+    fn sync_guard_balances_begin_and_end_on_success_and_error() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        const BEGIN_SEQ: &str = "\x1b[?2026h";
+        const END_SEQ: &str = "\x1b[?2026l";
+
+        #[derive(Clone, Default)]
+        struct SharedSink {
+            bytes: Arc<Mutex<Vec<u8>>>,
+            fail_on_next_draw_write: Arc<Mutex<bool>>,
+        }
+
+        impl Write for SharedSink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                let mut fail = self.fail_on_next_draw_write.lock().unwrap();
+                // Fail only on cell payload writes (after BeginSynchronizedUpdate has been written).
+                if *fail && !buf.starts_with(BEGIN_SEQ.as_bytes()) {
+                    *fail = false;
+                    return Err(std::io::Error::other("simulated write error"));
+                }
+                self.bytes.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        fn count_seq(haystack: &[u8], seq: &[u8]) -> usize {
+            haystack.windows(seq.len()).filter(|w| *w == seq).count()
+        }
+
+        // 1. Success path: Terminal::draw emits exactly 1 Begin and 1 End.
+        let sink = SharedSink::default();
+        let mut terminal = Terminal::new(SyncCrosstermBackend::new(sink.clone())).unwrap();
+        terminal
+            .draw(|f| {
+                f.render_widget(ratatui::widgets::Paragraph::new("hello"), f.area());
+            })
+            .unwrap();
+        drop(terminal);
+        let recorded = sink.bytes.lock().unwrap().clone();
+        assert_eq!(count_seq(&recorded, BEGIN_SEQ.as_bytes()), 1);
+        assert_eq!(count_seq(&recorded, END_SEQ.as_bytes()), 1);
+
+        // 2. Draw error path: failing mid-draw still emits balanced EndSynchronizedUpdate.
+        let err_sink = SharedSink::default();
+        *err_sink.fail_on_next_draw_write.lock().unwrap() = true;
+        let mut err_backend = SyncCrosstermBackend::new(err_sink.clone());
+        let cell = Cell::new("X");
+        let draw_res = err_backend.draw(std::iter::once((0, 0, &cell)));
+        assert!(draw_res.is_err());
+        drop(err_backend);
+        let err_recorded = err_sink.bytes.lock().unwrap().clone();
+        assert_eq!(count_seq(&err_recorded, BEGIN_SEQ.as_bytes()), 1);
+        assert_eq!(count_seq(&err_recorded, END_SEQ.as_bytes()), 1);
+
+        // 3. Drop guard path: begin without flush still closes on Drop.
+        let drop_sink = SharedSink::default();
+        {
+            let mut drop_backend = SyncCrosstermBackend::new(drop_sink.clone());
+            let cell = Cell::new("Y");
+            drop_backend.draw(std::iter::once((0, 0, &cell))).unwrap();
+        }
+        let drop_recorded = drop_sink.bytes.lock().unwrap().clone();
+        assert_eq!(count_seq(&drop_recorded, BEGIN_SEQ.as_bytes()), 1);
+        assert_eq!(count_seq(&drop_recorded, END_SEQ.as_bytes()), 1);
+    }
+
+    #[test]
+    fn bracketed_paste_populates_auth_token_and_filter_in_single_event() {
+        // 1. Auth screen paste into Token strips CR/LF, trims whitespace, clears error, sets changed.
+        let mut auth_state =
+            AppState::new(ThemePalette::from_name("anilist"), AuthSession::default());
+        if let Screen::Auth(ref mut auth) = auth_state.screen {
+            auth.focused = AuthField::Token;
+            auth.error = Some("previous error".to_owned());
+        }
+        let pasted_url = "  https://anilist.co/api/v2/oauth/pin#access_token=\r\ntok-abc-123&token_type=Bearer  \n";
+        let outcome = auth_state.handle_paste(pasted_url);
+        assert!(outcome.changed);
+        assert!(outcome.commands.is_empty());
+        if let Screen::Auth(ref auth) = auth_state.screen {
+            assert_eq!(
+                auth.token,
+                "https://anilist.co/api/v2/oauth/pin#access_token=tok-abc-123&token_type=Bearer"
+            );
+            assert!(auth.error.is_none());
+        } else {
+            panic!("expected auth screen");
+        }
+
+        // Auth paste into ClientId also strips newlines and trims.
+        if let Screen::Auth(ref mut auth) = auth_state.screen {
+            auth.focused = AuthField::ClientId;
+        }
+        let cid_outcome = auth_state.handle_paste(" 12345\r\n ");
+        assert!(cid_outcome.changed);
+        if let Screen::Auth(ref auth) = auth_state.screen {
+            assert_eq!(auth.client_id, "12345");
+        }
+
+        // Auth paste when submitting is ignored.
+        if let Screen::Auth(ref mut auth) = auth_state.screen {
+            auth.submitting = true;
+        }
+        assert_eq!(auth_state.handle_paste("ignored"), PasteOutcome::default());
+
+        // 2. Library screen paste when filter_active replaces newlines with spaces, rebuilds rows, returns commands.
+        let mut map = HashMap::new();
+        map.insert(
+            LibraryStatus::Watching,
+            vec![
+                sample_item(
+                    1,
+                    "Frieren: Beyond Journey's End",
+                    None,
+                    LibraryStatus::Watching,
+                    10,
+                    Some(28),
+                    None,
+                ),
+                sample_item(
+                    2,
+                    "Dandadan",
+                    None,
+                    LibraryStatus::Watching,
+                    5,
+                    Some(12),
+                    None,
+                ),
+            ],
+        );
+        let mut lib_state = authenticated_state(LibraryCollection::from_lists(map));
+        lib_state.filter_active = false;
+        assert_eq!(lib_state.handle_paste("Frieren"), PasteOutcome::default());
+
+        lib_state.filter_active = true;
+        lib_state.description_scroll = 4;
+        let lib_outcome = lib_state.handle_paste("Frieren:\r\nBeyond");
+        assert!(lib_outcome.changed);
+        assert_eq!(lib_state.filter_query, "Frieren: Beyond");
+        assert_eq!(lib_state.description_scroll, 0);
+        assert_eq!(lib_state.visible_len(), 1);
+        assert_eq!(lib_state.selected_item().map(|i| i.id), Some(media_id(1)));
+        assert!(!lib_outcome.commands.is_empty());
+    }
+
+    #[test]
+    fn fuzzy_search_ranks_breaks_ties_and_clears_highlights_on_reset() {
+        let mut lists = HashMap::new();
+        lists.insert(
+            LibraryStatus::Watching,
+            vec![
+                sample_item(
+                    1,
+                    "Frieren: Beyond Journey's End",
+                    Some("Sousou no Frieren"),
+                    LibraryStatus::Watching,
+                    10,
+                    Some(28),
+                    None,
+                ),
+                sample_item(
+                    2,
+                    "Bocchi the Rock!",
+                    None,
+                    LibraryStatus::Watching,
+                    5,
+                    Some(12),
+                    None,
+                ),
+                sample_item(
+                    3,
+                    "Fate/Zero",
+                    None,
+                    LibraryStatus::Watching,
+                    2,
+                    Some(25),
+                    None,
+                ),
+            ],
+        );
+
+        let mut state = authenticated_state(LibraryCollection::from_lists(lists));
+        assert!(state.visible_title_highlights.is_empty());
+
+        // Fuzzy query matches Frieren via subsequence "frrn".
+        state.filter_query = "frrn".to_owned();
+        state.rebuild_visible_rows();
+        assert_eq!(state.visible_rows().len(), 1);
+        assert_eq!(state.visible_title_highlights.len(), 1);
+        assert!(!state.visible_title_highlights[0].is_empty());
+        assert_eq!(state.selected_item().map(|i| i.id), Some(media_id(1)));
+
+        // Clearing filter query clears visible_title_highlights.
+        state.filter_query.clear();
+        state.rebuild_visible_rows();
+        assert_eq!(state.visible_rows().len(), 3);
+        assert!(state.visible_title_highlights.is_empty());
+
+        // Populating highlights again then logging out clears visible_title_highlights.
+        state.filter_query = "bocchi".to_owned();
+        state.rebuild_visible_rows();
+        assert_eq!(state.visible_title_highlights.len(), 1);
+        let _ = state.perform_logout();
+        assert!(state.visible_rows().is_empty());
+        assert!(state.visible_title_highlights.is_empty());
+
+        // AuthSucceeded after re-auth also keeps highlights empty.
+        let _ = state.apply_event(AppEvent::AuthSucceeded {
+            client_id: "cid".to_owned(),
+            token: "tok".to_owned(),
+            username: "nkaet".to_owned(),
+            rate_limit: RateLimitInfo::default(),
+        });
+        assert!(state.visible_title_highlights.is_empty());
+    }
+
+    #[test]
+    fn cached_overview_invalidates_on_mutations_and_time_boundaries() {
+        use crate::domain::NextAiringEpisode;
+
+        let base_now = 1_700_000_040u64; // base_now / 60 == 28_333_334
+        let mut airing = sample_item(
+            1,
+            "Airing Show",
+            None,
+            LibraryStatus::Watching,
+            4,
+            Some(12),
+            None,
+        )
+        .with_next_airing(NextAiringEpisode::new(6, base_now + 10));
+        airing.release_status = "RELEASING".to_owned();
+
+        let mut map = HashMap::new();
+        map.insert(LibraryStatus::Watching, vec![airing]);
+        let mut state = authenticated_state(LibraryCollection::from_lists(map));
+        state.recompute_next_airing_refresh(base_now);
+
+        // Initial compute at base_now: 5 aired, 4 watched -> 1 unwatched.
+        let (counts, ov1) = state.overview(base_now);
+        assert_eq!(counts[LibraryStatus::Watching.index()], 1);
+        assert_eq!(ov1.episodes_watched, 4);
+        assert_eq!(ov1.unwatched_episodes, 1);
+        assert!(state.cached_overview.is_some());
+
+        // Same 60s bucket and before next_airing_refresh_at -> cache hit.
+        let (_, ov_hit) = state.overview(base_now + 5);
+        assert_eq!(ov_hit.unwatched_episodes, 1);
+
+        // Crossing next_airing_refresh_at (base_now + 10) misses cache -> 6 aired, 2 unwatched.
+        let (_, ov_airing) = state.overview(base_now + 10);
+        assert_eq!(ov_airing.unwatched_episodes, 2);
+
+        // Crossing 60s boundary misses cache and updates cached_at_unix.
+        let next_minute = ((base_now / 60) + 1) * 60;
+        let _ = state.overview(next_minute);
+        assert_eq!(
+            state.cached_overview.map(|(_, _, ts)| ts),
+            Some(next_minute)
+        );
+
+        // Optimistic progress mutation invalidates cached_overview.
+        let _ = state.handle_key(key(KeyCode::Char('+')));
+        assert!(state.cached_overview.is_none());
+        let (_, ov_prog) = state.overview(next_minute);
+        assert_eq!(ov_prog.episodes_watched, 5);
+
+        // Optimistic score update invalidates cached_overview.
+        state.handle_key(key(KeyCode::Char('r')));
+        for ch in ['9', '.', '0'] {
+            state.handle_key(key(KeyCode::Char(ch)));
+        }
+        let _ = state.handle_key(key(KeyCode::Enter));
+        assert!(state.cached_overview.is_none());
+        let (_, ov_rated) = state.overview(next_minute);
+        assert_eq!(ov_rated.rated_count, 1);
+
+        // Optimistic delete invalidates cached_overview.
+        state.handle_key(key(KeyCode::Char('a')));
+        for _ in 0..6 {
+            state.handle_key(key(KeyCode::Down));
+        }
+        let del_cmds = state.handle_key(key(KeyCode::Enter));
+        assert!(state.cached_overview.is_none());
+        let (_, ov_deleted) = state.overview(next_minute);
+        assert_eq!(ov_deleted.total_titles, 0);
+
+        // Rollback via MutationFailed invalidates cached_overview.
+        let rollback = match del_cmds.first() {
+            Some(AppCommand::DeleteEntry { rollback, .. }) => rollback.clone(),
+            other => panic!("expected DeleteEntry, got {other:?}"),
+        };
+        let epoch = state.session_epoch();
+        state.apply_event(AppEvent::MutationFailed {
+            epoch,
+            media_id: media_id(1),
+            rollback,
+            error: "fail".to_owned(),
+            is_auth_error: false,
+            retry_after_secs: None,
+            rate_limit: RateLimitInfo::default(),
+        });
+        assert!(state.cached_overview.is_none());
+        let (_, ov_restored) = state.overview(next_minute);
+        assert_eq!(ov_restored.total_titles, 1);
+
+        // Logout invalidates cached_overview.
+        let _ = state.perform_logout();
+        assert!(state.cached_overview.is_none());
+    }
+
+    #[test]
+    fn help_modal_toggles_adaptive_accent_and_saves_config() {
+        let mut state = authenticated_state(sample_library());
+        assert!(state.config().adaptive_cover_accent);
+
+        state.handle_key(key(KeyCode::Char('?')));
+        assert_eq!(state.modal, ActiveModal::Help);
+
+        let accent_off = state.handle_key(key(KeyCode::Char('c')));
+        assert!(!state.config().adaptive_cover_accent);
+        assert!(matches!(
+            accent_off.as_slice(),
+            [AppCommand::SaveAppConfig(cfg)] if !cfg.adaptive_cover_accent
+        ));
+        assert_eq!(
+            state.active_toast().map(|t| t.message.as_str()),
+            Some("Adaptive Cover Accent: Off")
+        );
+
+        let accent_on = state.handle_key(key(KeyCode::Char('c')));
+        assert!(state.config().adaptive_cover_accent);
+        assert!(matches!(
+            accent_on.as_slice(),
+            [AppCommand::SaveAppConfig(cfg)] if cfg.adaptive_cover_accent
+        ));
+    }
+
+    #[test]
+    fn cover_loaded_stores_accent_via_insert_with_accent() {
+        use image::{DynamicImage, ImageBuffer, Rgba};
+        use ratatui_image::picker::Picker;
+
+        let mut state = authenticated_state(sample_library());
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(4, 4, Rgba([220, 40, 60, 255])));
+        let proto = Picker::halfblocks().new_resize_protocol(img);
+
+        let _ = state.apply_event(AppEvent::CoverLoaded(CoverLoaded {
+            media_id: media_id(1),
+            result: Ok(proto),
+            accent: Some([220, 40, 60]),
+        }));
+        assert_eq!(
+            state.cover_cache.get_accent(media_id(1)),
+            Some([220, 40, 60])
+        );
     }
 }

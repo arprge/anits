@@ -4,20 +4,29 @@ use std::io::{self, Stdout};
 
 use anyhow::Result;
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
 use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+    enable_raw_mode,
 };
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
 use ratatui_image::picker::Picker;
 
-use anits::{AnilistClient, load_app_config, load_auth_session, run_app};
+use anits::{AnilistClient, SyncCrosstermBackend, load_app_config, load_auth_session, run_app};
 
 fn restore_terminal() {
     let mut stdout = io::stdout();
-    let _ = execute!(stdout, DisableMouseCapture, LeaveAlternateScreen, Show);
+    let _ = execute!(
+        stdout,
+        EndSynchronizedUpdate,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        Show
+    );
     let _ = disable_raw_mode();
 }
 
@@ -47,14 +56,18 @@ async fn main() -> Result<()> {
     let mut stdout: Stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, Hide)?;
 
-    let backend = CrosstermBackend::new(stdout);
+    let backend = SyncCrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
     // Query terminal graphics capabilities after entering alternate screen and
-    // before enabling mouse capture or spawning crossterm's EventStream.
-    let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::from_fontsize((8, 16)));
-    execute!(terminal.backend_mut(), EnableMouseCapture)?;
+    // before enabling mouse capture, bracketed paste, or spawning crossterm's EventStream.
+    let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+    execute!(
+        terminal.backend_mut(),
+        EnableMouseCapture,
+        EnableBracketedPaste
+    )?;
 
     let run_result = run_app(&mut terminal, app_config, auth, client, picker).await;
 

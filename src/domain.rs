@@ -6,9 +6,22 @@ use std::collections::HashMap;
 use std::fmt;
 use std::num::{NonZeroU8, NonZeroU32};
 
+use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 #[serde(transparent)]
 pub struct MediaId(pub NonZeroU32);
 
@@ -25,7 +38,19 @@ impl fmt::Display for MediaId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 #[serde(transparent)]
 pub struct EntryId(pub NonZeroU32);
 
@@ -42,7 +67,19 @@ impl fmt::Display for EntryId {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 pub enum LibraryStatus {
     #[serde(rename = "CURRENT")]
     Watching,
@@ -113,7 +150,21 @@ impl fmt::Display for LibraryStatus {
 }
 
 /// Normalized AniList score on the `1..=100` internal scale (`None` represents unrated / `0`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 #[serde(transparent)]
 pub struct ScoreRaw(NonZeroU8);
 
@@ -155,7 +206,20 @@ impl fmt::Display for ScoreRaw {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Default,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 pub enum ScoreFormat {
     #[default]
     #[serde(rename = "POINT_10_DECIMAL")]
@@ -330,7 +394,8 @@ impl ScoreFormat {
                 Self::point5_to_raw(next)
             }
             Self::Point3 => {
-                let cur = current.map_or(0i16, |r| i16::from(Point3Score::from_score_raw(r).as_u8()));
+                let cur =
+                    current.map_or(0i16, |r| i16::from(Point3Score::from_score_raw(r).as_u8()));
                 let next = (cur + step).clamp(0, 3) as u8;
                 match next {
                     1 => Some(Point3Score::Sad.as_score_raw()),
@@ -584,11 +649,9 @@ impl SortField {
     pub const fn default_direction(self) -> SortDirection {
         match self {
             Self::Title => SortDirection::Asc,
-            Self::Updated
-            | Self::Score
-            | Self::AverageScore
-            | Self::Progress
-            | Self::Unwatched => SortDirection::Desc,
+            Self::Updated | Self::Score | Self::AverageScore | Self::Progress | Self::Unwatched => {
+                SortDirection::Desc
+            }
         }
     }
 
@@ -666,8 +729,8 @@ impl SortField {
         match self {
             Self::Updated => title_tiebreak(),
             Self::Title => {
-                let ord = cmp_case_insensitive(&a.title, &b.title)
-                    .then_with(|| a.title.cmp(&b.title));
+                let ord =
+                    cmp_case_insensitive(&a.title, &b.title).then_with(|| a.title.cmp(&b.title));
                 let directed = match direction {
                     SortDirection::Asc => ord,
                     SortDirection::Desc => ord.reverse(),
@@ -742,7 +805,18 @@ fn cmp_case_insensitive(a: &str, b: &str) -> Ordering {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 pub struct LibraryEntry {
     pub id: Option<EntryId>,
     pub status: LibraryStatus,
@@ -751,7 +825,19 @@ pub struct LibraryEntry {
 }
 
 /// Next scheduled episode airing information from AniList (`Media.nextAiringEpisode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 pub struct NextAiringEpisode {
     /// 1-indexed episode number of the next episode scheduled to air.
     pub episode: NonZeroU32,
@@ -800,7 +886,9 @@ impl NextAiringEpisode {
         }
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
+)]
 pub struct AnimeItem {
     pub id: MediaId,
     pub title: String,
@@ -918,10 +1006,8 @@ impl AnimeItem {
     }
     pub fn rebuild_search_index(&mut self) {
         let genres_len: usize = self.genres.iter().map(|g| g.len() + 1).sum();
-        let cap = self.title.len()
-            + 1
-            + self.alt_title.as_ref().map_or(0, |a| a.len() + 1)
-            + genres_len;
+        let cap =
+            self.title.len() + 1 + self.alt_title.as_ref().map_or(0, |a| a.len() + 1) + genres_len;
         self.search_haystack.clear();
         self.search_haystack.reserve(cap);
 
@@ -1026,7 +1112,39 @@ fn push_lowercased(input: &str, dst: &mut String) {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
+pub struct LibraryOverview {
+    pub total_titles: usize,
+    pub episodes_watched: u64,
+    pub rated_count: usize,
+    pub mean_avg_score: Option<u8>,
+    pub unwatched_episodes: u32,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
 pub struct LibraryCollection {
     lists: [Vec<AnimeItem>; 6],
     #[serde(default)]
@@ -1138,6 +1256,50 @@ impl LibraryCollection {
         Some((status, idx, item))
     }
 
+    #[must_use]
+    pub fn get_by_loc(&self, loc: (LibraryStatus, usize)) -> Option<&AnimeItem> {
+        self.lists[loc.0.index()].get(loc.1)
+    }
+
+    #[must_use]
+    pub fn compute_overview(&self, now_unix: u64) -> ([usize; 6], LibraryOverview) {
+        let mut counts = [0usize; 6];
+        let mut total_titles = 0usize;
+        let mut episodes_watched = 0u64;
+        let mut rated_count = 0usize;
+        let mut avg_score_sum = 0u64;
+        let mut avg_score_count = 0u64;
+        let mut unwatched_episodes = 0u32;
+
+        for status in LibraryStatus::ALL {
+            let items = &self.lists[status.index()];
+            counts[status.index()] = items.len();
+            total_titles += items.len();
+            for item in items {
+                episodes_watched += u64::from(item.entry.progress);
+                if item.entry.score.is_some() {
+                    rated_count += 1;
+                }
+                if let Some(avg) = item.average_score {
+                    avg_score_sum += u64::from(avg);
+                    avg_score_count += 1;
+                }
+                if let Some(behind) = item.episodes_behind(now_unix) {
+                    unwatched_episodes = unwatched_episodes.saturating_add(behind.get());
+                }
+            }
+        }
+
+        let overview = LibraryOverview {
+            total_titles,
+            episodes_watched,
+            rated_count,
+            mean_avg_score: (avg_score_count > 0).then(|| (avg_score_sum / avg_score_count) as u8),
+            unwatched_episodes,
+        };
+        (counts, overview)
+    }
+
     pub fn restore_item(&mut self, status: LibraryStatus, index: usize, mut item: AnimeItem) {
         item.entry.status = status;
         let bucket = &mut self.lists[status.index()];
@@ -1159,34 +1321,31 @@ pub fn clean_description(raw: Option<&str>) -> String {
     let mut newline_run = 0u8;
 
     while i < bytes.len() {
-        if bytes[i] == b'<' {
-            if let Some(tag_len) = find_html_tag_len(&bytes[i..]) {
-                let tag_body = &input[i + 1..i + tag_len - 1];
-                if is_br_tag(tag_body) {
-                    push_newline(&mut out, &mut newline_run);
-                }
-                i += tag_len;
-                continue;
+        if bytes[i] == b'<'
+            && let Some(tag_len) = find_html_tag_len(&bytes[i..])
+        {
+            let tag_body = &input[i + 1..i + tag_len - 1];
+            if is_br_tag(tag_body) {
+                push_newline(&mut out, &mut newline_run);
             }
+            i += tag_len;
+            continue;
         }
 
-        if bytes[i] == b'&' {
-            if let Some((decoded, consumed)) = decode_html_entity(&input[i..]) {
-                if decoded == '\n' {
-                    push_newline(&mut out, &mut newline_run);
-                } else {
-                    newline_run = 0;
-                    out.push(decoded);
-                }
-                i += consumed;
-                continue;
+        if bytes[i] == b'&'
+            && let Some((decoded, consumed)) = decode_html_entity(&input[i..])
+        {
+            if decoded == '\n' {
+                push_newline(&mut out, &mut newline_run);
+            } else {
+                newline_run = 0;
+                out.push(decoded);
             }
+            i += consumed;
+            continue;
         }
 
-        let ch = input[i..]
-            .chars()
-            .next()
-            .unwrap_or('\u{FFFD}');
+        let ch = input[i..].chars().next().unwrap_or('\u{FFFD}');
         match ch {
             '\r' => {}
             '\n' => push_newline(&mut out, &mut newline_run),
@@ -1384,20 +1543,8 @@ mod tests {
             &["Adventure", "Drama"],
             Some(28),
         );
-        let bocchi = sample_item(
-            2,
-            "Bocchi the Rock!",
-            None,
-            &["Comedy", "Music"],
-            Some(12),
-        );
-        let steins = sample_item(
-            3,
-            "Steins;Gate",
-            None,
-            &["Sci-Fi", "Thriller"],
-            Some(24),
-        );
+        let bocchi = sample_item(2, "Bocchi the Rock!", None, &["Comedy", "Music"], Some(12));
+        let steins = sample_item(3, "Steins;Gate", None, &["Sci-Fi", "Thriller"], Some(24));
 
         assert!(frieren.matches_filter(""));
         assert!(frieren.matches_filter("sousou"));
@@ -1420,10 +1567,7 @@ mod tests {
         assert!(lib.move_item(id1, LibraryStatus::Watching, LibraryStatus::Completed));
         assert_eq!(lib.count_for(LibraryStatus::Watching), 1);
         assert_eq!(lib.count_for(LibraryStatus::Completed), 1);
-        assert_eq!(
-            lib.get(id1).unwrap().entry.status,
-            LibraryStatus::Completed
-        );
+        assert_eq!(lib.get(id1).unwrap().entry.status, LibraryStatus::Completed);
 
         let (prev_status, prev_idx, removed) = lib.remove_item(id2).unwrap();
         assert_eq!(prev_status, LibraryStatus::Watching);
@@ -1440,7 +1584,10 @@ mod tests {
         let raw = Some("Line 1<br><i>Italic &amp; Bold</i> &quot;Quote&quot;");
         assert_eq!(clean_description(raw), "Line 1\nItalic & Bold \"Quote\"");
         assert_eq!(clean_description(None), "No description available.");
-        assert_eq!(clean_description(Some("   <br>  ")), "No description available.");
+        assert_eq!(
+            clean_description(Some("   <br>  ")),
+            "No description available."
+        );
         assert_eq!(
             clean_description(Some(
                 "<br/>A<br /><BR><br><br>B &mdash; C &ndash; D&hellip; <3 &#039;ok&#39;"
@@ -1677,6 +1824,67 @@ mod tests {
         assert_eq!(
             SortField::Unwatched.compare_items_at(&behind_5, &finished, SortDirection::Asc, now),
             Ordering::Less
+        );
+    }
+
+    #[test]
+    fn get_by_loc_and_compute_overview_aggregate_all_six_buckets() {
+        let now = 1_700_000_000u64;
+        let empty = LibraryCollection::default();
+        assert_eq!(
+            empty.compute_overview(now),
+            ([0; 6], LibraryOverview::default())
+        );
+        assert!(empty.get_by_loc((LibraryStatus::Watching, 0)).is_none());
+
+        let mut watching_releasing = sample_item(1, "Watching Show", None, &["Action"], Some(24))
+            .with_next_airing(NextAiringEpisode::new(10, now + 3_600));
+        watching_releasing.release_status = "RELEASING".to_owned();
+        watching_releasing.entry.progress = 7; // 9 aired - 7 = 2 behind
+        watching_releasing.average_score = Some(80);
+
+        let mut completed = sample_item(2, "Completed Show", None, &["Drama"], Some(12));
+        completed.entry.status = LibraryStatus::Completed;
+        completed.entry.progress = 12;
+        completed.entry.score = None;
+        completed.average_score = Some(90);
+
+        let mut paused = sample_item(3, "Paused Show", None, &["Comedy"], Some(12))
+            .with_next_airing(NextAiringEpisode::new(5, now));
+        paused.release_status = "RELEASING".to_owned();
+        paused.entry.status = LibraryStatus::Paused;
+        paused.entry.progress = 4; // ep 5 aired at `now` -> 1 behind
+        paused.average_score = None;
+
+        let mut lists = HashMap::new();
+        lists.insert(LibraryStatus::Watching, vec![watching_releasing]);
+        lists.insert(LibraryStatus::Completed, vec![completed]);
+        lists.insert(LibraryStatus::Paused, vec![paused]);
+        let lib = LibraryCollection::from_lists(lists);
+
+        assert_eq!(
+            lib.get_by_loc((LibraryStatus::Watching, 0))
+                .map(|i| i.id.get()),
+            Some(1)
+        );
+        assert_eq!(
+            lib.get_by_loc((LibraryStatus::Completed, 0))
+                .map(|i| i.id.get()),
+            Some(2)
+        );
+        assert!(lib.get_by_loc((LibraryStatus::Completed, 1)).is_none());
+
+        let (counts, overview) = lib.compute_overview(now);
+        assert_eq!(counts, [1, 0, 1, 0, 1, 0]);
+        assert_eq!(
+            overview,
+            LibraryOverview {
+                total_titles: 3,
+                episodes_watched: 23,
+                rated_count: 2,
+                mean_avg_score: Some(85),
+                unwatched_episodes: 3,
+            }
         );
     }
 }
