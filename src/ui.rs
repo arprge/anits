@@ -2739,7 +2739,7 @@ fn render_help_modal(
         help_row("Esc", "Clear search, unfocus, or close modal"),
         help_row("R", "Refresh library from AniList"),
         Line::styled("Library Actions", section_style),
-        help_row("+ / = / i, - / d", "Increment or decrement episodes"),
+        help_row("+ / i and - / d", "Increment or decrement episodes"),
         help_row("a", "Move to collection or remove"),
         help_row("r", "Rate anime or clear rating"),
         help_row("v / V", "Open AniList in browser, copy link"),
