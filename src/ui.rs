@@ -13,13 +13,14 @@ use ratatui::widgets::{
     Block, BorderType, Borders, Cell, Clear, List, ListItem, ListState, Padding, Paragraph, Row,
     Table, TableState, Wrap,
 };
-use ratatui_image::{Resize, StatefulImage, protocol::StatefulProtocol};
+use ratatui_image::{StatefulImage, protocol::StatefulProtocol};
 
 use crate::api::RateLimitInfo;
 use crate::app::{
     ActiveModal, AppState, AuthField, FilterScope, FocusPane, LayoutRegions, Screen, SidebarItem,
     ToastLevel,
 };
+use crate::cache::COVER_RESIZE;
 use crate::config::{ANILIST_OAUTH_PIN, ScoreFormatPreference, ThemePalette};
 use crate::domain::{
     AnimeItem, LibraryStatus, MediaId, Point3Score, ScoreFormat, ScoreRaw, SortDirection, SortField,
@@ -653,11 +654,11 @@ fn render_library_base(
             .areas(padded_body);
 
             let cover_target =
-                render_left_workspace(frame, content_area, view, table_offset, layout);
+                render_left_workspace(frame, content_area, root.width, view, table_offset, layout);
             render_sidebar(frame, sidebar_area, view, layout);
             cover_target
         } else {
-            render_left_workspace(frame, padded_body, view, table_offset, layout)
+            render_left_workspace(frame, padded_body, root.width, view, table_offset, layout)
         }
     } else {
         None
@@ -670,6 +671,7 @@ fn render_library_base(
 fn render_left_workspace(
     frame: &mut Frame<'_>,
     content_area: Rect,
+    root_width: u16,
     view: &LibraryView<'_>,
     table_offset: &mut usize,
     layout: &mut LayoutRegions,
@@ -689,7 +691,7 @@ fn render_left_workspace(
     layout.details_pane = details_area;
     layout.table_pane = table_area;
 
-    let cover_target = render_details_base(frame, details_area, view);
+    let cover_target = render_details_base(frame, details_area, root_width, view);
     render_anime_table(frame, table_area, view, table_offset, layout);
     cover_target
 }
@@ -1570,6 +1572,7 @@ fn format_avg_score(avg: Option<u8>) -> Cow<'static, str> {
 fn render_details_base(
     frame: &mut Frame<'_>,
     area: Rect,
+    root_width: u16,
     view: &LibraryView<'_>,
 ) -> Option<(MediaId, Rect)> {
     if area.width == 0 || area.height == 0 {
@@ -1623,7 +1626,7 @@ fn render_details_base(
         return None;
     };
 
-    let (cover_area, info_area) = split_details_area(inner);
+    let (cover_area, info_area) = split_details_area(inner, root_width);
     render_details_info(
         frame,
         info_area,
@@ -1641,26 +1644,27 @@ fn render_details_base(
     }
 }
 
-fn split_details_area(inner: Rect) -> (Rect, Rect) {
+fn split_details_area(inner: Rect, root_width: u16) -> (Rect, Rect) {
     if inner.width >= 42 && inner.height >= 5 {
-        let v_pad = u16::from(inner.height >= 7);
-        let avail_h = inner.height.saturating_sub(v_pad * 2);
+        let avail_h = inner.height;
         let gap: u16 = if inner.width >= 54 { 2 } else { 1 };
-        let min_info: u16 = if inner.width >= 54 { 26 } else { 28 };
+        let min_info: u16 = 28;
 
         // Anime covers are ~2:3 portrait (~0.70 w/h) and terminal cells are ~1:2 (0.50 w/h),
         // so a poster filling `avail_h` rows spans roughly `avail_h * 3 / 2` columns.
         let ideal_w = ((u32::from(avail_h) * 3) / 2) as u16;
         let max_by_info = inner.width.saturating_sub(min_info + gap);
-        let max_by_ratio = ((u32::from(inner.width) * 34) / 100) as u16;
-        let max_cover = max_by_info.min(max_by_ratio).min(28);
+        // Scale cover width smoothly from total terminal width (25%) so collapsing the sidebar
+        // at 76 cols or outer padding at 84 cols never causes the cover to jump bigger.
+        let max_by_root = (u32::from(root_width) / 4) as u16;
+        let max_cover = max_by_info.min(max_by_root).min(44);
         let cover_w = ideal_w.min(max_cover);
 
         if cover_w >= 8 {
-            // Keep vertical breathing room from the top border and center the cover box
-            // whenever width-clamped so the image never sits jammed against the top edge.
             let max_h_for_width = ((u32::from(cover_w) * 3) / 4).max(5) as u16;
             let cover_h = avail_h.min(max_h_for_width);
+            // Center small (width-clamped) covers vertically; sub-cell top/bottom margin
+            // is baked into the decoded cover bitmap so full-height covers use all rows.
             let y_offset = inner.height.saturating_sub(cover_h) / 2;
 
             let [cover_col, _gap, info_area] = Layout::horizontal([
@@ -1949,8 +1953,7 @@ fn render_cover_slot(frame: &mut Frame<'_>, slot: CoverSlot<'_>) {
 
     match slot.proto {
         Some(proto) => {
-            let resize = Resize::Fit(None);
-            if proto.needs_resize(&resize, slot.cover_area).is_some() {
+            if proto.needs_resize(&COVER_RESIZE, slot.cover_area).is_some() {
                 *slot.pending_reencode = Some((slot.media_id, slot.cover_area));
                 render_cover_placeholder(
                     frame,
@@ -1960,7 +1963,7 @@ fn render_cover_slot(frame: &mut Frame<'_>, slot: CoverSlot<'_>) {
                 );
             } else {
                 frame.render_stateful_widget(
-                    StatefulImage::default().resize(resize),
+                    StatefulImage::default().resize(COVER_RESIZE),
                     slot.cover_area,
                     proto,
                 );
@@ -3305,9 +3308,8 @@ mod tests {
         assert!(buffer_to_string(terminal.backend()).contains("Sizing..."));
 
         // 4. After background resize_encode, renders StatefulImage without pending_reencode
-        let resize = Resize::Fit(None);
-        if let Some(target) = proto.needs_resize(&resize, cover_area) {
-            proto.resize_encode(&resize, proto.background_color(), target);
+        if let Some(target) = proto.needs_resize(&COVER_RESIZE, cover_area) {
+            proto.resize_encode(&COVER_RESIZE, proto.background_color(), target);
         }
         pending = None;
         terminal
@@ -3766,24 +3768,31 @@ mod tests {
         let rect_78 = measure_cover(78, 36).expect("78x36 should display cover art");
         let rect_140 = measure_cover(140, 45).expect("140x45 should display cover art");
 
-        let rect_63 = measure_cover(63, 36).expect("63x36 should display cover art");
-        // Cover at 78 cols (with right sidebar, no top strip) must not shrink below 63 cols.
+        // Cover scales monotonically across all widths (including the 76-col sidebar
+        // and 84-col padding transitions) inside Spotlight interior (y >= 3).
+        let mut prev_w = 0u16;
+        let mut prev_h = 0u16;
+        for w in 48..=140u16 {
+            let rect = measure_cover(w, 36).expect("48..=140 x 36 should display cover art");
+            assert!(
+                rect.width >= prev_w && rect.height >= prev_h,
+                "cover shrank when widening to {w} cols: {rect:?} < ({prev_w}, {prev_h})"
+            );
+            assert!(rect.y >= 3, "cover escaped Spotlight interior at {w} cols: {rect:?}");
+            prev_w = rect.width;
+            prev_h = rect.height;
+        }
+        // Small width-clamped covers are vertically centered inside Spotlight.
+        let rect_48 = measure_cover(48, 36).expect("48x36 should display cover art");
         assert!(
-            rect_78.width >= rect_63.width && rect_78.height >= rect_63.height,
-            "expected 78-col cover ({rect_78:?}) >= 63-col cover ({rect_63:?})"
+            rect_48.y > 3,
+            "small cover at 48x36 should be vertically centered: {rect_48:?}"
         );
-        assert!(rect_140.width >= rect_78.width);
-
-        // Spotlight border starts at y = 2 (2-row top bar + tabs); interior starts at y = 3.
-        // Both 55x36 and 78x36 should have at least 1 row of top margin (y >= 4).
-        assert!(
-            rect_78.y >= 4,
-            "cover at 78x36 should not hug top border: {rect_78:?}"
-        );
-        assert!(
-            rect_55.y >= 4,
-            "cover at 55x36 should not hug top border: {rect_55:?}"
-        );
+        for (w, h) in [(48u16, 24u16), (55, 24), (60, 26), (78, 24)] {
+            let rect = measure_cover(w, h).expect("compact/short terminal should display cover art");
+            assert!(rect.y >= 3, "cover escaped Spotlight interior at {w}x{h}: {rect:?}");
+        }
+        assert!(rect_140.width > rect_78.width && rect_78.width > rect_55.width);
     }
 
     #[test]

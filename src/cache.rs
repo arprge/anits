@@ -20,6 +20,8 @@ use crate::domain::{LibraryCollection, MediaId};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 
+pub(crate) const COVER_RESIZE: Resize = Resize::Scale(Some(image::imageops::FilterType::Triangle));
+
 const DEFAULT_COVER_CACHE_CAPACITY: usize = 34;
 const MAX_CONCURRENT_COVER_DOWNLOADS: usize = 4;
 const MAX_CONCURRENT_COVER_DECODES: usize = 4;
@@ -414,6 +416,7 @@ where
     tokio::task::spawn_blocking(move || {
         let img = image::load_from_memory(bytes.as_ref())
             .map_err(|e| format!("image decode failed: {e}"))?;
+        let img = pad_cover_vertical(img);
         let mut proto = picker.new_resize_protocol(img);
         pre_encode_protocol(&mut proto, target_area);
         Ok(proto)
@@ -422,11 +425,25 @@ where
     .map_err(|e| format!("cover decode task failed: {e}"))?
 }
 
+/// Adds subtle transparent vertical padding (~4% top and bottom) to a decoded cover
+/// so terminal image protocols show a balanced sub-cell margin without sacrificing full rows.
+fn pad_cover_vertical(img: image::DynamicImage) -> image::DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    let pad_y = h / 25;
+    if w == 0 || h == 0 || pad_y == 0 {
+        return img;
+    }
+    let rgba = img.to_rgba8();
+    let mut canvas = image::RgbaImage::from_pixel(w, h + pad_y * 2, image::Rgba([0, 0, 0, 0]));
+    image::imageops::replace(&mut canvas, &rgba, 0, i64::from(pad_y));
+    image::DynamicImage::ImageRgba8(canvas)
+}
+
 fn pre_encode_protocol(proto: &mut StatefulProtocol, target_area: Rect) {
     if target_area.width > 0 && target_area.height > 0 {
-        if let Some(rect) = proto.needs_resize(&Resize::Fit(None), target_area) {
+        if let Some(rect) = proto.needs_resize(&COVER_RESIZE, target_area) {
             let bg = proto.background_color();
-            proto.resize_encode(&Resize::Fit(None), bg, rect);
+            proto.resize_encode(&COVER_RESIZE, bg, rect);
         }
     }
 }
@@ -878,5 +895,24 @@ mod tests {
         assert!(cache.contains(media_id(1)));
         assert!(!cache.contains(media_id(2)));
         assert!(cache.contains(media_id(35)));
+    }
+
+    #[test]
+    fn pad_cover_vertical_adds_transparent_subcell_margin_around_image() {
+        let src = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
+            20,
+            100,
+            Rgba([200, 100, 50, 255]),
+        ));
+        let padded = pad_cover_vertical(src).to_rgba8();
+        assert_eq!(padded.width(), 20);
+        // 100 / 25 = 4 px top + 4 px bottom
+        assert_eq!(padded.height(), 108);
+        assert_eq!(*padded.get_pixel(0, 0), Rgba([0, 0, 0, 0]));
+        assert_eq!(*padded.get_pixel(0, 3), Rgba([0, 0, 0, 0]));
+        assert_eq!(*padded.get_pixel(0, 4), Rgba([200, 100, 50, 255]));
+        assert_eq!(*padded.get_pixel(0, 103), Rgba([200, 100, 50, 255]));
+        assert_eq!(*padded.get_pixel(0, 104), Rgba([0, 0, 0, 0]));
+        assert_eq!(*padded.get_pixel(0, 107), Rgba([0, 0, 0, 0]));
     }
 }

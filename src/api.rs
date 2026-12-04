@@ -66,6 +66,7 @@ query ($username: String!, $chunk: Int!, $perChunk: Int!) {
           averageScore
           genres
           coverImage {
+            extraLarge
             large
             medium
           }
@@ -598,7 +599,9 @@ struct MediaTitleNode {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CoverImageNode {
+    extra_large: Option<String>,
     large: Option<String>,
     medium: Option<String>,
 }
@@ -668,7 +671,9 @@ fn merge_library_chunk(
             }
 
             let (title, alt_title) = resolve_titles(media.title);
-            let cover_url = media.cover_image.and_then(|c| c.large.or(c.medium));
+            let cover_url = media
+                .cover_image
+                .and_then(|c| c.extra_large.or(c.large).or(c.medium));
             let next_airing = media.next_airing_episode.and_then(|node| {
                 Some(NextAiringEpisode {
                     episode: node.episode?,
@@ -750,7 +755,7 @@ mod tests {
                         "status": "FINISHED",
                         "averageScore": 91,
                         "genres": ["Adventure", "Drama", "Fantasy"],
-                        "coverImage": { "large": "https://example.com/large.jpg", "medium": "https://example.com/med.jpg" }
+                        "coverImage": { "extraLarge": "https://example.com/xl.jpg", "large": "https://example.com/large.jpg", "medium": "https://example.com/med.jpg" }
                       }
                     },
                     {
@@ -797,6 +802,11 @@ mod tests {
             watching[0].description_text,
             "After the party of heroes defeated the Demon King.\nNew journey."
         );
+        assert_eq!(
+            watching[0].cover_url.as_deref(),
+            Some("https://example.com/xl.jpg")
+        );
+        assert!(FULL_LIBRARY_QUERY.contains("extraLarge"));
 
         assert_eq!(watching[1].title, "One Piece");
         assert_eq!(
