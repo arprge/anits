@@ -74,6 +74,82 @@ impl fmt::Display for EntryId {
     PartialEq,
     Eq,
     Hash,
+    Default,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
+pub enum MediaType {
+    #[default]
+    Anime,
+    Manga,
+}
+
+impl MediaType {
+    #[must_use]
+    pub const fn graphql_value(self) -> &'static str {
+        match self {
+            Self::Anime => "ANIME",
+            Self::Manga => "MANGA",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Anime => "Anime",
+            Self::Manga => "Manga",
+        }
+    }
+
+    #[must_use]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Anime => Self::Manga,
+            Self::Manga => Self::Anime,
+        }
+    }
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Anime => 0,
+            Self::Manga => 1,
+        }
+    }
+
+    #[must_use]
+    pub const fn progress_unit_short(self) -> &'static str {
+        match self {
+            Self::Anime => "Ep",
+            Self::Manga => "Ch",
+        }
+    }
+
+    #[must_use]
+    pub const fn progress_unit_plural(self) -> &'static str {
+        match self {
+            Self::Anime => "Episodes",
+            Self::Manga => "Chapters",
+        }
+    }
+}
+
+impl fmt::Display for MediaType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
     Serialize,
     Deserialize,
     Archive,
@@ -131,15 +207,21 @@ impl LibraryStatus {
     }
 
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Watching => "Watching",
-            Self::Planning => "Planning",
-            Self::Completed => "Completed",
-            Self::Dropped => "Dropped",
-            Self::Paused => "Paused",
-            Self::Repeating => "Repeating",
+    pub const fn label_for(self, media_type: MediaType) -> &'static str {
+        match (self, media_type) {
+            (Self::Watching, MediaType::Anime) => "Watching",
+            (Self::Watching, MediaType::Manga) => "Reading",
+            (Self::Planning, _) => "Planning",
+            (Self::Completed, _) => "Completed",
+            (Self::Dropped, _) => "Dropped",
+            (Self::Paused, _) => "Paused",
+            (Self::Repeating, _) => "Repeating",
         }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        self.label_for(MediaType::Anime)
     }
 }
 
@@ -903,6 +985,8 @@ pub struct AnimeItem {
     pub description_text: String,
     pub cover_url: Option<String>,
     pub site_url: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
     pub entry: LibraryEntry,
     #[serde(skip)]
     search_haystack: String,
@@ -939,6 +1023,7 @@ impl AnimeItem {
             description_text,
             cover_url,
             site_url,
+            notes: None,
             entry,
             search_haystack: String::new(),
         };
@@ -950,6 +1035,13 @@ impl AnimeItem {
     #[must_use]
     pub const fn with_next_airing(mut self, next_airing: Option<NextAiringEpisode>) -> Self {
         self.next_airing = next_airing;
+        self
+    }
+
+    /// Attaches personal AniList entry notes to this [`AnimeItem`].
+    #[must_use]
+    pub fn with_notes(mut self, notes: Option<String>) -> Self {
+        self.notes = notes.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         self
     }
 
@@ -1885,6 +1977,36 @@ mod tests {
                 mean_avg_score: Some(85),
                 unwatched_episodes: 3,
             }
+        );
+    }
+
+    #[test]
+    fn media_type_and_status_labels_cover_anime_and_manga() {
+        assert_eq!(MediaType::default(), MediaType::Anime);
+        assert_eq!(MediaType::Anime.graphql_value(), "ANIME");
+        assert_eq!(MediaType::Manga.graphql_value(), "MANGA");
+        assert_eq!(MediaType::Anime.label(), "Anime");
+        assert_eq!(MediaType::Manga.label(), "Manga");
+        assert_eq!(MediaType::Anime.toggle(), MediaType::Manga);
+        assert_eq!(MediaType::Manga.toggle(), MediaType::Anime);
+        assert_eq!(MediaType::Anime.index(), 0);
+        assert_eq!(MediaType::Manga.index(), 1);
+        assert_eq!(MediaType::Anime.progress_unit_short(), "Ep");
+        assert_eq!(MediaType::Manga.progress_unit_short(), "Ch");
+        assert_eq!(MediaType::Anime.progress_unit_plural(), "Episodes");
+        assert_eq!(MediaType::Manga.progress_unit_plural(), "Chapters");
+
+        assert_eq!(
+            LibraryStatus::Watching.label_for(MediaType::Anime),
+            "Watching"
+        );
+        assert_eq!(
+            LibraryStatus::Watching.label_for(MediaType::Manga),
+            "Reading"
+        );
+        assert_eq!(
+            LibraryStatus::Planning.label_for(MediaType::Manga),
+            "Planning"
         );
     }
 }

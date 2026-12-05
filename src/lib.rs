@@ -17,6 +17,7 @@ pub use app::{
     PasteOutcome, Screen, SyncCrosstermBackend, run_app,
 };
 pub use config::{load_app_config, load_auth_session};
+pub use domain::MediaType;
 
 pub(crate) fn current_unix_secs() -> u64 {
     SystemTime::now()

@@ -23,18 +23,18 @@ use crate::app::{
 use crate::cache::COVER_RESIZE;
 use crate::config::{ANILIST_OAUTH_PIN, ScoreFormatPreference, ThemePalette};
 use crate::domain::{
-    AnimeItem, LibraryCollection, LibraryOverview, LibraryStatus, MediaId, Point3Score,
+    AnimeItem, LibraryCollection, LibraryOverview, LibraryStatus, MediaId, MediaType, Point3Score,
     ScoreFormat, ScoreRaw, SortDirection, SortField,
 };
 
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const AUTH_FOOTER_HINT: &str = "Tab/↑↓ Field   Ctrl+O Open OAuth   Enter Confirm   Ctrl+C Quit";
-const TABLE_FOOTER_HINT: &str = "1-6 List   s Sort   j/k Move   +/- Ep   a Move   r Rate   v Web   V Copy   R Sync   ? Help   q Quit";
+const TABLE_FOOTER_HINT: &str = "1-6 List   s Sort   j/k Move   +/- Ep   a Move   n Note   v Web   V Copy   R Sync   ? Help   q Quit";
 const SIDEBAR_FOOTER_HINT: &str =
     "j/k Select   Enter Open/Sign Out   h Workspace   1-6 List   R Sync   ? Help   q Quit";
 const DETAILS_FOOTER_HINT: &str =
-    "j/k Scroll   +/- Ep   a Move   r Rate   v Web   V Copy   Tab Next Pane   ? Help   q Quit";
+    "j/k Scroll   +/- Ep   a Move   n Note   v Web   V Copy   Tab Next Pane   ? Help   q Quit";
 const FILTER_FOOTER_HINT: &str = "Search: Type query   Ctrl+A Toggle List/All   Enter/Esc Done";
 
 struct AuthView<'a> {
@@ -93,6 +93,7 @@ impl<'a> VisibleItems<'a> {
 struct LibraryView<'a> {
     palette: ThemePalette,
     spotlight_accent: Color,
+    media_type: MediaType,
     username: Option<&'a str>,
     counts: [usize; 6],
     overview: LibraryOverview,
@@ -165,6 +166,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 let view = LibraryView {
                     palette,
                     spotlight_accent,
+                    media_type: state.media_type,
                     username: state.username.as_deref(),
                     counts,
                     overview,
@@ -219,6 +221,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 );
             }
 
+            let selected_title = state.selected_item().map(|item| item.title.as_str());
             let modal_ctx = ModalContext {
                 status: selected_status,
                 score: selected_score,
@@ -228,9 +231,12 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 theme_name: state.theme_name(),
                 rating_input: &state.rating_input,
                 rating_input_error: state.rating_input_error.as_deref(),
+                notes_input: &state.notes_input,
+                selected_title,
                 sort_field: state.sort_field,
                 sort_direction: state.sort_direction,
                 adaptive_cover_accent: state.config().adaptive_cover_accent,
+                media_type: state.media_type,
             };
             render_modal(frame, root, &state.modal, palette, &modal_ctx, &mut layout);
         }
@@ -763,7 +769,7 @@ fn render_top_bar(
         return;
     }
 
-    let mut brand_spans = Vec::with_capacity(4);
+    let mut brand_spans = Vec::with_capacity(8);
     brand_spans.push(Span::styled(
         "◈ ",
         Style::default()
@@ -776,8 +782,26 @@ fn render_top_bar(
             .fg(palette.text)
             .add_modifier(Modifier::BOLD),
     ));
+    let toggle_offset = brand_spans
+        .iter()
+        .map(|s| s.content.chars().count() as u16)
+        .sum::<u16>()
+        + 2; // +2 for leading "  " before "Anime / Manga"
+    let active_media_style = Style::default()
+        .fg(palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let inactive_media_style = Style::default().fg(palette.muted);
+    let (anime_style, manga_style) = match view.media_type {
+        MediaType::Anime => (active_media_style, inactive_media_style),
+        MediaType::Manga => (inactive_media_style, active_media_style),
+    };
+    brand_spans.push(Span::raw("  "));
+    brand_spans.push(Span::styled("Anime", anime_style));
+    brand_spans.push(Span::styled(" / ", Style::default().fg(palette.border)));
+    brand_spans.push(Span::styled("Manga", manga_style));
+    let toggle_width = "Anime / Manga".len() as u16;
     if let Some(user) = view.username
-        && inner.width >= 68
+        && inner.width >= 82
     {
         brand_spans.push(Span::styled(
             format!("  @{user}"),
@@ -788,7 +812,7 @@ fn render_top_bar(
     let brand_w = if inner.width >= 58 {
         (brand_line.width() as u16)
             .saturating_add(2)
-            .min(inner.width / 3)
+            .min(inner.width / 2)
     } else {
         0
     };
@@ -839,6 +863,14 @@ fn render_top_bar(
     layout.filter_bar = filter_area;
 
     if brand_w > 0 {
+        if toggle_offset + toggle_width <= brand_area.width {
+            layout.media_toggle = Rect::new(
+                brand_area.x.saturating_add(toggle_offset),
+                brand_area.y,
+                toggle_width,
+                1,
+            );
+        }
         frame.render_widget(Paragraph::new(brand_line), brand_area);
     }
 
@@ -971,7 +1003,7 @@ fn render_sidebar(
         let hotkey = status.index() + 1;
         let count_str = view.counts[status.index()].to_string();
         let marker = if is_active { "▌" } else { " " };
-        let label = status.label();
+        let label = status.label_for(view.media_type);
 
         let prefix_width = MARKER_HOTKEY_SPACE_WIDTH + label.len();
         let pad = width.saturating_sub(prefix_width + count_str.len());
@@ -1022,7 +1054,7 @@ fn render_sidebar(
     frame.render_stateful_widget(List::new(list_items), lists_area, &mut list_state);
 
     if show_overview && middle_area.height >= 6 {
-        render_sidebar_overview(frame, middle_area, view.overview, palette);
+        render_sidebar_overview(frame, middle_area, view.overview, view.media_type, palette);
     }
 
     if logout_area.height > 0 {
@@ -1069,6 +1101,7 @@ fn render_sidebar_overview(
     frame: &mut Frame<'_>,
     area: Rect,
     overview: LibraryOverview,
+    media_type: MediaType,
     palette: ThemePalette,
 ) {
     let width = area.width as usize;
@@ -1099,7 +1132,10 @@ fn render_sidebar_overview(
                 .add_modifier(Modifier::BOLD),
         ),
         stat_row("Titles", overview.total_titles.to_string()),
-        stat_row("Episodes", overview.episodes_watched.to_string()),
+        stat_row(
+            media_type.progress_unit_plural(),
+            overview.episodes_watched.to_string(),
+        ),
         stat_row("Rated", overview.rated_count.to_string()),
         stat_row("Mean Score", mean_text),
     ];
@@ -1156,11 +1192,11 @@ fn render_tab_strip(
         let is_active = status == view.active_status;
         let count = view.counts[status.index()];
         match level {
-            0 => format!("{} {count}", status.label()),
-            1 if is_active => format!("{} {count}", status.label()),
-            1 => format!("{} {count}", compact_status_label(status)),
-            _ if is_active => status.label().to_owned(),
-            _ => compact_status_label(status).to_owned(),
+            0 => format!("{} {count}", status.label_for(view.media_type)),
+            1 if is_active => format!("{} {count}", status.label_for(view.media_type)),
+            1 => format!("{} {count}", compact_status_label(status, view.media_type)),
+            _ if is_active => status.label_for(view.media_type).to_owned(),
+            _ => compact_status_label(status, view.media_type).to_owned(),
         }
     };
 
@@ -1255,14 +1291,15 @@ fn render_tab_strip(
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-const fn compact_status_label(status: LibraryStatus) -> &'static str {
-    match status {
-        LibraryStatus::Watching => "Watch",
-        LibraryStatus::Planning => "Plan",
-        LibraryStatus::Completed => "Comp",
-        LibraryStatus::Dropped => "Drop",
-        LibraryStatus::Paused => "Paus",
-        LibraryStatus::Repeating => "Rep",
+const fn compact_status_label(status: LibraryStatus, media_type: MediaType) -> &'static str {
+    match (status, media_type) {
+        (LibraryStatus::Watching, MediaType::Anime) => "Watch",
+        (LibraryStatus::Watching, MediaType::Manga) => "Read",
+        (LibraryStatus::Planning, _) => "Plan",
+        (LibraryStatus::Completed, _) => "Comp",
+        (LibraryStatus::Dropped, _) => "Drop",
+        (LibraryStatus::Paused, _) => "Paus",
+        (LibraryStatus::Repeating, _) => "Rep",
     }
 }
 
@@ -1293,7 +1330,10 @@ fn render_anime_table(
     let title = if show_all_lists {
         format!(" All Lists • {count} ")
     } else {
-        format!(" {} • {count} ", view.active_status.label())
+        format!(
+            " {} • {count} ",
+            view.active_status.label_for(view.media_type)
+        )
     };
 
     let mut block = Block::bordered()
@@ -1336,7 +1376,10 @@ fn render_anime_table(
     if view.visible_items.is_empty() {
         let trimmed = view.filter_query.trim();
         let msg = if trimmed.is_empty() {
-            Cow::Borrowed("No anime in this list")
+            Cow::Borrowed(match view.media_type {
+                MediaType::Anime => "No anime in this list",
+                MediaType::Manga => "No manga in this list",
+            })
         } else {
             Cow::Owned(format!("No matches for '{trimmed}'"))
         };
@@ -1364,9 +1407,21 @@ fn render_anime_table(
         .fg(palette.muted)
         .add_modifier(Modifier::BOLD);
 
+    let release_col_header = match view.media_type {
+        MediaType::Anime => "Airing",
+        MediaType::Manga => "Status",
+    };
     let (header, widths): (Row<'_>, Vec<Constraint>) = match mode {
         TableLayoutMode::WideWithList => (
-            Row::new(["Title", "List", "Progress", "Rate", "Avg", "Airing"]).style(header_style),
+            Row::new([
+                "Title",
+                "List",
+                "Progress",
+                "Rate",
+                "Avg",
+                release_col_header,
+            ])
+            .style(header_style),
             vec![
                 Constraint::Min(20),
                 Constraint::Length(10),
@@ -1377,7 +1432,7 @@ fn render_anime_table(
             ],
         ),
         TableLayoutMode::Wide => (
-            Row::new(["Title", "Progress", "Rate", "Avg", "Airing"]).style(header_style),
+            Row::new(["Title", "Progress", "Rate", "Avg", release_col_header]).style(header_style),
             vec![
                 Constraint::Min(22),
                 Constraint::Length(12),
@@ -1451,12 +1506,12 @@ fn render_anime_table(
             palette,
         );
         let behind = item.episodes_behind(view.now_unix);
-        let progress = progress_cell(item, behind, is_selected_focused, palette);
+        let progress = Cell::from(format_table_progress(item));
         let rating_cell = rating_cell(item.entry.score, view.score_format, palette);
 
         let row = match mode {
             TableLayoutMode::WideWithList => {
-                let airing = airing_cell(item, behind, is_selected_focused, view.now_unix, palette);
+                let airing = airing_cell(item, behind, is_selected_focused, palette);
                 let avg = format_avg_score(item.average_score);
                 Row::new([
                     title_cell,
@@ -1469,7 +1524,7 @@ fn render_anime_table(
                 ])
             }
             TableLayoutMode::Wide => {
-                let airing = airing_cell(item, behind, is_selected_focused, view.now_unix, palette);
+                let airing = airing_cell(item, behind, is_selected_focused, palette);
                 let avg = format_avg_score(item.average_score);
                 Row::new([title_cell, progress, rating_cell, Cell::from(avg), airing])
             }
@@ -1591,44 +1646,13 @@ fn format_table_progress(item: &AnimeItem) -> String {
     }
 }
 
-fn progress_cell<'a>(
-    item: &AnimeItem,
-    behind: Option<NonZeroU32>,
-    is_selected_focused: bool,
-    palette: ThemePalette,
-) -> Cell<'a> {
-    let base = format_table_progress(item);
-    let Some(unwatched) = behind else {
-        return Cell::from(base);
-    };
-    let badge_style = if is_selected_focused {
-        Style::default().add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-            .fg(palette.accent)
-            .add_modifier(Modifier::BOLD)
-    };
-    Cell::from(Line::from(vec![
-        Span::raw(base),
-        Span::styled(format!(" +{unwatched}"), badge_style),
-    ]))
-}
-
 fn airing_cell<'a>(
     item: &AnimeItem,
     behind: Option<NonZeroU32>,
     is_selected_focused: bool,
-    now_unix: u64,
     palette: ThemePalette,
 ) -> Cell<'a> {
-    let has_countdown = item.is_releasing()
-        && item
-            .next_airing
-            .and_then(|n| n.countdown_display(now_unix))
-            .is_some();
-    if let Some(unwatched) = behind
-        && !has_countdown
-    {
+    if let Some(unwatched) = behind {
         let label = if unwatched.get() == 1 {
             Cow::Borrowed("1 ep behind")
         } else {
@@ -1742,6 +1766,7 @@ fn render_details_base(
         frame,
         info_area,
         item,
+        view.media_type,
         palette,
         spotlight_accent,
         view.description_scroll,
@@ -1806,6 +1831,7 @@ fn render_details_info(
     frame: &mut Frame<'_>,
     area: Rect,
     item: &AnimeItem,
+    media_type: MediaType,
     palette: ThemePalette,
     spotlight_accent: Color,
     description_scroll: u16,
@@ -1829,10 +1855,12 @@ fn render_details_info(
         .filter(|s| !s.is_empty())
         .map(|alt| Line::styled(alt, Style::default().fg(palette.muted)));
 
-    let progress_text = item.progress_display();
+    let progress_text = match media_type {
+        MediaType::Anime => item.progress_display(),
+        MediaType::Manga => item.progress_display().replacen("Ep ", "Ch ", 1),
+    };
     let release_status = item.release_status_display();
     let avg_score = format_avg_score(item.average_score);
-    let behind = item.episodes_behind(now_unix);
     let compact_info = area.width < 46;
     let sep = if compact_info { " · " } else { "  ·  " };
 
@@ -1843,35 +1871,11 @@ fn render_details_info(
             .fg(palette.text)
             .add_modifier(Modifier::BOLD),
     ));
-    if let Some(unwatched) = behind {
-        let behind_label: Cow<'static, str> = if area.width < 34 {
-            Cow::Owned(format!("+{unwatched} behind"))
-        } else if compact_info {
-            if unwatched.get() == 1 {
-                Cow::Borrowed("1 ep behind")
-            } else {
-                Cow::Owned(format!("{unwatched} eps behind"))
-            }
-        } else if unwatched.get() == 1 {
-            Cow::Borrowed("1 episode behind")
-        } else {
-            Cow::Owned(format!("{unwatched} episodes behind"))
-        };
-        stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
-        stats_spans.push(Span::styled(
-            behind_label,
-            Style::default()
-                .fg(spotlight_accent)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-    if !(compact_info && behind.is_some()) {
-        stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
-        stats_spans.push(Span::styled(
-            release_status.as_ref(),
-            Style::default().fg(palette.secondary),
-        ));
-    }
+    stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
+    stats_spans.push(Span::styled(
+        release_status.as_ref(),
+        Style::default().fg(palette.secondary),
+    ));
     if item.is_releasing()
         && let Some(next) = item.next_airing
         && let Some(countdown) = next.countdown_display(now_unix)
@@ -1890,6 +1894,10 @@ fn render_details_info(
             format!("{avg_score} avg")
         };
         stats_spans.push(Span::styled(avg_label, Style::default().fg(palette.muted)));
+    }
+    if item.notes.is_some() && (!compact_info || area.width >= 38) {
+        stats_spans.push(Span::styled(sep, Style::default().fg(palette.border)));
+        stats_spans.push(Span::styled("n Note", Style::default().fg(palette.muted)));
     }
     let stats_line = Line::from(stats_spans);
 
@@ -1923,25 +1931,14 @@ fn render_details_info(
         muted_style
     };
 
-    let controls_line = if area.width >= 54 {
+    let unit_short = media_type.progress_unit_short();
+    let status_label = item.entry.status.label_for(media_type);
+    let controls_line = if area.width >= 44 {
         Line::from(vec![
             Span::styled("-/+", key_style),
-            Span::styled(" Ep   ", label_style),
+            Span::styled(format!(" {unit_short}   "), label_style),
             Span::styled("a", key_style),
-            Span::styled(format!(" {}   ", item.entry.status.label()), label_style),
-            Span::styled("r", key_style),
-            Span::styled(format!(" {rate_text}   "), label_style),
-            Span::styled("v", web_key_style),
-            Span::styled(" AniList   ", web_lbl_style),
-            Span::styled("V", web_key_style),
-            Span::styled(" Copy", web_lbl_style),
-        ])
-    } else if area.width >= 44 {
-        Line::from(vec![
-            Span::styled("-/+", key_style),
-            Span::styled(" Ep   ", label_style),
-            Span::styled("a", key_style),
-            Span::styled(format!(" {}   ", item.entry.status.label()), label_style),
+            Span::styled(format!(" {status_label}   "), label_style),
             Span::styled("r", key_style),
             Span::styled(format!(" {rate_text}   "), label_style),
             Span::styled("v", web_key_style),
@@ -1950,7 +1947,7 @@ fn render_details_info(
     } else if area.width >= 32 {
         Line::from(vec![
             Span::styled("-/+", key_style),
-            Span::styled(" Ep  ", label_style),
+            Span::styled(format!(" {unit_short}  "), label_style),
             Span::styled("a", key_style),
             Span::styled(" Move  ", label_style),
             Span::styled("r", key_style),
@@ -1961,7 +1958,7 @@ fn render_details_info(
     } else {
         Line::from(vec![
             Span::styled("-/+", key_style),
-            Span::styled(" Ep ", label_style),
+            Span::styled(format!(" {unit_short} "), label_style),
             Span::styled("a", key_style),
             Span::styled(" List ", label_style),
             Span::styled("r", key_style),
@@ -2004,7 +2001,9 @@ fn render_details_info(
             frame,
             desc_area,
             &item.description_text,
+            item.notes.as_deref(),
             palette,
+            spotlight_accent,
             description_scroll,
         );
     } else if area.height >= 4 {
@@ -2024,7 +2023,9 @@ fn render_details_info(
                 frame,
                 desc_area,
                 &item.description_text,
+                item.notes.as_deref(),
                 palette,
+                spotlight_accent,
                 description_scroll,
             );
         }
@@ -2038,18 +2039,62 @@ fn render_details_info(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "renders optional personal note above synopsis with scroll and accent"
+)]
 fn render_description(
     frame: &mut Frame<'_>,
     area: Rect,
     description: &str,
+    notes: Option<&str>,
     palette: ThemePalette,
+    accent: Color,
     scroll: u16,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let para = Paragraph::new(description)
-        .style(Style::default().fg(palette.text))
+    let Some(note) = notes.filter(|n| !n.trim().is_empty()) else {
+        let para = Paragraph::new(description)
+            .style(Style::default().fg(palette.text))
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0));
+        frame.render_widget(para, area);
+        return;
+    };
+
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    for (idx, line) in note.lines().enumerate() {
+        if idx == 0 {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "Note: ",
+                    Style::default().fg(accent).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    line,
+                    Style::default()
+                        .fg(palette.text)
+                        .add_modifier(Modifier::ITALIC),
+                ),
+            ]));
+        } else {
+            lines.push(Line::styled(
+                format!("      {line}"),
+                Style::default()
+                    .fg(palette.text)
+                    .add_modifier(Modifier::ITALIC),
+            ));
+        }
+    }
+    if !description.is_empty() {
+        lines.push(Line::raw(""));
+        for line in description.lines() {
+            lines.push(Line::styled(line, Style::default().fg(palette.text)));
+        }
+    }
+    let para = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
         .scroll((scroll, 0));
     frame.render_widget(para, area);
@@ -2160,41 +2205,53 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
             area,
         );
     } else {
-        let hint = if view.filter_active {
+        let hint: Cow<'static, str> = if view.filter_active {
             if area.width >= 64 {
-                FILTER_FOOTER_HINT
+                Cow::Borrowed(FILTER_FOOTER_HINT)
             } else {
-                "Search: Type  Ctrl+A Scope  Enter/Esc"
+                Cow::Borrowed("Search: Type  Ctrl+A Scope  Enter/Esc")
             }
         } else {
+            let unit = view.media_type.progress_unit_short();
+            let other_media = view.media_type.toggle().label();
             match view.focus {
                 FocusPane::Sidebar => {
                     if area.width >= 82 {
-                        SIDEBAR_FOOTER_HINT
+                        Cow::Borrowed(SIDEBAR_FOOTER_HINT)
                     } else if area.width >= 48 {
-                        "h/l Tab  Enter Open  1-6 List  ? Help  q Quit"
+                        Cow::Borrowed("h/l Tab  Enter Open  1-6 List  ? Help  q Quit")
                     } else {
-                        "h/l Tab  Enter  1-6  ? Help  q Quit"
+                        Cow::Borrowed("h/l Tab  Enter  1-6  ? Help  q Quit")
                     }
                 }
                 FocusPane::Table => {
-                    if area.width >= 90 {
-                        TABLE_FOOTER_HINT
+                    if area.width >= 100 {
+                        Cow::Owned(format!(
+                            "1-6 List   m {other_media}   s Sort   j/k Move   +/- {unit}   a Move   n Note   v Web   V Copy   R Sync   ? Help   q Quit"
+                        ))
+                    } else if area.width >= 90 {
+                        Cow::Borrowed(TABLE_FOOTER_HINT)
                     } else if area.width >= 60 {
-                        "1-6 List  s Sort  +/- Ep  a Move  r Rate  ? Help  q Quit"
+                        Cow::Owned(format!(
+                            "1-6 List  s Sort  +/- {unit}  a Move  n Note  ? Help  q Quit"
+                        ))
                     } else if area.width >= 50 {
-                        "1-6 List  +/- Ep  a Move  r Rate  ? Help  q Quit"
+                        Cow::Owned(format!(
+                            "1-6 List  +/- {unit}  a Move  n Note  ? Help  q Quit"
+                        ))
                     } else {
-                        "1-6  +/-  a  r  s  ? Help  q Quit"
+                        Cow::Borrowed("1-6  +/-  a  n  s  ? Help  q Quit")
                     }
                 }
                 FocusPane::Details => {
                     if area.width >= 80 {
-                        DETAILS_FOOTER_HINT
+                        Cow::Borrowed(DETAILS_FOOTER_HINT)
                     } else if area.width >= 52 {
-                        "j/k Scroll  +/- Ep  a Move  r Rate  ? Help  q Quit"
+                        Cow::Owned(format!(
+                            "j/k Scroll  +/- {unit}  a Move  n Note  ? Help  q Quit"
+                        ))
                     } else {
-                        "j/k Scroll  +/-  a  r  Tab  q Quit"
+                        Cow::Borrowed("j/k Scroll  +/-  a  n  Tab  q Quit")
                     }
                 }
             }
@@ -2220,9 +2277,12 @@ struct ModalContext<'a> {
     theme_name: &'a str,
     rating_input: &'a str,
     rating_input_error: Option<&'a str>,
+    notes_input: &'a str,
+    selected_title: Option<&'a str>,
     sort_field: SortField,
     sort_direction: SortDirection,
     adaptive_cover_accent: bool,
+    media_type: MediaType,
 }
 
 fn render_modal(
@@ -2240,13 +2300,24 @@ fn render_modal(
     match modal {
         ActiveModal::None => {}
         ActiveModal::StatusPicker { selected } => {
-            render_status_picker_modal(frame, root, *selected, palette, ctx.status, layout);
+            render_status_picker_modal(
+                frame,
+                root,
+                *selected,
+                palette,
+                ctx.status,
+                ctx.media_type,
+                layout,
+            );
         }
         ActiveModal::RatingPicker { selected } => {
             render_rating_picker_modal(frame, root, *selected, palette, ctx, layout);
         }
         ActiveModal::SortPicker { selected } => {
             render_sort_picker_modal(frame, root, *selected, palette, ctx, layout);
+        }
+        ActiveModal::NotesEditor => {
+            render_notes_editor_modal(frame, root, palette, ctx, layout);
         }
         ActiveModal::Help => {
             render_help_modal(frame, root, palette, ctx, layout);
@@ -2328,6 +2399,7 @@ fn render_status_picker_modal(
     selected: usize,
     palette: ThemePalette,
     current_status: Option<LibraryStatus>,
+    media_type: MediaType,
     layout: &mut LayoutRegions,
 ) {
     let popup = centered_rect(root, 40, 12);
@@ -2364,7 +2436,12 @@ fn render_status_picker_modal(
     for (idx, status) in LibraryStatus::ALL.into_iter().enumerate() {
         let is_sel = idx == selected_idx;
         let is_cur = current_status == Some(status);
-        items.push(modal_option_item(status.label(), is_sel, is_cur, palette));
+        items.push(modal_option_item(
+            status.label_for(media_type),
+            is_sel,
+            is_cur,
+            palette,
+        ));
     }
 
     let remove_sel = selected_idx == 6;
@@ -2644,6 +2721,119 @@ fn render_numeric_rating_modal(
     }
 }
 
+fn render_notes_editor_modal(
+    frame: &mut Frame<'_>,
+    root: Rect,
+    palette: ThemePalette,
+    ctx: &ModalContext<'_>,
+    layout: &mut LayoutRegions,
+) {
+    let popup = centered_rect(root, 66, 14);
+    layout.modal_popup = popup;
+    frame.render_widget(Clear, popup);
+
+    let title_text = match ctx.selected_title {
+        Some(title) => {
+            let max_chars = usize::from(popup.width).saturating_sub(14);
+            let truncated = if title.chars().count() > max_chars && max_chars > 1 {
+                let mut s: String = title.chars().take(max_chars - 1).collect();
+                s.push('…');
+                s
+            } else {
+                title.to_owned()
+            };
+            format!(" Note · {truncated} ")
+        }
+        None => " Note ".to_owned(),
+    };
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .padding(Padding::horizontal(1))
+        .title(Line::styled(
+            title_text,
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(palette.accent))
+        .style(Style::default().bg(palette.surface).fg(palette.text));
+
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let [input_area, meta_area, hint_area] = if inner.height >= 4 {
+        Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(inner)
+    } else if inner.height >= 2 {
+        let [top, bottom] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+        [top, Rect::default(), bottom]
+    } else {
+        [inner, Rect::default(), Rect::default()]
+    };
+
+    let cursor = Span::styled("▏", Style::default().fg(palette.accent));
+    let lines: Vec<Line<'_>> = if ctx.notes_input.is_empty() {
+        vec![Line::from(vec![
+            cursor,
+            Span::styled(
+                "Write a personal note for AniList...",
+                Style::default().fg(palette.muted),
+            ),
+        ])]
+    } else {
+        let raw_lines: Vec<&str> = ctx.notes_input.split('\n').collect();
+        let last_idx = raw_lines.len().saturating_sub(1);
+        raw_lines
+            .into_iter()
+            .enumerate()
+            .map(|(idx, segment)| {
+                let mut spans = vec![Span::styled(segment, Style::default().fg(palette.text))];
+                if idx == last_idx {
+                    spans.push(cursor.clone());
+                }
+                Line::from(spans)
+            })
+            .collect()
+    };
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), input_area);
+
+    if meta_area.height > 0 {
+        let char_count = ctx.notes_input.chars().count();
+        let label = if char_count == 1 {
+            "1 char".to_owned()
+        } else {
+            format!("{char_count} chars")
+        };
+        frame.render_widget(
+            Paragraph::new(Line::styled(label, Style::default().fg(palette.muted))),
+            meta_area,
+        );
+    }
+
+    if hint_area.height > 0 {
+        let hint = if hint_area.width >= 60 {
+            "Enter Save   Shift+Enter Newline   Ctrl+D Clear   Esc Cancel"
+        } else {
+            "Enter Save  Ctrl+D Clear  Esc"
+        };
+        frame.render_widget(
+            Paragraph::new(Line::styled(hint, Style::default().fg(palette.muted)))
+                .alignment(Alignment::Center),
+            hint_area,
+        );
+    }
+}
+
 fn render_help_modal(
     frame: &mut Frame<'_>,
     root: Rect,
@@ -2651,7 +2841,7 @@ fn render_help_modal(
     ctx: &ModalContext<'_>,
     layout: &mut LayoutRegions,
 ) {
-    let popup = centered_rect(root, 70, 25);
+    let popup = centered_rect(root, 70, 27);
     layout.modal_popup = popup;
     frame.render_widget(Clear, popup);
 
@@ -2729,6 +2919,7 @@ fn render_help_modal(
         Line::styled("Navigation", section_style),
         help_row("Tab, h, l", "Switch focus between workspace and lists"),
         help_row("1 - 6", "Jump to a library collection"),
+        help_row("m", "Switch between Anime and Manga"),
         help_row("j, k, ↑, ↓", "Move cursor or scroll spotlight"),
         help_row("J, K, PgUp, PgDn", "Scroll anime synopsis"),
         help_row("g, G, Enter", "Jump to top or bottom, confirm"),
@@ -2742,8 +2933,9 @@ fn render_help_modal(
         help_row("+ / i and - / d", "Increment or decrement episodes"),
         help_row("a", "Move to collection or remove"),
         help_row("r", "Rate anime or clear rating"),
+        help_row("n", "Add or edit personal note"),
         help_row("v / V", "Open AniList in browser, copy link"),
-        help_row("?, q, Ctrl+C", "Toggle help, Quit"),
+        help_row("?, q / Ctrl+C", "Toggle help, Quit"),
     ];
 
     let [body_area, hint_area] = if inner.height >= 4 {
@@ -2953,6 +3145,7 @@ mod tests {
         let view = LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            media_type: MediaType::Anime,
             username: Some("nkaet"),
             counts: [2, 5, 10, 1, 0, 0],
             overview: LibraryOverview {
@@ -3061,6 +3254,7 @@ mod tests {
         let view = LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            media_type: MediaType::Anime,
             username: Some("nkaet"),
             counts: [1, 3, 7, 0, 0, 0],
             overview: LibraryOverview {
@@ -3130,6 +3324,7 @@ mod tests {
         let empty_view = LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            media_type: MediaType::Anime,
             username: None,
             counts: [0; 6],
             overview: LibraryOverview {
@@ -3217,9 +3412,12 @@ mod tests {
             theme_name: "anilist",
             rating_input: "",
             rating_input_error: None,
+            notes_input: "",
+            selected_title: None,
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            media_type: MediaType::Anime,
         };
 
         terminal
@@ -3251,9 +3449,12 @@ mod tests {
             theme_name: "anilist",
             rating_input: "",
             rating_input_error: None,
+            notes_input: "",
+            selected_title: None,
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            media_type: MediaType::Anime,
         };
 
         terminal
@@ -3287,9 +3488,12 @@ mod tests {
             theme_name: "anilist",
             rating_input: "9.8",
             rating_input_error: None,
+            notes_input: "",
+            selected_title: None,
             sort_field: SortField::Score,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            media_type: MediaType::Anime,
         };
         terminal
             .draw(|f| {
@@ -3371,6 +3575,7 @@ mod tests {
             let view = LibraryView {
                 palette,
                 spotlight_accent: palette.accent,
+                media_type: MediaType::Anime,
                 username: None,
                 counts: [0; 6],
                 overview: LibraryOverview {
@@ -3540,6 +3745,7 @@ mod tests {
             let lib_view = LibraryView {
                 palette,
                 spotlight_accent: palette.accent,
+                media_type: MediaType::Anime,
                 username: None,
                 counts: [1, 0, 0, 0, 0, 0],
                 overview: LibraryOverview {
@@ -3577,9 +3783,12 @@ mod tests {
                 theme_name: "anilist",
                 rating_input: "",
                 rating_input_error: None,
+                notes_input: "",
+                selected_title: None,
                 sort_field: SortField::Updated,
                 sort_direction: SortDirection::Desc,
                 adaptive_cover_accent: true,
+                media_type: MediaType::Anime,
             };
             let mut table_offset = 0;
             terminal
@@ -3784,6 +3993,7 @@ mod tests {
         let view = LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            media_type: MediaType::Anime,
             username: Some("nkaet"),
             counts: [4, 0, 0, 0, 0, 0],
             overview: LibraryOverview {
@@ -3829,10 +4039,14 @@ mod tests {
             })
             .unwrap();
         let wide_buf = buffer_to_string(terminal.backend());
-        assert!(wide_buf.contains("1 episode behind"));
+        assert!(!wide_buf.contains("1 episode behind"));
         assert!(wide_buf.contains("Ep 23 in 1d"));
-        assert!(wide_buf.contains("21 / 26 +1"));
-        assert!(wide_buf.contains("7 / 12 +3"));
+        assert!(wide_buf.contains("1 ep behind"));
+        assert!(wide_buf.contains("3 eps behind"));
+        assert!(wide_buf.contains("21 / 26"));
+        assert!(!wide_buf.contains("21 / 26 +1"));
+        assert!(wide_buf.contains("7 / 12"));
+        assert!(!wide_buf.contains("7 / 12 +3"));
         assert!(wide_buf.contains("Releasing"));
         assert!(wide_buf.contains("Unwatched"));
         // Finished row has no "+N" or "behind" badge.
@@ -3904,7 +4118,8 @@ mod tests {
             })
             .unwrap();
         let narrow_buf = buffer_to_string(narrow_term.backend());
-        assert!(narrow_buf.contains("21 / 26 +1"));
+        assert!(narrow_buf.contains("21 / 26"));
+        assert!(!narrow_buf.contains("21 / 26 +1"));
         assert!(narrow_buf.contains("Ep 23 in 1d"));
 
         // Releasing anime without an upcoming countdown falls back to "3 eps behind" in Airing.
@@ -3961,6 +4176,7 @@ mod tests {
             let view = LibraryView {
                 palette,
                 spotlight_accent: palette.accent,
+                media_type: MediaType::Anime,
                 username: Some("nkaet"),
                 counts: [1, 0, 0, 0, 0, 0],
                 overview: LibraryOverview {
@@ -4063,6 +4279,7 @@ mod tests {
             let view = LibraryView {
                 palette,
                 spotlight_accent: palette.accent,
+                media_type: MediaType::Anime,
                 username: Some("nkaet"),
                 counts: [1, 0, 0, 0, 0, 0],
                 overview: LibraryOverview {
@@ -4150,6 +4367,7 @@ mod tests {
             LibraryView {
                 palette,
                 spotlight_accent: palette.accent,
+                media_type: MediaType::Anime,
                 username: Some("nkaet"),
                 counts: [visible.len(), 0, 0, 0, 0, 0],
                 overview: LibraryOverview {
@@ -4718,9 +4936,12 @@ mod tests {
             theme_name: "anilist",
             rating_input: "",
             rating_input_error: None,
+            notes_input: "",
+            selected_title: None,
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: false,
+            media_type: MediaType::Anime,
         };
         terminal
             .draw(|f| {
@@ -4742,5 +4963,192 @@ mod tests {
         assert!(buf.contains("PgDn  "));
         assert!(buf.contains("- / d  "));
         assert!(buf.contains("t Theme   s Rating   Esc / ? Close"));
+    }
+
+    #[test]
+    fn manga_mode_renders_manga_pill_reading_chapters_and_status_column() {
+        let palette = ThemePalette::from_name("anilist");
+        let item = make_item(
+            30002,
+            "Berserk",
+            None,
+            LibraryStatus::Watching,
+            120,
+            Some(376),
+            None,
+        );
+        let items = [&item];
+        let view = LibraryView {
+            palette,
+            spotlight_accent: palette.accent,
+            media_type: MediaType::Manga,
+            username: Some("alice"),
+            counts: [1, 0, 0, 0, 0, 0],
+            overview: LibraryOverview {
+                total_titles: 1,
+                episodes_watched: 120,
+                rated_count: 1,
+                mean_avg_score: Some(94),
+                unwatched_episodes: 0,
+            },
+            active_status: LibraryStatus::Watching,
+            focus: &FocusPane::Table,
+            sidebar_index: 0,
+            table_selected: 0,
+            filter_query: "",
+            filter_active: false,
+            filter_scope: &FilterScope::CurrentList,
+            sort_field: SortField::Updated,
+            sort_direction: SortDirection::Desc,
+            description_scroll: 0,
+            syncing: false,
+            sync_tick: 0,
+            rate_limit: RateLimitInfo::default(),
+            score_format: ScoreFormat::Point10Decimal,
+            toast: None,
+            now_unix: 1_700_000_000,
+            visible_items: VisibleItems::Slice(&items),
+            selected_item: Some(&item),
+        };
+
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        let mut table_offset = 0;
+        let mut layout = LayoutRegions::default();
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_library_base(f, area, &view, &mut table_offset, &mut layout);
+            })
+            .unwrap();
+
+        let rendered = buffer_to_string(terminal.backend());
+        assert!(rendered.contains("Anime / Manga"));
+        assert!(rendered.contains("Reading"));
+        assert!(rendered.contains("Ch 120 / 376"));
+        assert!(rendered.contains("Chapters"));
+        assert!(rendered.contains("Status"));
+        assert_ne!(layout.media_toggle, Rect::default());
+    }
+
+    #[test]
+    fn notes_render_in_spotlight_and_notes_editor_modal() {
+        let palette = ThemePalette::from_name("anilist");
+        let item = make_item(
+            1,
+            "Frieren: Beyond Journey's End",
+            None,
+            LibraryStatus::Watching,
+            14,
+            Some(28),
+            None,
+        )
+        .with_notes(Some("Rewatch ep 10 before S2".to_owned()));
+        let items = [&item];
+        let view = LibraryView {
+            palette,
+            spotlight_accent: palette.accent,
+            media_type: MediaType::Anime,
+            username: Some("alice"),
+            counts: [1, 0, 0, 0, 0, 0],
+            overview: LibraryOverview {
+                total_titles: 1,
+                episodes_watched: 14,
+                rated_count: 1,
+                mean_avg_score: Some(91),
+                unwatched_episodes: 0,
+            },
+            active_status: LibraryStatus::Watching,
+            focus: &FocusPane::Table,
+            sidebar_index: 0,
+            table_selected: 0,
+            filter_query: "",
+            filter_active: false,
+            filter_scope: &FilterScope::CurrentList,
+            sort_field: SortField::Updated,
+            sort_direction: SortDirection::Desc,
+            description_scroll: 0,
+            syncing: false,
+            sync_tick: 0,
+            rate_limit: RateLimitInfo::default(),
+            score_format: ScoreFormat::Point10Decimal,
+            toast: None,
+            now_unix: 1_700_000_000,
+            visible_items: VisibleItems::Slice(&items),
+            selected_item: Some(&item),
+        };
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        let mut table_offset = 0;
+        let mut layout = LayoutRegions::default();
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_library_base(f, area, &view, &mut table_offset, &mut layout);
+            })
+            .unwrap();
+        let spotlight = buffer_to_string(terminal.backend());
+        assert!(spotlight.contains("Note: Rewatch ep 10 before S2"));
+        assert!(spotlight.contains("91% avg  ·  n Note"));
+        assert!(!spotlight.contains("✎"));
+        let footer_row = spotlight.lines().last().expect("footer row");
+        assert!(footer_row.contains("n Note"));
+        assert!(!footer_row.contains("r Rate"));
+
+        let item_without_note = item.clone().with_notes(None);
+        let items_without_note = [&item_without_note];
+        let view_without_note = LibraryView {
+            visible_items: VisibleItems::Slice(&items_without_note),
+            selected_item: Some(&item_without_note),
+            ..view
+        };
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_library_base(f, area, &view_without_note, &mut table_offset, &mut layout);
+            })
+            .unwrap();
+        let without_note_buf = buffer_to_string(terminal.backend());
+        assert!(!without_note_buf.contains("91% avg  ·  n Note"));
+        assert!(!without_note_buf.contains("✎"));
+
+        let modal_ctx = ModalContext {
+            status: Some(LibraryStatus::Watching),
+            score: None,
+            score_format: ScoreFormat::Point10Decimal,
+            score_pref: ScoreFormatPreference::Auto,
+            api_score_format: None,
+            theme_name: "anilist",
+            rating_input: "",
+            rating_input_error: None,
+            notes_input: "Line 1\nLine 2 日本語",
+            selected_title: Some("Frieren: Beyond Journey's End"),
+            sort_field: SortField::Updated,
+            sort_direction: SortDirection::Desc,
+            adaptive_cover_accent: true,
+            media_type: MediaType::Anime,
+        };
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                fill_background(f, area, palette);
+                render_modal(
+                    f,
+                    area,
+                    &ActiveModal::NotesEditor,
+                    palette,
+                    &modal_ctx,
+                    &mut layout,
+                );
+            })
+            .unwrap();
+        let modal_buf = buffer_to_string(terminal.backend());
+        assert!(modal_buf.contains("Note · Frieren"));
+        assert!(modal_buf.contains("Line 1"));
+        assert!(modal_buf.contains("Line 2 "));
+        assert!(modal_buf.contains('日') && modal_buf.contains('本') && modal_buf.contains('語'));
+        assert!(modal_buf.contains("Enter Save"));
     }
 }

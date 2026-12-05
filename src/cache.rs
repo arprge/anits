@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::domain::{LibraryCollection, MediaId};
+use crate::domain::{LibraryCollection, MediaId, MediaType};
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
 pub const BINARY_SNAPSHOT_MAGIC: &[u8; 8] = b"ANITSRK2";
 pub const BINARY_SNAPSHOT_HEADER_LEN: usize = 32;
 pub const SNAPSHOT_FLAG_RAW: u32 = 0;
@@ -96,13 +96,35 @@ pub fn sanitize_username(username: &str) -> String {
 }
 
 #[must_use]
+pub fn snapshot_path_for(cache_dir: &Path, username: &str, media_type: MediaType) -> PathBuf {
+    let user = sanitize_username(username);
+    match media_type {
+        MediaType::Anime => cache_dir.join(format!("library_{user}.json")),
+        MediaType::Manga => cache_dir.join(format!("library_{user}_manga.json")),
+    }
+}
+
+#[must_use]
+pub fn binary_snapshot_path_for(
+    cache_dir: &Path,
+    username: &str,
+    media_type: MediaType,
+) -> PathBuf {
+    let user = sanitize_username(username);
+    match media_type {
+        MediaType::Anime => cache_dir.join(format!("library_{user}.rkyv")),
+        MediaType::Manga => cache_dir.join(format!("library_{user}_manga.rkyv")),
+    }
+}
+
+#[must_use]
 pub fn snapshot_path(cache_dir: &Path, username: &str) -> PathBuf {
-    cache_dir.join(format!("library_{}.json", sanitize_username(username)))
+    snapshot_path_for(cache_dir, username, MediaType::Anime)
 }
 
 #[must_use]
 pub fn binary_snapshot_path(cache_dir: &Path, username: &str) -> PathBuf {
-    cache_dir.join(format!("library_{}.rkyv", sanitize_username(username)))
+    binary_snapshot_path_for(cache_dir, username, MediaType::Anime)
 }
 
 /// Encodes `snapshot` into the 32-byte-aligned `ANITSRK2` binary format.
@@ -204,15 +226,23 @@ fn access_verified_snapshot<'a>(
     Some(archived)
 }
 
-fn load_binary_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapshot> {
-    let path = binary_snapshot_path(cache_dir, username);
+fn load_binary_snapshot_for(
+    cache_dir: &Path,
+    username: &str,
+    media_type: MediaType,
+) -> Option<LibrarySnapshot> {
+    let path = binary_snapshot_path_for(cache_dir, username, media_type);
     let buf = read_aligned_binary_archive(&path)?;
     let archived = access_verified_snapshot(&buf, username)?;
     rkyv::deserialize::<LibrarySnapshot, rkyv::rancor::Error>(archived).ok()
 }
 
-fn load_json_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapshot> {
-    let path = snapshot_path(cache_dir, username);
+fn load_json_snapshot_for(
+    cache_dir: &Path,
+    username: &str,
+    media_type: MediaType,
+) -> Option<LibrarySnapshot> {
+    let path = snapshot_path_for(cache_dir, username, media_type);
     let bytes = std::fs::read(path).ok()?;
     let mut snap: LibrarySnapshot = serde_json::from_slice(&bytes).ok()?;
     if snap.version != SNAPSHOT_SCHEMA_VERSION
@@ -227,17 +257,43 @@ fn load_json_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapsho
 /// Validates `.rkyv` header + `archived.username` via `rkyv::access` without deserializing
 /// `LibraryCollection` or rebuilding search indexes, returning `Some(is_fresh)` when valid.
 #[must_use]
+pub fn peek_snapshot_freshness_for(
+    cache_dir: &Path,
+    username: &str,
+    media_type: MediaType,
+    now_unix: u64,
+    window_secs: u64,
+) -> Option<bool> {
+    let path = binary_snapshot_path_for(cache_dir, username, media_type);
+    let buf = read_aligned_binary_archive(&path)?;
+    let archived = access_verified_snapshot(&buf, username)?;
+    let saved_at = archived.saved_at_unix.to_native();
+    Some(now_unix >= saved_at && (now_unix - saved_at) < window_secs)
+}
+
+/// Validates `.rkyv` header + `archived.username` via `rkyv::access` without deserializing
+/// `LibraryCollection` or rebuilding search indexes, returning `Some(is_fresh)` when valid.
+#[must_use]
 pub fn peek_snapshot_freshness(
     cache_dir: &Path,
     username: &str,
     now_unix: u64,
     window_secs: u64,
 ) -> Option<bool> {
-    let path = binary_snapshot_path(cache_dir, username);
-    let buf = read_aligned_binary_archive(&path)?;
-    let archived = access_verified_snapshot(&buf, username)?;
-    let saved_at = archived.saved_at_unix.to_native();
-    Some(now_unix >= saved_at && (now_unix - saved_at) < window_secs)
+    peek_snapshot_freshness_for(cache_dir, username, MediaType::Anime, now_unix, window_secs)
+}
+
+/// Returns `None` if the snapshot is missing, unreadable, corrupt, has a mismatched schema
+/// version, or belongs to a different username. Prefers `.rkyv` (skipping index rebuild) and
+/// falls back seamlessly to legacy `.json` snapshots.
+#[must_use]
+pub fn load_library_snapshot_for(
+    cache_dir: &Path,
+    username: &str,
+    media_type: MediaType,
+) -> Option<LibrarySnapshot> {
+    load_binary_snapshot_for(cache_dir, username, media_type)
+        .or_else(|| load_json_snapshot_for(cache_dir, username, media_type))
 }
 
 /// Returns `None` if the snapshot is missing, unreadable, corrupt, has a mismatched schema
@@ -245,7 +301,23 @@ pub fn peek_snapshot_freshness(
 /// falls back seamlessly to legacy `.json` snapshots.
 #[must_use]
 pub fn load_library_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapshot> {
-    load_binary_snapshot(cache_dir, username).or_else(|| load_json_snapshot(cache_dir, username))
+    load_library_snapshot_for(cache_dir, username, MediaType::Anime)
+}
+
+pub async fn save_library_snapshot_for(
+    cache_dir: PathBuf,
+    username: String,
+    media_type: MediaType,
+    library: LibraryCollection,
+) -> Result<(), CacheError> {
+    save_library_snapshot_with_mode_for(
+        cache_dir,
+        username,
+        media_type,
+        library,
+        SnapshotMode::default(),
+    )
+    .await
 }
 
 pub async fn save_library_snapshot(
@@ -253,12 +325,13 @@ pub async fn save_library_snapshot(
     username: String,
     library: LibraryCollection,
 ) -> Result<(), CacheError> {
-    save_library_snapshot_with_mode(cache_dir, username, library, SnapshotMode::default()).await
+    save_library_snapshot_for(cache_dir, username, MediaType::Anime, library).await
 }
 
-pub async fn save_library_snapshot_with_mode(
+pub async fn save_library_snapshot_with_mode_for(
     cache_dir: PathBuf,
     username: String,
+    media_type: MediaType,
     library: LibraryCollection,
     mode: SnapshotMode,
 ) -> Result<(), CacheError> {
@@ -269,8 +342,8 @@ pub async fn save_library_snapshot_with_mode(
             source,
         })?;
 
-    let dest = binary_snapshot_path(&cache_dir, &username);
-    let legacy_json = snapshot_path(&cache_dir, &username);
+    let dest = binary_snapshot_path_for(&cache_dir, &username, media_type);
+    let legacy_json = snapshot_path_for(&cache_dir, &username, media_type);
     let saved_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -281,16 +354,34 @@ pub async fn save_library_snapshot_with_mode(
         library,
     };
 
+    let prefix = match media_type {
+        MediaType::Anime => "library",
+        MediaType::Manga => "library_manga",
+    };
     let bytes =
         tokio::task::spawn_blocking(move || encode_binary_snapshot(&snapshot, mode)).await??;
-    write_file_atomic(&cache_dir, &dest, "library", &bytes).await?;
+    write_file_atomic(&cache_dir, &dest, prefix, &bytes).await?;
     let _ = tokio::fs::remove_file(legacy_json).await;
     Ok(())
 }
 
+pub async fn save_library_snapshot_with_mode(
+    cache_dir: PathBuf,
+    username: String,
+    library: LibraryCollection,
+    mode: SnapshotMode,
+) -> Result<(), CacheError> {
+    save_library_snapshot_with_mode_for(cache_dir, username, MediaType::Anime, library, mode).await
+}
+
+pub fn remove_library_snapshot_for(cache_dir: &Path, username: &str, media_type: MediaType) {
+    let _ = std::fs::remove_file(binary_snapshot_path_for(cache_dir, username, media_type));
+    let _ = std::fs::remove_file(snapshot_path_for(cache_dir, username, media_type));
+}
+
 pub fn remove_library_snapshot(cache_dir: &Path, username: &str) {
-    let _ = std::fs::remove_file(binary_snapshot_path(cache_dir, username));
-    let _ = std::fs::remove_file(snapshot_path(cache_dir, username));
+    remove_library_snapshot_for(cache_dir, username, MediaType::Anime);
+    remove_library_snapshot_for(cache_dir, username, MediaType::Manga);
 }
 
 pub struct CoverLoaded {
@@ -1348,5 +1439,48 @@ mod tests {
         assert_eq!(cache.get_accent(id1), Some([240, 120, 40]));
         assert_eq!(cache.get_accent(id2), None);
         assert_eq!(cache.get_accent(id3), Some([80, 160, 220]));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn media_scoped_snapshots_isolate_anime_and_manga_and_logout_removes_both() {
+        let dir = unique_temp_dir("media_snapshots");
+        let anime_lib = sample_library();
+        let mut manga_lib = sample_library();
+        manga_lib.items_for_mut(crate::domain::LibraryStatus::Watching)[0].title =
+            "Berserk".to_owned();
+
+        save_library_snapshot_for(dir.clone(), "alice".to_owned(), MediaType::Anime, anime_lib)
+            .await
+            .expect("save anime");
+        save_library_snapshot_for(dir.clone(), "alice".to_owned(), MediaType::Manga, manga_lib)
+            .await
+            .expect("save manga");
+
+        assert!(binary_snapshot_path_for(&dir, "alice", MediaType::Anime).exists());
+        assert!(binary_snapshot_path_for(&dir, "alice", MediaType::Manga).exists());
+
+        let loaded_anime =
+            load_library_snapshot_for(&dir, "alice", MediaType::Anime).expect("load anime");
+        let loaded_manga =
+            load_library_snapshot_for(&dir, "alice", MediaType::Manga).expect("load manga");
+        assert_eq!(
+            loaded_anime
+                .library
+                .items_for(crate::domain::LibraryStatus::Watching)[0]
+                .title,
+            "Frieren: Beyond Journey's End"
+        );
+        assert_eq!(
+            loaded_manga
+                .library
+                .items_for(crate::domain::LibraryStatus::Watching)[0]
+                .title,
+            "Berserk"
+        );
+
+        remove_library_snapshot(&dir, "alice");
+        assert!(!binary_snapshot_path_for(&dir, "alice", MediaType::Anime).exists());
+        assert!(!binary_snapshot_path_for(&dir, "alice", MediaType::Manga).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

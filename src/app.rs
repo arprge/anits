@@ -1,6 +1,7 @@
 //! Application state machine, optimistic mutation reconciliation, and async event loop.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::current_unix_secs;
@@ -20,8 +21,9 @@ use tokio::sync::mpsc;
 
 use crate::api::{AnilistClient, AnilistError, RateLimitInfo};
 use crate::cache::{
-    CoverCache, CoverLoaded, CoverLoader, cover_filename, load_library_snapshot, prune_cover_cache,
-    remove_library_snapshot, save_library_snapshot,
+    CoverCache, CoverLoaded, CoverLoader, cover_filename, load_library_snapshot_for,
+    peek_snapshot_freshness_for, prune_cover_cache, remove_library_snapshot,
+    save_library_snapshot_for,
 };
 use crate::config::{
     ANILIST_OAUTH_PIN, AppConfig, AuthSession, ScoreFormatPreference, ThemePalette, cache_dir,
@@ -29,7 +31,7 @@ use crate::config::{
 };
 use crate::domain::{
     AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryOverview, LibraryStatus, MediaId,
-    Point3Score, ScoreFormat, ScoreRaw, ScoreUpdate, SortDirection, SortField,
+    MediaType, Point3Score, ScoreFormat, ScoreRaw, ScoreUpdate, SortDirection, SortField,
 };
 use crate::search::FuzzySearchEngine;
 
@@ -117,6 +119,7 @@ pub enum ActiveModal {
     StatusPicker { selected: usize },
     RatingPicker { selected: usize },
     SortPicker { selected: usize },
+    NotesEditor,
     Help,
 }
 
@@ -204,6 +207,10 @@ pub enum PendingRollback {
         previous_progress: Option<u32>,
         seq: u64,
     },
+    Notes {
+        previous_notes: Option<String>,
+        seq: u64,
+    },
     Delete {
         previous_status: LibraryStatus,
         previous_index: usize,
@@ -219,6 +226,7 @@ impl PendingRollback {
             Self::Progress { seq, .. }
             | Self::Status { seq, .. }
             | Self::Score { seq, .. }
+            | Self::Notes { seq, .. }
             | Self::Delete { seq, .. } => *seq,
         }
     }
@@ -230,7 +238,8 @@ pub enum AppCommand {
         client_id: String,
         token: String,
     },
-    FetchLibrary,
+    FetchLibrary(MediaType),
+    LoadMediaSnapshot(MediaType),
     ScheduleProgress {
         media_id: MediaId,
         progress: u32,
@@ -246,6 +255,11 @@ pub enum AppCommand {
         score: ScoreUpdate,
         rollback: PendingRollback,
     },
+    SaveNotes {
+        media_id: MediaId,
+        notes: Option<String>,
+        rollback: PendingRollback,
+    },
     DeleteEntry {
         media_id: MediaId,
         entry_id: EntryId,
@@ -253,6 +267,7 @@ pub enum AppCommand {
     },
     EnsureCovers(Vec<(MediaId, String)>),
     SaveSnapshot {
+        media_type: MediaType,
         prune_covers: bool,
     },
     RemoveSnapshot(String),
@@ -276,15 +291,18 @@ pub enum AppEvent {
     },
     SnapshotLoaded {
         epoch: u64,
+        media_type: MediaType,
         library: LibraryCollection,
     },
     LibraryLoaded {
         epoch: u64,
+        media_type: MediaType,
         library: LibraryCollection,
         rate_limit: RateLimitInfo,
     },
     LibraryLoadFailed {
         epoch: u64,
+        media_type: MediaType,
         error: String,
         is_auth_error: bool,
         rate_limit: RateLimitInfo,
@@ -293,6 +311,13 @@ pub enum AppEvent {
         epoch: u64,
         media_id: MediaId,
         entry: LibraryEntry,
+        rollback: PendingRollback,
+        rate_limit: RateLimitInfo,
+    },
+    NotesSaved {
+        epoch: u64,
+        media_id: MediaId,
+        notes: Option<String>,
         rollback: PendingRollback,
         rate_limit: RateLimitInfo,
     },
@@ -321,6 +346,7 @@ pub enum AppEvent {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LayoutRegions {
+    pub media_toggle: Rect,
     pub filter_bar: Rect,
     pub details_pane: Rect,
     pub details_info_area: Rect,
@@ -383,6 +409,7 @@ impl MouseOutcome {
 pub struct AppState {
     pub screen: Screen,
     pub palette: ThemePalette,
+    pub media_type: MediaType,
     pub username: Option<String>,
     pub library: LibraryCollection,
     pub active_status: LibraryStatus,
@@ -401,6 +428,7 @@ pub struct AppState {
     pub api_score_format: Option<ScoreFormat>,
     pub rating_input: String,
     pub rating_input_error: Option<String>,
+    pub notes_input: String,
     pub syncing: bool,
     pub sync_tick: usize,
     pub rate_limit: RateLimitInfo,
@@ -412,6 +440,8 @@ pub struct AppState {
     pub visible_title_highlights: Vec<Vec<u32>>,
     app_config: AppConfig,
     auth_session: AuthSession,
+    inactive_library: Option<LibraryCollection>,
+    media_loaded: [bool; 2],
     visible_rows: Vec<(LibraryStatus, usize)>,
     search_engine: FuzzySearchEngine,
     cached_overview: Option<([usize; 6], LibraryOverview, u64)>,
@@ -467,6 +497,7 @@ impl AppState {
         Self {
             screen,
             palette,
+            media_type: MediaType::Anime,
             username,
             library: LibraryCollection::default(),
             active_status: LibraryStatus::Watching,
@@ -485,6 +516,7 @@ impl AppState {
             api_score_format: None,
             rating_input: String::new(),
             rating_input_error: None,
+            notes_input: String::new(),
             syncing: false,
             sync_tick: 0,
             rate_limit: RateLimitInfo::default(),
@@ -496,6 +528,8 @@ impl AppState {
             visible_title_highlights: Vec::new(),
             app_config,
             auth_session: auth,
+            inactive_library: None,
+            media_loaded: [false, false],
             visible_rows: Vec::new(),
             search_engine: FuzzySearchEngine::new(),
             cached_overview: None,
@@ -607,7 +641,7 @@ impl AppState {
                 _ => 0,
             },
             ActiveModal::SortPicker { .. } => SortField::ALL.len(),
-            ActiveModal::Help | ActiveModal::None => 0,
+            ActiveModal::NotesEditor | ActiveModal::Help | ActiveModal::None => 0,
         }
     }
 
@@ -770,6 +804,17 @@ impl AppState {
                 }
             }
             Screen::Library => {
+                if self.modal == ActiveModal::NotesEditor {
+                    let sanitized = text.replace("\r\n", "\n").replace('\r', "\n");
+                    if sanitized.is_empty() {
+                        return PasteOutcome::default();
+                    }
+                    self.notes_input.push_str(&sanitized);
+                    return PasteOutcome {
+                        changed: true,
+                        commands: Vec::new(),
+                    };
+                }
                 if self.modal != ActiveModal::None || !self.filter_active {
                     return PasteOutcome::default();
                 }
@@ -822,14 +867,18 @@ impl AppState {
                 self.filter_active = false;
                 self.filter_scope = FilterScope::CurrentList;
                 self.description_scroll = 0;
+                self.media_type = MediaType::Anime;
+                self.inactive_library = None;
+                self.media_loaded = [false, false];
                 self.modal = ActiveModal::None;
+                self.notes_input.clear();
                 self.api_score_format = None;
                 self.syncing = true;
                 self.set_toast(format!("Signed in as {username}"), ToastLevel::Success);
 
                 vec![
                     AppCommand::SaveAuthSession(self.auth_session.clone()),
-                    AppCommand::FetchLibrary,
+                    AppCommand::FetchLibrary(MediaType::Anime),
                 ]
             }
             AppEvent::AuthFailed { error, rate_limit } => {
@@ -840,13 +889,34 @@ impl AppState {
                 }
                 Vec::new()
             }
-            AppEvent::SnapshotLoaded { epoch, mut library } => {
-                if epoch != self.session_epoch
-                    || !self.library.is_empty()
-                    || !self.active_mutations.is_empty()
-                {
+            AppEvent::SnapshotLoaded {
+                epoch,
+                media_type,
+                mut library,
+            } => {
+                if epoch != self.session_epoch {
                     return Vec::new();
                 }
+                if media_type != self.media_type {
+                    if self
+                        .inactive_library
+                        .as_ref()
+                        .is_some_and(|l| !l.is_empty())
+                    {
+                        return Vec::new();
+                    }
+                    self.media_loaded[media_type.index()] = true;
+                    if library.score_format.is_some() && self.api_score_format.is_none() {
+                        self.api_score_format = library.score_format;
+                    }
+                    library.rebuild_search_indexes();
+                    self.inactive_library = Some(library);
+                    return Vec::new();
+                }
+                if !self.library.is_empty() || !self.active_mutations.is_empty() {
+                    return Vec::new();
+                }
+                self.media_loaded[media_type.index()] = true;
                 if library.score_format.is_some() {
                     self.api_score_format = library.score_format;
                 }
@@ -859,6 +929,7 @@ impl AppState {
             }
             AppEvent::LibraryLoaded {
                 epoch,
+                media_type,
                 mut library,
                 rate_limit,
             } => {
@@ -867,10 +938,19 @@ impl AppState {
                 }
                 self.rate_limit = rate_limit;
                 self.syncing = false;
+                self.media_loaded[media_type.index()] = true;
                 if library.score_format.is_some() {
                     self.api_score_format = library.score_format;
                 }
                 library.rebuild_search_indexes();
+
+                if media_type != self.media_type {
+                    self.inactive_library = Some(library);
+                    return vec![AppCommand::SaveSnapshot {
+                        media_type,
+                        prune_covers: false,
+                    }];
+                }
 
                 let prev_selected_id = self.selected_item().map(|item| item.id);
 
@@ -928,12 +1008,16 @@ impl AppState {
                     self.select_media_id_if_visible(prev_id);
                 }
 
-                let mut cmds = vec![AppCommand::SaveSnapshot { prune_covers: true }];
+                let mut cmds = vec![AppCommand::SaveSnapshot {
+                    media_type,
+                    prune_covers: media_type == MediaType::Anime,
+                }];
                 cmds.extend(self.ensure_covers_commands());
                 cmds
             }
             AppEvent::LibraryLoadFailed {
                 epoch,
+                media_type: _,
                 error,
                 is_auth_error,
                 rate_limit,
@@ -997,6 +1081,7 @@ impl AppState {
                 }
 
                 let mut cmds = vec![AppCommand::SaveSnapshot {
+                    media_type: self.media_type,
                     prune_covers: false,
                 }];
                 if self.selected_item().map(|item| item.id) != prev_selected_id {
@@ -1004,6 +1089,33 @@ impl AppState {
                     cmds.extend(self.ensure_covers_commands());
                 }
                 cmds
+            }
+            AppEvent::NotesSaved {
+                epoch,
+                media_id,
+                notes,
+                rollback,
+                rate_limit,
+            } => {
+                if epoch != self.session_epoch {
+                    return Vec::new();
+                }
+                self.rate_limit = rate_limit;
+                if self.active_mutations.get(&media_id).copied() != Some(rollback.seq()) {
+                    return Vec::new();
+                }
+                self.active_mutations.remove(&media_id);
+                if let Some(item) = self.library.get_mut(media_id) {
+                    item.notes = notes;
+                } else if let Some(inactive) = self.inactive_library.as_mut()
+                    && let Some(item) = inactive.get_mut(media_id)
+                {
+                    item.notes = notes;
+                }
+                vec![AppCommand::SaveSnapshot {
+                    media_type: self.media_type,
+                    prune_covers: false,
+                }]
             }
             AppEvent::EntryDeleted {
                 epoch,
@@ -1022,6 +1134,7 @@ impl AppState {
                     self.recompute_next_airing_refresh(current_unix_secs());
                     self.set_toast("Removed from library.".to_owned(), ToastLevel::Success);
                     return vec![AppCommand::SaveSnapshot {
+                        media_type: self.media_type,
                         prune_covers: false,
                     }];
                 }
@@ -1248,6 +1361,10 @@ impl AppState {
         let (col, row) = (mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                if rect_contains(self.layout.media_toggle, col, row) {
+                    return MouseOutcome::with_commands(self.toggle_media_type());
+                }
+
                 if rect_contains(self.layout.filter_bar, col, row) {
                     if !self.filter_active {
                         self.filter_active = true;
@@ -1413,12 +1530,13 @@ impl AppState {
             MouseEventKind::Down(MouseButton::Left) => {
                 if !rect_contains(self.layout.modal_popup, col, row) {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     self.rating_input_error = None;
                     return MouseOutcome::redraw();
                 }
 
                 match self.modal {
-                    ActiveModal::None => MouseOutcome::ignored(),
+                    ActiveModal::None | ActiveModal::NotesEditor => MouseOutcome::ignored(),
                     ActiveModal::Help => {
                         if rect_contains(self.layout.help_theme_row, col, row) {
                             return MouseOutcome::with_commands(self.cycle_theme());
@@ -1438,6 +1556,7 @@ impl AppState {
                             let idx = usize::from(row - self.layout.modal_list_area.y);
                             if idx < count {
                                 self.modal = ActiveModal::None;
+                                self.notes_input.clear();
                                 return MouseOutcome::with_commands(
                                     self.confirm_status_picker(idx),
                                 );
@@ -1450,6 +1569,7 @@ impl AppState {
                             let idx = usize::from(row - self.layout.modal_list_area.y);
                             if idx < count {
                                 self.modal = ActiveModal::None;
+                                self.notes_input.clear();
                                 return MouseOutcome::with_commands(self.confirm_sort_picker(idx));
                             }
                         }
@@ -1463,6 +1583,7 @@ impl AppState {
                             let idx = usize::from(row - self.layout.modal_list_area.y);
                             if idx < count {
                                 self.modal = ActiveModal::None;
+                                self.notes_input.clear();
                                 return MouseOutcome::with_commands(
                                     self.confirm_rating_choice(format, idx),
                                 );
@@ -1568,10 +1689,11 @@ impl AppState {
                 self.modal = ActiveModal::Help;
                 return Vec::new();
             }
+            KeyCode::Char('m') => return self.toggle_media_type(),
             KeyCode::Char('R') => {
                 if self.username.is_some() && !self.syncing {
                     self.syncing = true;
-                    return vec![AppCommand::FetchLibrary];
+                    return vec![AppCommand::FetchLibrary(self.media_type)];
                 }
                 return Vec::new();
             }
@@ -1606,17 +1728,11 @@ impl AppState {
                 return Vec::new();
             }
             KeyCode::Char('h') | KeyCode::Left => {
-                self.focus = match self.focus {
-                    FocusPane::Sidebar => FocusPane::Table,
-                    FocusPane::Table | FocusPane::Details => FocusPane::Table,
-                };
+                self.focus = self.focus.next();
                 return Vec::new();
             }
             KeyCode::Char('l') | KeyCode::Right => {
-                self.focus = match self.focus {
-                    FocusPane::Table | FocusPane::Details => FocusPane::Sidebar,
-                    FocusPane::Sidebar => FocusPane::Sidebar,
-                };
+                self.focus = self.focus.prev();
                 return Vec::new();
             }
             KeyCode::Char(c @ '1'..='6') => {
@@ -1668,6 +1784,13 @@ impl AppState {
                             self.modal = ActiveModal::RatingPicker { selected: 0 };
                         }
                     }
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('n') => {
+                if let Some(item) = self.selected_item() {
+                    self.notes_input = item.notes.clone().unwrap_or_default();
+                    self.modal = ActiveModal::NotesEditor;
                 }
                 return Vec::new();
             }
@@ -1893,6 +2016,10 @@ impl AppState {
     }
 
     fn handle_modal_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
+        if self.modal == ActiveModal::NotesEditor {
+            return self.handle_notes_modal_key(key);
+        }
+
         let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let has_alt = key.modifiers.contains(KeyModifiers::ALT);
         if has_ctrl || has_alt {
@@ -1902,10 +2029,11 @@ impl AppState {
         let count = self.active_modal_options_count();
 
         match self.modal {
-            ActiveModal::None => Vec::new(),
+            ActiveModal::None | ActiveModal::NotesEditor => Vec::new(),
             ActiveModal::Help => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::Enter => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     Vec::new()
                 }
                 KeyCode::Char('t') => self.cycle_theme(),
@@ -1916,6 +2044,7 @@ impl AppState {
             ActiveModal::StatusPicker { selected } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     Vec::new()
                 }
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -1934,6 +2063,7 @@ impl AppState {
                 }
                 KeyCode::Enter => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     self.confirm_status_picker(selected)
                 }
                 _ => Vec::new(),
@@ -1945,6 +2075,7 @@ impl AppState {
             ActiveModal::SortPicker { selected } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('s') => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     Vec::new()
                 }
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -1967,10 +2098,12 @@ impl AppState {
                 KeyCode::Char(ch @ '1'..='5') => {
                     let idx = usize::from((ch as u8) - b'1');
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     self.confirm_sort_picker(idx)
                 }
                 KeyCode::Enter => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     self.confirm_sort_picker(selected)
                 }
                 _ => Vec::new(),
@@ -2067,6 +2200,7 @@ impl AppState {
             return match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     Vec::new()
                 }
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -2085,11 +2219,13 @@ impl AppState {
                 }
                 KeyCode::Char('c') | KeyCode::Char('0') => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     self.apply_score_update(ScoreUpdate::Clear)
                 }
                 KeyCode::Char(ch @ '1'..='5') if format == ScoreFormat::Point5 => {
                     let stars = (ch as u8) - b'0';
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     match ScoreFormat::point5_to_raw(stars) {
                         Some(raw) => self.apply_score_update(ScoreUpdate::Set(raw)),
                         None => Vec::new(),
@@ -2098,10 +2234,12 @@ impl AppState {
                 KeyCode::Char(ch @ '1'..='3') if format == ScoreFormat::Point3 => {
                     let idx = usize::from((ch as u8) - b'1');
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     self.confirm_rating_choice(format, idx)
                 }
                 KeyCode::Enter => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     self.confirm_rating_choice(format, selected)
                 }
                 _ => Vec::new(),
@@ -2111,11 +2249,13 @@ impl AppState {
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.modal = ActiveModal::None;
+                self.notes_input.clear();
                 self.rating_input_error = None;
                 Vec::new()
             }
             KeyCode::Char('c') => {
                 self.modal = ActiveModal::None;
+                self.notes_input.clear();
                 self.rating_input.clear();
                 self.rating_input_error = None;
                 self.apply_score_update(ScoreUpdate::Clear)
@@ -2147,12 +2287,8 @@ impl AppState {
                 Vec::new()
             }
             KeyCode::Backspace => {
-                if self.clear_rating_input_on_edit {
-                    self.rating_input.clear();
-                    self.clear_rating_input_on_edit = false;
-                } else {
-                    self.rating_input.pop();
-                }
+                self.rating_input.pop();
+                self.clear_rating_input_on_edit = false;
                 self.rating_input_error = None;
                 Vec::new()
             }
@@ -2176,6 +2312,7 @@ impl AppState {
             KeyCode::Enter => match format.parse_input(&self.rating_input) {
                 Ok(update) => {
                     self.modal = ActiveModal::None;
+                    self.notes_input.clear();
                     self.rating_input_error = None;
                     self.apply_score_update(update)
                 }
@@ -2216,11 +2353,41 @@ impl AppState {
         self.ensure_covers_commands()
     }
 
+    pub fn toggle_media_type(&mut self) -> Vec<AppCommand> {
+        if !self.library.is_empty() {
+            self.media_loaded[self.media_type.index()] = true;
+        }
+        let next = self.media_type.toggle();
+        let prev_library = std::mem::replace(
+            &mut self.library,
+            self.inactive_library.take().unwrap_or_default(),
+        );
+        self.inactive_library = Some(prev_library);
+        self.media_type = next;
+        self.table_selected = 0;
+        self.table_offset = 0;
+        self.description_scroll = 0;
+        self.invalidate_overview();
+        self.recompute_next_airing_refresh(current_unix_secs());
+        self.rebuild_visible_rows();
+        self.set_toast(format!("Switched to {}", next.label()), ToastLevel::Success);
+
+        let mut cmds = Vec::new();
+        if self.username.is_some() && !self.media_loaded[next.index()] {
+            cmds.push(AppCommand::LoadMediaSnapshot(next));
+        }
+        cmds.extend(self.ensure_covers_commands());
+        cmds
+    }
+
     fn perform_logout(&mut self) -> Vec<AppCommand> {
         self.session_epoch = self.session_epoch.wrapping_add(1);
         let old_username = self.username.take();
         self.auth_session.clear_credentials();
+        self.media_type = MediaType::Anime;
         self.library = LibraryCollection::default();
+        self.inactive_library = None;
+        self.media_loaded = [false, false];
         self.visible_rows.clear();
         self.visible_title_highlights.clear();
         self.invalidate_overview();
@@ -2234,6 +2401,7 @@ impl AppState {
         self.filter_scope = FilterScope::CurrentList;
         self.description_scroll = 0;
         self.modal = ActiveModal::None;
+        self.notes_input.clear();
         self.api_score_format = None;
         self.syncing = false;
         self.toast = None;
@@ -2271,6 +2439,7 @@ impl AppState {
         self.description_scroll = 0;
         self.syncing = false;
         self.modal = ActiveModal::None;
+        self.notes_input.clear();
         self.api_score_format = None;
         self.filter_query.clear();
         self.filter_active = false;
@@ -2498,6 +2667,92 @@ impl AppState {
         }]
     }
 
+    fn handle_notes_modal_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
+        let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let has_alt = key.modifiers.contains(KeyModifiers::ALT);
+        let has_shift = key.modifiers.contains(KeyModifiers::SHIFT);
+
+        if has_ctrl {
+            return match key.code {
+                KeyCode::Char('s') => self.commit_notes(),
+                KeyCode::Char('j') => {
+                    self.notes_input.push('\n');
+                    Vec::new()
+                }
+                KeyCode::Char('d') | KeyCode::Char('u') => {
+                    self.notes_input.clear();
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+        }
+
+        match key.code {
+            KeyCode::Esc => {
+                self.modal = ActiveModal::None;
+                Vec::new()
+            }
+            KeyCode::Enter if has_shift || has_alt => {
+                self.notes_input.push('\n');
+                Vec::new()
+            }
+            KeyCode::Enter => self.commit_notes(),
+            KeyCode::Backspace if !has_alt => {
+                self.notes_input.pop();
+                Vec::new()
+            }
+            KeyCode::Char(ch) if !has_alt => {
+                self.notes_input.push(ch);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn commit_notes(&mut self) -> Vec<AppCommand> {
+        self.modal = ActiveModal::None;
+        let next_notes = {
+            let trimmed = self.notes_input.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        };
+
+        let Some(media_id) = self.selected_item().map(|item| item.id) else {
+            return Vec::new();
+        };
+        let Some(item) = self.library.get_mut(media_id) else {
+            return Vec::new();
+        };
+        if item.notes == next_notes {
+            return Vec::new();
+        }
+
+        let previous_notes = item.notes.clone();
+        item.notes = next_notes.clone();
+
+        let seq = self.next_mutation_seq();
+        self.active_mutations.insert(media_id, seq);
+
+        let toast_msg = if next_notes.is_some() {
+            "Saved note.".to_owned()
+        } else {
+            "Cleared note.".to_owned()
+        };
+        self.set_toast(toast_msg, ToastLevel::Success);
+
+        vec![AppCommand::SaveNotes {
+            media_id,
+            notes: next_notes,
+            rollback: PendingRollback::Notes {
+                previous_notes,
+                seq,
+            },
+        }]
+    }
+
     fn apply_rollback(&mut self, media_id: MediaId, rollback: PendingRollback) {
         match rollback {
             PendingRollback::Progress {
@@ -2529,6 +2784,15 @@ impl AppState {
                     if let Some(previous_progress) = previous_progress {
                         item.entry.progress = previous_progress;
                     }
+                }
+            }
+            PendingRollback::Notes { previous_notes, .. } => {
+                if let Some(item) = self.library.get_mut(media_id) {
+                    item.notes = previous_notes;
+                } else if let Some(inactive) = self.inactive_library.as_mut()
+                    && let Some(item) = inactive.get_mut(media_id)
+                {
+                    item.notes = previous_notes;
                 }
             }
             PendingRollback::Delete {
@@ -2710,6 +2974,7 @@ fn extract_access_token(input: &str) -> Option<String> {
 enum PersistOp {
     SaveSnapshot {
         username: String,
+        media_type: MediaType,
         library: LibraryCollection,
         prune_covers: bool,
     },
@@ -2724,6 +2989,7 @@ fn pop_next_persist_op(queue: &mut VecDeque<PersistOp>) -> Option<PersistOp> {
     while let Some(op) = queue.pop_front() {
         if let PersistOp::SaveSnapshot {
             ref username,
+            media_type,
             prune_covers,
             ..
         } = op
@@ -2738,9 +3004,12 @@ fn pop_next_persist_op(queue: &mut VecDeque<PersistOp>) -> Option<PersistOp> {
                     }
                     PersistOp::SaveSnapshot {
                         username: next_user,
+                        media_type: next_media_type,
                         prune_covers: next_prune,
                         ..
-                    } if next_user.eq_ignore_ascii_case(username) => {
+                    } if next_user.eq_ignore_ascii_case(username)
+                        && *next_media_type == media_type =>
+                    {
                         *next_prune |= prune_covers;
                         superseded = true;
                         break;
@@ -2767,6 +3036,7 @@ struct PendingProgress {
 struct RuntimeContext {
     client: AnilistClient,
     cover_loader: CoverLoader,
+    cache_dir: PathBuf,
     app_tx: mpsc::UnboundedSender<AppEvent>,
     cover_tx: mpsc::UnboundedSender<CoverLoaded>,
     persist_tx: Option<mpsc::UnboundedSender<PersistOp>>,
@@ -2939,6 +3209,7 @@ pub async fn run_app<B: Backend>(
             match op {
                 PersistOp::SaveSnapshot {
                     username,
+                    media_type,
                     library,
                     prune_covers,
                 } => {
@@ -2957,8 +3228,13 @@ pub async fn run_app<B: Backend>(
                     } else {
                         None
                     };
-                    let _ =
-                        save_library_snapshot(persist_cache_dir.clone(), username, library).await;
+                    let _ = save_library_snapshot_for(
+                        persist_cache_dir.clone(),
+                        username,
+                        media_type,
+                        library,
+                    )
+                    .await;
                     if let Some(active_covers) = active_covers {
                         prune_cover_cache(&persist_cache_dir.join("covers"), &active_covers).await;
                     }
@@ -3014,6 +3290,7 @@ pub async fn run_app<B: Backend>(
     let mut ctx = RuntimeContext {
         client,
         cover_loader,
+        cache_dir: resolved_cache_dir.clone(),
         app_tx,
         cover_tx,
         persist_tx: Some(persist_tx),
@@ -3026,20 +3303,27 @@ pub async fn run_app<B: Backend>(
         let snap_dir = resolved_cache_dir;
         let snap_epoch = state.session_epoch;
         let mut snapshot_is_fresh = false;
-        if let Ok(Some(snapshot)) =
-            tokio::task::spawn_blocking(move || load_library_snapshot(&snap_dir, &username)).await
+        if let Ok(Some(snapshot)) = tokio::task::spawn_blocking(move || {
+            load_library_snapshot_for(&snap_dir, &username, MediaType::Anime)
+        })
+        .await
         {
             snapshot_is_fresh =
                 is_snapshot_fresh(snapshot.saved_at_unix, crate::current_unix_secs());
             let snap_cmds = state.apply_event(AppEvent::SnapshotLoaded {
                 epoch: snap_epoch,
+                media_type: MediaType::Anime,
                 library: snapshot.library,
             });
             execute_commands(&mut state, &mut ctx, snap_cmds);
         }
         if !snapshot_is_fresh {
             state.syncing = true;
-            execute_commands(&mut state, &mut ctx, vec![AppCommand::FetchLibrary]);
+            execute_commands(
+                &mut state,
+                &mut ctx,
+                vec![AppCommand::FetchLibrary(MediaType::Anime)],
+            );
         }
     }
 
@@ -3205,7 +3489,7 @@ fn execute_commands(
                     }
                 });
             }
-            AppCommand::FetchLibrary => {
+            AppCommand::FetchLibrary(media_type) => {
                 let Some(username) = state.username.clone() else {
                     state.syncing = false;
                     continue;
@@ -3215,10 +3499,14 @@ fn execute_commands(
                 let client = ctx.client.clone();
                 let app_tx = ctx.app_tx.clone();
                 tokio::spawn(async move {
-                    match client.fetch_full_library(&username, token.as_deref()).await {
+                    match client
+                        .fetch_full_library_for(&username, token.as_deref(), media_type)
+                        .await
+                    {
                         Ok(library) => {
                             let _ = app_tx.send(AppEvent::LibraryLoaded {
                                 epoch: current_epoch,
+                                media_type,
                                 library,
                                 rate_limit: client.rate_limit_info(),
                             });
@@ -3226,10 +3514,69 @@ fn execute_commands(
                         Err(err) => {
                             let _ = app_tx.send(AppEvent::LibraryLoadFailed {
                                 epoch: current_epoch,
+                                media_type,
                                 is_auth_error: err.is_auth_error(),
                                 error: format_anilist_error(&err),
                                 rate_limit: client.rate_limit_info(),
                             });
+                        }
+                    }
+                });
+            }
+            AppCommand::LoadMediaSnapshot(media_type) => {
+                let Some(username) = state.username.clone() else {
+                    continue;
+                };
+                let snap_dir = ctx.cache_dir.clone();
+                let token = state.auth_session.access_token.clone();
+                let client = ctx.client.clone();
+                let app_tx = ctx.app_tx.clone();
+                let is_fresh = peek_snapshot_freshness_for(
+                    &snap_dir,
+                    &username,
+                    media_type,
+                    crate::current_unix_secs(),
+                    STARTUP_SNAPSHOT_FRESHNESS_SECS,
+                ) == Some(true);
+                if !is_fresh {
+                    state.syncing = true;
+                }
+                tokio::spawn(async move {
+                    let loaded_dir = snap_dir.clone();
+                    let loaded_user = username.clone();
+                    if let Ok(Some(snapshot)) = tokio::task::spawn_blocking(move || {
+                        load_library_snapshot_for(&loaded_dir, &loaded_user, media_type)
+                    })
+                    .await
+                    {
+                        let _ = app_tx.send(AppEvent::SnapshotLoaded {
+                            epoch: current_epoch,
+                            media_type,
+                            library: snapshot.library,
+                        });
+                    }
+                    if !is_fresh {
+                        match client
+                            .fetch_full_library_for(&username, token.as_deref(), media_type)
+                            .await
+                        {
+                            Ok(library) => {
+                                let _ = app_tx.send(AppEvent::LibraryLoaded {
+                                    epoch: current_epoch,
+                                    media_type,
+                                    library,
+                                    rate_limit: client.rate_limit_info(),
+                                });
+                            }
+                            Err(err) => {
+                                let _ = app_tx.send(AppEvent::LibraryLoadFailed {
+                                    epoch: current_epoch,
+                                    media_type,
+                                    is_auth_error: err.is_auth_error(),
+                                    error: format_anilist_error(&err),
+                                    rate_limit: client.rate_limit_info(),
+                                });
+                            }
                         }
                     }
                 });
@@ -3283,6 +3630,50 @@ fn execute_commands(
                     Some(score),
                     rollback,
                 );
+            }
+            AppCommand::SaveNotes {
+                media_id,
+                notes,
+                rollback,
+            } => {
+                let Some(token) = state.auth_session.access_token.clone() else {
+                    let _ = ctx.app_tx.send(AppEvent::MutationFailed {
+                        epoch: current_epoch,
+                        media_id,
+                        rollback,
+                        error: "Missing AniList access token.".to_owned(),
+                        is_auth_error: true,
+                        retry_after_secs: None,
+                        rate_limit: ctx.client.rate_limit_info(),
+                    });
+                    continue;
+                };
+                let client = ctx.client.clone();
+                let app_tx = ctx.app_tx.clone();
+                tokio::spawn(async move {
+                    match client.save_notes(&token, media_id, notes).await {
+                        Ok(saved_notes) => {
+                            let _ = app_tx.send(AppEvent::NotesSaved {
+                                epoch: current_epoch,
+                                media_id,
+                                notes: saved_notes,
+                                rollback,
+                                rate_limit: client.rate_limit_info(),
+                            });
+                        }
+                        Err(err) => {
+                            let _ = app_tx.send(AppEvent::MutationFailed {
+                                epoch: current_epoch,
+                                media_id,
+                                rollback,
+                                is_auth_error: err.is_auth_error(),
+                                retry_after_secs: extract_retry_after(&err),
+                                error: format_anilist_error(&err),
+                                rate_limit: client.rate_limit_info(),
+                            });
+                        }
+                    }
+                });
             }
             AppCommand::DeleteEntry {
                 media_id,
@@ -3356,13 +3747,24 @@ fn execute_commands(
                     }
                 }
             }
-            AppCommand::SaveSnapshot { prune_covers } => {
+            AppCommand::SaveSnapshot {
+                media_type,
+                prune_covers,
+            } => {
                 if let (Some(username), Some(tx)) =
                     (state.username.clone(), ctx.persist_tx.as_ref())
                 {
+                    let library = if media_type == state.media_type {
+                        state.library.clone()
+                    } else if let Some(inactive) = state.inactive_library.as_ref() {
+                        inactive.clone()
+                    } else {
+                        continue;
+                    };
                     let _ = tx.send(PersistOp::SaveSnapshot {
                         username,
-                        library: state.library.clone(),
+                        media_type,
+                        library,
                         prune_covers,
                     });
                 }
@@ -3786,12 +4188,16 @@ mod tests {
         assert_eq!(state.sidebar_index, 2);
         assert_eq!(state.selected_item().unwrap().title, "Steins;Gate");
 
-        // Switch focus right to Sidebar (Collections) and move down to LogOut (index 6).
+        // Rotate focus counterclockwise (l) through Sidebar -> Details -> Table and clockwise (h) back to Sidebar.
         state.handle_key(key(KeyCode::Char('l')));
         assert_eq!(state.focus, FocusPane::Sidebar);
-        state.handle_key(key(KeyCode::Char('h')));
-        assert_eq!(state.focus, FocusPane::Table);
         state.handle_key(key(KeyCode::Char('l')));
+        assert_eq!(state.focus, FocusPane::Details);
+        state.handle_key(key(KeyCode::Char('l')));
+        assert_eq!(state.focus, FocusPane::Table);
+        state.handle_key(key(KeyCode::Char('h')));
+        assert_eq!(state.focus, FocusPane::Details);
+        state.handle_key(key(KeyCode::Char('h')));
         assert_eq!(state.focus, FocusPane::Sidebar);
         for _ in 0..4 {
             state.handle_key(key(KeyCode::Char('j')));
@@ -3830,7 +4236,10 @@ mod tests {
         // Search "sousou" (alt_title of Frieren in Watching).
         for ch in "sousou".chars() {
             let cmds = state.handle_key(key(KeyCode::Char(ch)));
-            assert!(cmds.iter().all(|c| !matches!(c, AppCommand::FetchLibrary)));
+            assert!(
+                cmds.iter()
+                    .all(|c| !matches!(c, AppCommand::FetchLibrary(_)))
+            );
         }
         assert_eq!(state.visible_len(), 1);
         assert_eq!(
@@ -3911,6 +4320,7 @@ mod tests {
         let epoch = state.session_epoch();
         state.apply_event(AppEvent::LibraryLoaded {
             epoch,
+            media_type: MediaType::Anime,
             library: stale_sync,
             rate_limit: RateLimitInfo::default(),
         });
@@ -3998,6 +4408,7 @@ mod tests {
         assert!(follow_up.iter().any(|c| matches!(
             c,
             AppCommand::SaveSnapshot {
+                media_type: MediaType::Anime,
                 prune_covers: false
             }
         )));
@@ -4064,6 +4475,12 @@ mod tests {
         // Default fallback without API scoreFormat is 9.8/10 decimal input.
         let mut state = authenticated_state(sample_library());
         assert_eq!(state.effective_score_format(), ScoreFormat::Point10Decimal);
+
+        state.handle_key(key(KeyCode::Char('r')));
+        assert_eq!(state.rating_input, "9.8");
+        state.handle_key(key(KeyCode::Backspace));
+        assert_eq!(state.rating_input, "9.");
+        state.handle_key(key(KeyCode::Esc));
 
         state.handle_key(key(KeyCode::Char('r')));
         assert_eq!(state.rating_input, "9.8");
@@ -4150,6 +4567,7 @@ mod tests {
         api_lib.score_format = Some(ScoreFormat::Point3);
         state.apply_event(AppEvent::LibraryLoaded {
             epoch,
+            media_type: MediaType::Anime,
             library: api_lib,
             rate_limit: RateLimitInfo::default(),
         });
@@ -4346,7 +4764,7 @@ mod tests {
         assert!(
             ok_cmds
                 .iter()
-                .any(|c| matches!(c, AppCommand::FetchLibrary))
+                .any(|c| matches!(c, AppCommand::FetchLibrary(MediaType::Anime)))
         );
     }
 
@@ -4473,7 +4891,10 @@ mod tests {
 
         let refresh_cmds = state.handle_key(key(KeyCode::Char('R')));
         assert!(state.syncing);
-        assert_eq!(refresh_cmds, vec![AppCommand::FetchLibrary]);
+        assert_eq!(
+            refresh_cmds,
+            vec![AppCommand::FetchLibrary(MediaType::Anime)]
+        );
 
         let dup_refresh_cmds = state.handle_key(key(KeyCode::Char('R')));
         assert!(state.syncing);
@@ -4482,6 +4903,7 @@ mod tests {
         let old_epoch = state.session_epoch();
         let auth_cmds = state.apply_event(AppEvent::LibraryLoadFailed {
             epoch: old_epoch,
+            media_type: MediaType::Anime,
             error: "Unauthorized".to_owned(),
             is_auth_error: true,
             rate_limit: RateLimitInfo::default(),
@@ -4531,6 +4953,7 @@ mod tests {
         // Stale 401 from old session must not wipe the typed token or re-redirect.
         let stale_err = state.apply_event(AppEvent::LibraryLoadFailed {
             epoch: old_epoch,
+            media_type: MediaType::Anime,
             error: "401".to_owned(),
             is_auth_error: true,
             rate_limit: RateLimitInfo::default(),
@@ -4543,6 +4966,7 @@ mod tests {
 
         let stale_load = state.apply_event(AppEvent::LibraryLoaded {
             epoch: old_epoch,
+            media_type: MediaType::Anime,
             library: sample_library(),
             rate_limit: RateLimitInfo::default(),
         });
@@ -4563,6 +4987,7 @@ mod tests {
             state
                 .apply_event(AppEvent::SnapshotLoaded {
                     epoch: old_epoch,
+                    media_type: MediaType::Anime,
                     library: sample_library(),
                 })
                 .is_empty()
@@ -4589,6 +5014,7 @@ mod tests {
 
         let snap_cmds = state.apply_event(AppEvent::SnapshotLoaded {
             epoch: new_epoch,
+            media_type: MediaType::Anime,
             library: sample_library(),
         });
         assert_eq!(state.visible_len(), 2);
@@ -4697,6 +5123,7 @@ mod tests {
         let epoch = state.session_epoch();
         state.apply_event(AppEvent::LibraryLoaded {
             epoch,
+            media_type: MediaType::Anime,
             library,
             rate_limit: RateLimitInfo::default(),
         });
@@ -4764,12 +5191,14 @@ mod tests {
         let mut queue = VecDeque::from([
             PersistOp::SaveSnapshot {
                 username: "Alice".to_owned(),
+                media_type: MediaType::Anime,
                 library: lib_a.clone(),
                 prune_covers: true,
             },
             PersistOp::SaveAppConfig(AppConfig::default()),
             PersistOp::SaveSnapshot {
                 username: "alice".to_owned(),
+                media_type: MediaType::Anime,
                 library: lib_b.clone(),
                 prune_covers: false,
             },
@@ -4782,10 +5211,12 @@ mod tests {
         match pop_next_persist_op(&mut queue) {
             Some(PersistOp::SaveSnapshot {
                 username,
+                media_type,
                 library,
                 prune_covers,
             }) => {
                 assert_eq!(username, "alice");
+                assert_eq!(media_type, MediaType::Anime);
                 assert_eq!(library, lib_b);
                 assert!(prune_covers);
             }
@@ -4797,6 +5228,7 @@ mod tests {
         let mut barrier_queue = VecDeque::from([
             PersistOp::SaveSnapshot {
                 username: "Alice".to_owned(),
+                media_type: MediaType::Anime,
                 library: lib_a,
                 prune_covers: false,
             },
@@ -4806,6 +5238,7 @@ mod tests {
             PersistOp::SaveAuthSession(AuthSession::default()),
             PersistOp::SaveSnapshot {
                 username: "Alice".to_owned(),
+                media_type: MediaType::Anime,
                 library: lib_b,
                 prune_covers: false,
             },
@@ -5198,5 +5631,154 @@ mod tests {
             state.cover_cache.get_accent(media_id(1)),
             Some([220, 40, 60])
         );
+    }
+
+    #[test]
+    fn toggle_media_type_switches_between_anime_and_manga_without_clobbering() {
+        let anime_lib = sample_library();
+        let mut manga_lists = HashMap::new();
+        manga_lists.insert(
+            LibraryStatus::Watching,
+            vec![AnimeItem::new(
+                media_id(30002),
+                "Berserk".to_owned(),
+                None,
+                Some(376),
+                "RELEASING".to_owned(),
+                Some(94),
+                vec!["Action".to_owned()],
+                "Guts.".to_owned(),
+                None,
+                None,
+                LibraryEntry {
+                    id: Some(entry_id(9001)),
+                    status: LibraryStatus::Watching,
+                    progress: 120,
+                    score: None,
+                },
+            )],
+        );
+        let manga_lib = LibraryCollection::from_lists(manga_lists);
+
+        let mut state = authenticated_state(anime_lib);
+        let epoch = state.session_epoch();
+        assert_eq!(state.media_type, MediaType::Anime);
+        assert_eq!(state.selected_item().unwrap().id, media_id(1));
+
+        // Pressing 'm' switches to Manga and emits LoadMediaSnapshot(Manga).
+        let to_manga = state.handle_key(key(KeyCode::Char('m')));
+        assert_eq!(state.media_type, MediaType::Manga);
+        assert_eq!(state.visible_len(), 0);
+        assert!(to_manga.contains(&AppCommand::LoadMediaSnapshot(MediaType::Manga)));
+
+        // Background Manga LibraryLoaded populates active Manga view.
+        let _ = state.apply_event(AppEvent::LibraryLoaded {
+            epoch,
+            media_type: MediaType::Manga,
+            library: manga_lib,
+            rate_limit: RateLimitInfo::default(),
+        });
+        assert_eq!(state.visible_len(), 1);
+        assert_eq!(state.selected_item().unwrap().title, "Berserk");
+
+        // Pressing 'm' again switches back to Anime and preserves Anime library in memory.
+        let to_anime = state.handle_key(key(KeyCode::Char('m')));
+        assert_eq!(state.media_type, MediaType::Anime);
+        assert_eq!(state.selected_item().unwrap().id, media_id(1));
+        assert!(
+            to_anime
+                .iter()
+                .all(|c| !matches!(c, AppCommand::LoadMediaSnapshot(_)))
+        );
+
+        // Background Manga LibraryLoaded arriving while viewing Anime updates inactive_library cleanly.
+        let mut updated_manga_lists = HashMap::new();
+        updated_manga_lists.insert(
+            LibraryStatus::Watching,
+            vec![AnimeItem::new(
+                media_id(30003),
+                "Vagabond".to_owned(),
+                None,
+                Some(327),
+                "HIATUS".to_owned(),
+                Some(92),
+                vec!["Drama".to_owned()],
+                "Musashi.".to_owned(),
+                None,
+                None,
+                LibraryEntry {
+                    id: Some(entry_id(9002)),
+                    status: LibraryStatus::Watching,
+                    progress: 50,
+                    score: None,
+                },
+            )],
+        );
+        let bg_cmds = state.apply_event(AppEvent::LibraryLoaded {
+            epoch,
+            media_type: MediaType::Manga,
+            library: LibraryCollection::from_lists(updated_manga_lists),
+            rate_limit: RateLimitInfo::default(),
+        });
+        assert_eq!(state.media_type, MediaType::Anime);
+        assert_eq!(state.selected_item().unwrap().id, media_id(1));
+        assert!(bg_cmds.contains(&AppCommand::SaveSnapshot {
+            media_type: MediaType::Manga,
+            prune_covers: false,
+        }));
+
+        let _ = state.handle_key(key(KeyCode::Char('m')));
+        assert_eq!(state.media_type, MediaType::Manga);
+        assert_eq!(state.selected_item().unwrap().title, "Vagabond");
+    }
+
+    #[test]
+    fn notes_editor_saves_pastes_clears_and_rolls_back_on_failure() {
+        let mut state = authenticated_state(sample_library());
+        let epoch = state.session_epoch();
+
+        // Press 'n' to open NotesEditor, type + paste text, and save with Enter.
+        state.handle_key(key(KeyCode::Char('n')));
+        assert_eq!(state.modal, ActiveModal::NotesEditor);
+        for ch in "Watch ".chars() {
+            state.handle_key(key(KeyCode::Char(ch)));
+        }
+        let paste = state.handle_paste("ep 10\r\nagain");
+        assert!(paste.changed);
+        assert_eq!(state.notes_input, "Watch ep 10\nagain");
+
+        let save_cmds = state.handle_key(key(KeyCode::Enter));
+        assert_eq!(state.modal, ActiveModal::None);
+        assert_eq!(
+            state.selected_item().unwrap().notes.as_deref(),
+            Some("Watch ep 10\nagain")
+        );
+
+        let rollback = match save_cmds.as_slice() {
+            [
+                AppCommand::SaveNotes {
+                    media_id: id,
+                    notes,
+                    rollback,
+                },
+            ] => {
+                assert_eq!(*id, media_id(1));
+                assert_eq!(notes.as_deref(), Some("Watch ep 10\nagain"));
+                rollback.clone()
+            }
+            other => panic!("expected SaveNotes, got {other:?}"),
+        };
+
+        // Failure rolls back to previous note (None).
+        state.apply_event(AppEvent::MutationFailed {
+            epoch,
+            media_id: media_id(1),
+            rollback,
+            error: "500".to_owned(),
+            is_auth_error: false,
+            retry_after_secs: None,
+            rate_limit: RateLimitInfo::default(),
+        });
+        assert_eq!(state.selected_item().unwrap().notes, None);
     }
 }

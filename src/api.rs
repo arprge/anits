@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::{
-    AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, NextAiringEpisode,
-    ScoreFormat, ScoreRaw, ScoreUpdate, clean_description,
+    AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, MediaType,
+    NextAiringEpisode, ScoreFormat, ScoreRaw, ScoreUpdate, clean_description,
 };
 
 pub const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co";
@@ -25,10 +25,10 @@ const DEFAULT_RETRY_AFTER_SECS: u64 = 60;
 const MAX_BACKOFF_SECS: u64 = 120;
 
 const FULL_LIBRARY_QUERY: &str = r#"
-query ($username: String!, $chunk: Int!, $perChunk: Int!) {
+query ($username: String!, $type: MediaType!, $chunk: Int!, $perChunk: Int!) {
   MediaListCollection(
     userName: $username,
-    type: ANIME,
+    type: $type,
     chunk: $chunk,
     perChunk: $perChunk,
     forceSingleCompletedList: true,
@@ -48,6 +48,7 @@ query ($username: String!, $chunk: Int!, $perChunk: Int!) {
         status
         progress
         score(format: POINT_100)
+        notes
         media {
           id
           title {
@@ -57,6 +58,7 @@ query ($username: String!, $chunk: Int!, $perChunk: Int!) {
           }
           siteUrl
           episodes
+          chapters
           description(asHtml: false)
           status
           nextAiringEpisode {
@@ -86,12 +88,13 @@ query {
 "#;
 
 const SAVE_ENTRY_MUTATION: &str = r#"
-mutation ($mediaId: Int!, $status: MediaListStatus, $progress: Int, $scoreRaw: Int) {
-  SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw) {
+mutation ($mediaId: Int!, $status: MediaListStatus, $progress: Int, $scoreRaw: Int, $notes: String) {
+  SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw, notes: $notes) {
     id
     status
     progress
     score(format: POINT_100)
+    notes
   }
 }
 "#;
@@ -229,6 +232,16 @@ impl AnilistClient {
         username: &str,
         token: Option<&str>,
     ) -> Result<LibraryCollection, AnilistError> {
+        self.fetch_full_library_for(username, token, MediaType::Anime)
+            .await
+    }
+
+    pub async fn fetch_full_library_for(
+        &self,
+        username: &str,
+        token: Option<&str>,
+        media_type: MediaType,
+    ) -> Result<LibraryCollection, AnilistError> {
         let mut grouped: [Vec<AnimeItem>; 6] = Default::default();
         let mut seen_ids = HashSet::new();
         let mut score_format = None;
@@ -239,14 +252,20 @@ impl AnilistClient {
             }
             let vars = serde_json::json!({
                 "username": username,
+                "type": media_type.graphql_value(),
                 "chunk": chunk,
                 "perChunk": DEFAULT_PER_CHUNK,
             });
             let data: FullLibraryData = self
                 .post_graphql_with_retry(FULL_LIBRARY_QUERY, vars, token)
                 .await?;
-            let has_next =
-                merge_library_chunk(data, &mut grouped, &mut seen_ids, &mut score_format);
+            let has_next = merge_library_chunk(
+                data,
+                media_type,
+                &mut grouped,
+                &mut seen_ids,
+                &mut score_format,
+            );
             if !has_next {
                 break;
             }
@@ -288,6 +307,36 @@ impl AnilistClient {
             progress: saved.progress.unwrap_or(0),
             score: saved.score.and_then(ScoreRaw::from_api_raw),
         })
+    }
+
+    pub async fn save_notes(
+        &self,
+        token: &str,
+        media_id: MediaId,
+        notes: Option<String>,
+    ) -> Result<Option<String>, AnilistError> {
+        #[derive(Deserialize)]
+        struct SaveNotesData {
+            #[serde(rename = "SaveMediaListEntry")]
+            saved: Option<SavedNotesNode>,
+        }
+        #[derive(Deserialize)]
+        struct SavedNotesNode {
+            notes: Option<String>,
+        }
+
+        let vars = SaveEntryVars {
+            media_id: media_id.get(),
+            status: None,
+            progress: None,
+            score_raw: None,
+            notes: Some(notes.unwrap_or_default()),
+        };
+        let data: SaveNotesData = self
+            .post_graphql(SAVE_ENTRY_MUTATION, vars, Some(token))
+            .await?;
+        let saved = data.saved.ok_or(AnilistError::MissingData)?;
+        Ok(non_empty_trimmed(saved.notes))
     }
 
     pub async fn delete_entry(&self, token: &str, entry_id: EntryId) -> Result<bool, AnilistError> {
@@ -438,6 +487,8 @@ struct SaveEntryVars {
     progress: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     score_raw: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
 }
 
 fn build_save_entry_vars(
@@ -451,6 +502,7 @@ fn build_save_entry_vars(
         status,
         progress,
         score_raw: score.map(ScoreUpdate::to_score_raw),
+        notes: None,
     }
 }
 
@@ -552,6 +604,8 @@ struct MediaListEntryNode {
     status: Option<LibraryStatus>,
     progress: Option<u32>,
     score: Option<f64>,
+    #[serde(default)]
+    notes: Option<String>,
     media: Option<MediaNode>,
 }
 
@@ -562,6 +616,7 @@ struct MediaNode {
     title: MediaTitleNode,
     site_url: Option<String>,
     episodes: Option<u32>,
+    chapters: Option<u32>,
     description: Option<String>,
     status: Option<String>,
     next_airing_episode: Option<NextAiringEpisodeNode>,
@@ -627,6 +682,7 @@ fn resolve_titles(raw: MediaTitleNode) -> (String, Option<String>) {
 
 fn merge_library_chunk(
     data: FullLibraryData,
+    media_type: MediaType,
     grouped: &mut [Vec<AnimeItem>; 6],
     seen_ids: &mut HashSet<MediaId>,
     score_format: &mut Option<ScoreFormat>,
@@ -662,18 +718,25 @@ fn merge_library_chunk(
             let cover_url = media
                 .cover_image
                 .and_then(|c| c.extra_large.or(c.large).or(c.medium));
-            let next_airing = media.next_airing_episode.and_then(|node| {
-                Some(NextAiringEpisode {
-                    episode: node.episode?,
-                    airing_at: node.airing_at?,
-                })
-            });
+            let total_units = match media_type {
+                MediaType::Anime => media.episodes,
+                MediaType::Manga => media.chapters,
+            };
+            let next_airing = match media_type {
+                MediaType::Anime => media.next_airing_episode.and_then(|node| {
+                    Some(NextAiringEpisode {
+                        episode: node.episode?,
+                        airing_at: node.airing_at?,
+                    })
+                }),
+                MediaType::Manga => None,
+            };
 
             let item = AnimeItem::new(
                 media_id,
                 title,
                 alt_title,
-                media.episodes,
+                total_units,
                 media.status.unwrap_or_else(|| "UNKNOWN".to_owned()),
                 media.average_score,
                 media.genres,
@@ -687,7 +750,8 @@ fn merge_library_chunk(
                     score: raw_entry.score.and_then(ScoreRaw::from_api_raw),
                 },
             )
-            .with_next_airing(next_airing);
+            .with_next_airing(next_airing)
+            .with_notes(raw_entry.notes);
 
             grouped[status.index()].push(item);
         }
@@ -701,7 +765,13 @@ fn build_library_collection(data: FullLibraryData) -> LibraryCollection {
     let mut grouped: [Vec<AnimeItem>; 6] = Default::default();
     let mut seen_ids = HashSet::new();
     let mut score_format = None;
-    merge_library_chunk(data, &mut grouped, &mut seen_ids, &mut score_format);
+    merge_library_chunk(
+        data,
+        MediaType::Anime,
+        &mut grouped,
+        &mut seen_ids,
+        &mut score_format,
+    );
     LibraryCollection::from_array(grouped, score_format)
 }
 
@@ -924,6 +994,7 @@ mod tests {
         let env1: GraphQlEnvelope<FullLibraryData> = serde_json::from_str(chunk1).unwrap();
         assert!(merge_library_chunk(
             env1.data.unwrap(),
+            MediaType::Anime,
             &mut grouped,
             &mut seen,
             &mut score_format
@@ -932,6 +1003,7 @@ mod tests {
         let env2: GraphQlEnvelope<FullLibraryData> = serde_json::from_str(chunk2).unwrap();
         assert!(!merge_library_chunk(
             env2.data.unwrap(),
+            MediaType::Anime,
             &mut grouped,
             &mut seen,
             &mut score_format
@@ -1260,6 +1332,122 @@ mod tests {
             CHUNK_PACE_DELAY,
             elapsed
         );
+        let _ = server.join();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fetch_full_library_for_manga_sends_type_and_maps_chapters() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let manga_body = r#"{
+            "data": {
+                "MediaListCollection": {
+                    "hasNextChunk": false,
+                    "user": { "mediaListOptions": { "scoreFormat": "POINT_10_DECIMAL" } },
+                    "lists": [{
+                        "status": "CURRENT",
+                        "isCustomList": false,
+                        "entries": [{
+                            "id": 9001,
+                            "status": "CURRENT",
+                            "progress": 120,
+                            "score": 9.5,
+                            "media": {
+                                "id": 30002,
+                                "title": { "userPreferred": "Berserk", "english": "Berserk", "romaji": "Berserk" },
+                                "siteUrl": "https://anilist.co/manga/30002",
+                                "episodes": null,
+                                "chapters": 376,
+                                "description": "Guts.",
+                                "status": "RELEASING",
+                                "nextAiringEpisode": { "episode": 99, "airingAt": 1700000000 },
+                                "averageScore": 94,
+                                "genres": ["Action", "Fantasy"],
+                                "coverImage": { "extraLarge": null, "large": null, "medium": null }
+                            }
+                        }]
+                    }]
+                }
+            }
+        }"#;
+
+        let (req_tx, req_rx) = std::sync::mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let _ = req_tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let resp = http_json_response("200 OK", "", manga_body);
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let client = AnilistClient::with_endpoint(format!("http://{addr}/graphql")).unwrap();
+        let lib = client
+            .fetch_full_library_for("alice", None, MediaType::Manga)
+            .await
+            .expect("manga fetch succeeds");
+
+        let raw_req = req_rx.recv().expect("received request");
+        assert!(raw_req.contains("\"type\":\"MANGA\""));
+
+        let item = lib.get(MediaId(NonZeroU32::new(30002).unwrap())).unwrap();
+        assert_eq!(item.title, "Berserk");
+        assert_eq!(item.episodes, Some(376));
+        assert_eq!(item.entry.progress, 120);
+        assert_eq!(item.next_airing, None);
+        let _ = server.join();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn save_notes_sends_notes_variable_and_normalizes_empty_response() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let (req_tx, req_rx) = std::sync::mpsc::channel::<String>();
+
+        let server = std::thread::spawn(move || {
+            for resp_notes in [r#""Great arc!""#, r#""""#] {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let _ = req_tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                    let body = format!(
+                        r#"{{"data":{{"SaveMediaListEntry":{{"id":1,"status":"CURRENT","progress":5,"score":9.0,"notes":{resp_notes}}}}}}}"#
+                    );
+                    let resp = http_json_response("200 OK", "", &body);
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        let client = AnilistClient::with_endpoint(format!("http://{addr}/graphql")).unwrap();
+        let saved = client
+            .save_notes(
+                "tok",
+                MediaId(NonZeroU32::new(42).unwrap()),
+                Some("Great arc!".to_owned()),
+            )
+            .await
+            .expect("save notes succeeds");
+        assert_eq!(saved.as_deref(), Some("Great arc!"));
+        let req1 = req_rx.recv().unwrap();
+        assert!(req1.contains("\"notes\":\"Great arc!\""));
+
+        let cleared = client
+            .save_notes("tok", MediaId(NonZeroU32::new(42).unwrap()), None)
+            .await
+            .expect("clear notes succeeds");
+        assert_eq!(cleared, None);
+        let req2 = req_rx.recv().unwrap();
+        assert!(req2.contains("\"notes\":\"\""));
         let _ = server.join();
     }
 }
