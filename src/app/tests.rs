@@ -1204,7 +1204,13 @@ fn sync_guard_balances_begin_and_end_on_success_and_error() {
 
     // 1. Success path: Terminal::draw emits exactly 1 Begin and 1 End.
     let sink = SharedSink::default();
-    let mut terminal = Terminal::new(SyncCrosstermBackend::new(sink.clone())).unwrap();
+    let mut terminal = Terminal::with_options(
+        SyncCrosstermBackend::new(sink.clone()),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 80, 24)),
+        },
+    )
+    .unwrap();
     terminal
         .draw(|f| {
             f.render_widget(ratatui::widgets::Paragraph::new("hello"), f.area());

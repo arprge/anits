@@ -141,8 +141,13 @@ fn sync_crossterm_backend_balances_mode_2026_across_draw_and_clear() {
     const END_2026: &[u8] = b"\x1b[?2026l";
 
     let writer = RecordingWriter::default();
-    let mut terminal = Terminal::new(SyncCrosstermBackend::new(writer.clone()))
-        .expect("create terminal with SyncCrosstermBackend");
+    let mut terminal = Terminal::with_options(
+        SyncCrosstermBackend::new(writer.clone()),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Fixed(ratatui::layout::Rect::new(0, 0, 80, 24)),
+        },
+    )
+    .expect("create terminal with SyncCrosstermBackend");
 
     // 1. Terminal::draw wraps cell updates in balanced Begin/End Mode 2026.
     terminal
