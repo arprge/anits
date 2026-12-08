@@ -1,8 +1,9 @@
 //! Black-box integration tests for terminal protocols, binary cache, fuzzy search, and OKLCH accents.
 
+mod common;
+
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,19 +17,17 @@ use anits::cache::{
 use anits::color::{
     adaptive_accent, adaptive_accent_with_options, contrast_ratio_rgb, extract_cover_accent,
 };
-use anits::config::{AppConfig, AuthSession, ThemePalette};
-use anits::domain::{
-    AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, NextAiringEpisode,
-};
+use anits::config::ThemePalette;
+use anits::domain::{AnimeItem, LibraryCollection, LibraryStatus, NextAiringEpisode};
 use anits::search::FuzzySearchEngine;
 use anits::{
     ActiveModal, AppCommand, AppEvent, AppState, FilterScope, FocusPane, SyncCrosstermBackend,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use common::{find_text_origin, key, make_anime_item, media_id};
+use crossterm::event::KeyCode;
 use image::{DynamicImage, ImageBuffer, Rgba};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, TestBackend};
-use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
 use ratatui::widgets::Paragraph;
 use ratatui_image::picker::Picker;
@@ -43,14 +42,6 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     ))
 }
 
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn media_id(raw: u32) -> MediaId {
-    MediaId(NonZeroU32::new(raw).expect("non-zero media id"))
-}
-
 fn make_item(
     id: u32,
     status: LibraryStatus,
@@ -60,24 +51,7 @@ fn make_item(
     progress: u32,
     episodes: Option<u32>,
 ) -> AnimeItem {
-    AnimeItem::new(
-        media_id(id),
-        title.to_owned(),
-        alt_title.map(str::to_owned),
-        episodes,
-        "FINISHED".to_owned(),
-        Some(88),
-        genres.iter().map(|s| (*s).to_owned()).collect(),
-        "Sample synopsis for integration tests.".to_owned(),
-        Some(format!("https://cdn.anilist.co/cover/{id}.jpg")),
-        Some(format!("https://anilist.co/anime/{id}")),
-        LibraryEntry {
-            id: NonZeroU32::new(id + 1000).map(EntryId),
-            status,
-            progress,
-            score: None,
-        },
-    )
+    make_anime_item(id, status, title, alt_title, genres, progress, episodes, None)
 }
 
 fn sample_library() -> LibraryCollection {
@@ -121,43 +95,7 @@ fn sample_library() -> LibraryCollection {
 }
 
 fn authenticated_state(library: LibraryCollection) -> AppState {
-    let auth = AuthSession {
-        access_token: Some("tok-integration".to_owned()),
-        client_id: Some("cid-integration".to_owned()),
-        username: Some("nkaet".to_owned()),
-    };
-    let mut state = AppState::from_config(AppConfig::default(), auth);
-    state.library = library;
-    state.rebuild_visible_rows();
-    state
-}
-
-fn buffer_to_string(buf: &Buffer) -> String {
-    let mut out = String::new();
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn find_text_origin(buf: &Buffer, needle: &str) -> (u16, u16) {
-    for y in 0..buf.area.height {
-        let mut row = String::with_capacity(buf.area.width as usize);
-        for x in 0..buf.area.width {
-            row.push_str(buf[(x, y)].symbol());
-        }
-        if let Some(byte_pos) = row.find(needle) {
-            let col = u16::try_from(row[..byte_pos].chars().count()).expect("column fits u16");
-            return (col, y);
-        }
-    }
-    panic!(
-        "expected {needle:?} in rendered buffer:\n{}",
-        buffer_to_string(buf)
-    );
+    common::authenticated_state(Some("nkaet"), library)
 }
 
 #[derive(Clone, Default)]
