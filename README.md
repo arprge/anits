@@ -4,10 +4,11 @@ Fast terminal user interface for managing your personal [AniList](https://anilis
 
 ## Preview
 
+![anits preview](assets/screenshots/search.png)
 ![anits preview](assets/screenshots/main.png)
 ![anits preview](assets/screenshots/keybind.png)
-![anits preview](assets/screenshots/tile.png)
-![anits preview](assets/screenshots/rate.png)
+![anits preview](assets/screenshots/browse.png)
+
 
 ## Features
 

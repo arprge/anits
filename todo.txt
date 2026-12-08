@@ -1,0 +1,4 @@
+install skills from convo and /learn
+
+
+1. List view now is bad, it completely hides the cover and leaves you with bunch of text

@@ -1,4 +1,17 @@
-# Unreleased Changes (since v0.1.3)
+# v0.1.4
+
+## Browse & Modals
+- **Browse views (`t` to cycle)**:
+  - **Carousel**: Horizontal card strip with a mirrored-L Info + Synopsis panel.
+  - **Grid**: Multi-row cover grid with 2D navigation, `Tab` / `Shift+Tab` section switching, and off-screen cover prefetching.
+  - **List**: Spotlight + ranked Browse table with a right-hand section switcher.
+- **Details popup (`Enter` / `i`)**: Full-width title header with status/score badges, cover art, studio, score bar, airing countdown, genre chips, and scrollable synopsis (`j` / `k`).
+- **Quick Search & Add (`A`)**: 2-row result cards with `4×2` cover thumbnails.
+- **Personal Notes (`n`)**: Added personal note editing/syncing and Spotlight display; fixed `Backspace` clearing the entire input in the numeric rating modal.
+
+## UI & Cover Art
+- Compacted Help modal layout, softened adaptive cover-accent saturation, standardized the `score_micro_bar` across views, and shortened status/view switch toasts to `900ms`.
+- Center-cropped covers to `2:3` for uniform card framing, used `large` / `medium` URLs for Browse and Search thumbnails, raised cover cache capacity to `48`, and added `Load Failed` / `Failed` placeholders when offline.
 
 ## Rate-Limit & Network Reliability
 - **Burst protection & sync deduplication** (`ef27787`):
@@ -30,7 +43,11 @@
   - Rendered only the visible table viewport rows around `table_offset` instead of allocating all rows on every keypress.
   - Coalesced queued `SaveSnapshot` persistence operations per user and restricted `prune_cover_cache` to full library syncs.
 
-## Caching & Disk Usage
+## Caching & Cover Art
+- **Aspect normalization, Browse snapshots & failure placeholders** (`5335355`):
+  - Added `normalize_cover_aspect` (`2:3` center-crop) and trimmed `pad_cover_vertical` margins (`h / 50`) for uniform card/spotlight framing across terminal font aspect ratios.
+  - Preferred `large` covers for Browse and `medium` covers for Quick Search thumbnails; raised `DEFAULT_COVER_CACHE_CAPACITY` to `48`, `MAX_CONCURRENT_COVER_DOWNLOADS` to `6`, and `BROWSE_SNAPSHOT_SCHEMA_VERSION` to `2`.
+  - Added `CoverCache::is_failed` so offline/failed cover downloads show `Load Failed` / `Failed` instead of `No Cover`.
 - **URL-keyed cover art cache** (`src/cache.rs`, `src/app.rs`):
   - Keyed cover cache files by both `media_id` and a deterministic URL hash (`<media_id>_<url_hash>.img`) so covers update automatically whenever AniList replaces an artwork URL, with zero extra HTTP requests.
   - Invalidated in-memory `CoverCache` entries on sync when an anime's `cover_url` changes.
@@ -64,5 +81,8 @@
   - Adapts accents to satisfy WCAG contrast (`>= 4.5:1` / `>= 3.0:1`) and calm saturation (`<= 0.50`) on RGB themes, and preserves exact OKLCH hues as balanced truecolor RGB on the `terminal` theme (respecting `NO_COLOR` and `COLORFGBG`).
   - Added `?` Help modal toggle (`[c]`) and `adaptive_cover_accent` config persistence.
 
-## Benchmarks & Verification
-- Added Criterion benchmark suites in `benches/` (`cache_bench`, `search_bench`, `color_bench`, `render_bench`) and black-box integration tests in `tests/integration_experiments.rs`.
+## Benchmarks, Tests & Code Structure
+- **Rust 2024 module split & CI fixes** (`5335355`, `14d708c`, `bd5bb82`, `06640f6`):
+  - Split `src/api.rs`, `src/app.rs`, and `src/ui.rs` into cohesive Rust 2024 submodules (`tests.rs`, `handlers.rs`, `browse.rs`, `runtime.rs`, `library.rs`, `modals.rs`) with shared builders in `src/test_support.rs`.
+  - Added Criterion benchmark suites in `benches/` (`cache_bench`, `search_bench`, `color_bench`, `render_bench`), integration tests in `tests/integration.rs`, and `TestBackend` UI acceptance tests in `tests/ui_refinements.rs`.
+  - Configured `SyncCrosstermBackend` tests with a fixed `80×24` viewport for headless CI runners.
