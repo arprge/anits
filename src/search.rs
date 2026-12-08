@@ -3,7 +3,7 @@
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
-use crate::domain::{LibraryCollection, LibraryStatus};
+use crate::domain::{CatalogMedia, LibraryCollection, LibraryStatus};
 
 const TITLE_WEIGHT: u32 = 3;
 const ALT_TITLE_WEIGHT: u32 = 2;
@@ -21,6 +21,14 @@ pub struct SearchHit {
     pub item_idx: usize,
     pub score: u32,
     /// Sorted, deduplicated Unicode character indices matched within `item.title` (empty if `title` did not match).
+    pub title_indices: Vec<u32>,
+}
+
+/// A single ranked search result pointing to a [`CatalogMedia`] item in a slice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogSearchHit {
+    pub item_idx: usize,
+    pub score: u32,
     pub title_indices: Vec<u32>,
 }
 
@@ -81,102 +89,20 @@ impl FuzzySearchEngine {
 
         for &status in statuses {
             for (item_idx, item) in library.items_for(status).iter().enumerate() {
-                self.indices_buf.clear();
-                let title_haystack = Utf32Str::new(&item.title, &mut self.buf);
-                let title_score =
-                    match pattern.indices(title_haystack, &mut self.matcher, &mut self.indices_buf)
-                    {
-                        Some(score) if score > 0 => score,
-                        _ => 0,
-                    };
-
-                let alt_score = item.alt_title.as_deref().map_or(0, |alt| {
-                    let alt_haystack = Utf32Str::new(alt, &mut self.buf);
-                    pattern.score(alt_haystack, &mut self.matcher).unwrap_or(0)
-                });
-
-                let mut genre_score = 0u32;
-                for genre in &item.genres {
-                    let genre_haystack = Utf32Str::new(genre, &mut self.buf);
-                    if let Some(score) = pattern.score(genre_haystack, &mut self.matcher) {
-                        genre_score = genre_score.max(score);
-                    }
-                }
-                if genre_score == 0 && item.genres.len() > 1 && pattern.atoms.len() > 1 {
-                    self.genre_buf.clear();
-                    for (idx, genre) in item.genres.iter().enumerate() {
-                        if idx > 0 {
-                            self.genre_buf.push(' ');
-                        }
-                        self.genre_buf.push_str(genre);
-                    }
-                    let joined_haystack = Utf32Str::new(&self.genre_buf, &mut self.buf);
-                    if let Some(score) = pattern.score(joined_haystack, &mut self.matcher) {
-                        genre_score = score;
-                    }
-                }
-
-                let weighted_title = if title_score > 0 {
-                    let exact_bonus = if equals_ignore_case(&item.title, trimmed) {
-                        EXACT_TITLE_MATCH_BONUS
-                    } else if contains_ignore_case(&item.title, trimmed) {
-                        SUBSTR_TITLE_MATCH_BONUS
-                    } else {
-                        0
-                    };
-                    title_score
-                        .saturating_mul(TITLE_WEIGHT)
-                        .saturating_add(exact_bonus)
-                } else {
-                    0
-                };
-
-                let weighted_alt = if alt_score > 0 {
-                    let exact_bonus = item.alt_title.as_deref().map_or(0, |alt| {
-                        if equals_ignore_case(alt, trimmed) {
-                            EXACT_ALT_MATCH_BONUS
-                        } else if contains_ignore_case(alt, trimmed) {
-                            SUBSTR_ALT_MATCH_BONUS
-                        } else {
-                            0
-                        }
+                if let Some((score, title_indices)) = self.score_fields(
+                    &pattern,
+                    trimmed,
+                    &item.title,
+                    item.alt_title.as_deref(),
+                    &item.genres,
+                ) {
+                    hits.push(SearchHit {
+                        status,
+                        item_idx,
+                        score,
+                        title_indices,
                     });
-                    alt_score
-                        .saturating_mul(ALT_TITLE_WEIGHT)
-                        .saturating_add(exact_bonus)
-                } else {
-                    0
-                };
-
-                let weighted_genre = genre_score.saturating_mul(GENRE_WEIGHT);
-
-                let base_score = weighted_title.max(weighted_alt).max(weighted_genre);
-                if base_score == 0 {
-                    continue;
                 }
-
-                let matched_fields = u32::from(title_score > 0)
-                    + u32::from(alt_score > 0)
-                    + u32::from(genre_score > 0);
-                let multi_field_bonus = matched_fields
-                    .saturating_sub(1)
-                    .saturating_mul(MULTI_FIELD_BONUS);
-                let score = base_score.saturating_add(multi_field_bonus);
-
-                let title_indices = if title_score > 0 {
-                    self.indices_buf.sort_unstable();
-                    self.indices_buf.dedup();
-                    self.indices_buf.clone()
-                } else {
-                    Vec::new()
-                };
-
-                hits.push(SearchHit {
-                    status,
-                    item_idx,
-                    score,
-                    title_indices,
-                });
             }
         }
 
@@ -188,6 +114,147 @@ impl FuzzySearchEngine {
         });
 
         hits
+    }
+
+    /// Filters and ranks [`CatalogMedia`] items matching `query`, preserving slice index tie-breaking.
+    pub fn filter_catalog_items(
+        &mut self,
+        items: &[CatalogMedia],
+        query: &str,
+    ) -> Vec<CatalogSearchHit> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+
+        let pattern = Pattern::parse(trimmed, CaseMatching::Smart, Normalization::Smart);
+        if pattern.atoms.is_empty() {
+            return Vec::new();
+        }
+
+        let mut hits = Vec::new();
+        for (item_idx, item) in items.iter().enumerate() {
+            if let Some((score, title_indices)) = self.score_fields(
+                &pattern,
+                trimmed,
+                &item.title,
+                item.alt_title.as_deref(),
+                &item.genres,
+            ) {
+                hits.push(CatalogSearchHit {
+                    item_idx,
+                    score,
+                    title_indices,
+                });
+            }
+        }
+
+        hits.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.item_idx.cmp(&b.item_idx))
+        });
+
+        hits
+    }
+
+    fn score_fields(
+        &mut self,
+        pattern: &Pattern,
+        trimmed: &str,
+        title: &str,
+        alt_title: Option<&str>,
+        genres: &[String],
+    ) -> Option<(u32, Vec<u32>)> {
+        self.indices_buf.clear();
+        let title_haystack = Utf32Str::new(title, &mut self.buf);
+        let title_score =
+            match pattern.indices(title_haystack, &mut self.matcher, &mut self.indices_buf) {
+                Some(score) if score > 0 => score,
+                _ => 0,
+            };
+
+        let alt_score = alt_title.map_or(0, |alt| {
+            let alt_haystack = Utf32Str::new(alt, &mut self.buf);
+            pattern.score(alt_haystack, &mut self.matcher).unwrap_or(0)
+        });
+
+        let mut genre_score = 0u32;
+        for genre in genres {
+            let genre_haystack = Utf32Str::new(genre, &mut self.buf);
+            if let Some(score) = pattern.score(genre_haystack, &mut self.matcher) {
+                genre_score = genre_score.max(score);
+            }
+        }
+        if genre_score == 0 && genres.len() > 1 && pattern.atoms.len() > 1 {
+            self.genre_buf.clear();
+            for (idx, genre) in genres.iter().enumerate() {
+                if idx > 0 {
+                    self.genre_buf.push(' ');
+                }
+                self.genre_buf.push_str(genre);
+            }
+            let joined_haystack = Utf32Str::new(&self.genre_buf, &mut self.buf);
+            if let Some(score) = pattern.score(joined_haystack, &mut self.matcher) {
+                genre_score = score;
+            }
+        }
+
+        let weighted_title = if title_score > 0 {
+            let exact_bonus = if equals_ignore_case(title, trimmed) {
+                EXACT_TITLE_MATCH_BONUS
+            } else if contains_ignore_case(title, trimmed) {
+                SUBSTR_TITLE_MATCH_BONUS
+            } else {
+                0
+            };
+            title_score
+                .saturating_mul(TITLE_WEIGHT)
+                .saturating_add(exact_bonus)
+        } else {
+            0
+        };
+
+        let weighted_alt = if alt_score > 0 {
+            let exact_bonus = alt_title.map_or(0, |alt| {
+                if equals_ignore_case(alt, trimmed) {
+                    EXACT_ALT_MATCH_BONUS
+                } else if contains_ignore_case(alt, trimmed) {
+                    SUBSTR_ALT_MATCH_BONUS
+                } else {
+                    0
+                }
+            });
+            alt_score
+                .saturating_mul(ALT_TITLE_WEIGHT)
+                .saturating_add(exact_bonus)
+        } else {
+            0
+        };
+
+        let weighted_genre = genre_score.saturating_mul(GENRE_WEIGHT);
+
+        let base_score = weighted_title.max(weighted_alt).max(weighted_genre);
+        if base_score == 0 {
+            return None;
+        }
+
+        let matched_fields =
+            u32::from(title_score > 0) + u32::from(alt_score > 0) + u32::from(genre_score > 0);
+        let multi_field_bonus = matched_fields
+            .saturating_sub(1)
+            .saturating_mul(MULTI_FIELD_BONUS);
+        let score = base_score.saturating_add(multi_field_bonus);
+
+        let title_indices = if title_score > 0 {
+            self.indices_buf.sort_unstable();
+            self.indices_buf.dedup();
+            self.indices_buf.clone()
+        } else {
+            Vec::new()
+        };
+
+        Some((score, title_indices))
     }
 }
 

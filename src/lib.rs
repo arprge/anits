@@ -9,15 +9,19 @@ pub mod color;
 pub mod config;
 pub mod domain;
 pub mod search;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod ui;
 
 pub use api::AnilistClient;
 pub use app::{
-    ActiveModal, AppCommand, AppEvent, AppState, FilterScope, FocusPane, LayoutRegions,
+    ActiveModal, AppCommand, AppEvent, AppPage, AppState, FilterScope, FocusPane, LayoutRegions,
     PasteOutcome, Screen, SyncCrosstermBackend, run_app,
 };
 pub use config::{load_app_config, load_auth_session};
-pub use domain::MediaType;
+pub use domain::{
+    AnimeSeason, BrowseBundle, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia, MediaType,
+};
 
 pub(crate) fn current_unix_secs() -> u64 {
     SystemTime::now()

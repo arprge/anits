@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::hint::black_box;
 use std::num::NonZeroU32;
 
-use anits::AppState;
 use anits::config::{AppConfig, AuthSession};
 use anits::domain::{
-    AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, NextAiringEpisode,
-    ScoreRaw,
+    AnimeItem, AnimeSeason, BrowseBundle, BrowseViewMode, CatalogMedia, EntryId, LibraryCollection,
+    LibraryEntry, LibraryStatus, MediaId, MediaType, NextAiringEpisode, ScoreRaw,
 };
+use anits::{AppCommand, AppEvent, AppState};
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -98,5 +98,71 @@ fn bench_render_500(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_render_500);
+fn bench_render_browse(c: &mut Criterion) {
+    let mut state = make_bench_state(100);
+    let request_seq = match state.open_seasonals().as_slice() {
+        [AppCommand::FetchBrowse { request_seq, .. }] => *request_seq,
+        _ => 1,
+    };
+    let catalog_items: Vec<CatalogMedia> = (1..=25)
+        .map(|i| CatalogMedia {
+            id: MediaId(NonZeroU32::new(i).expect("non-zero id")),
+            media_type: MediaType::Anime,
+            title: format!("Trending Anime #{i}"),
+            alt_title: Some(format!("Alt Title #{i}")),
+            episodes: Some(12),
+            release_status: "RELEASING".to_owned(),
+            format: Some("TV".to_owned()),
+            season: Some(AnimeSeason::Fall),
+            season_year: Some(2026),
+            next_airing: NextAiringEpisode::new(5, 1_796_500_000),
+            average_score: Some(80 + u8::try_from(i % 15).unwrap_or(0)),
+            popularity: Some(120_000 - i * 2_000),
+            genres: vec!["Action".to_owned(), "Drama".to_owned()],
+            studio: Some("Madhouse".to_owned()),
+            description_text: "Fast TUI Browse entry with Spotlight gauge and podium indicator."
+                .to_owned(),
+            cover_url: None,
+            site_url: Some(format!("https://anilist.co/anime/{i}")),
+        })
+        .collect();
+    state.apply_event(AppEvent::BrowseLoaded {
+        epoch: state.session_epoch(),
+        request_seq,
+        media_type: MediaType::Anime,
+        season: state.seasonals.season,
+        year: state.seasonals.year,
+        bundle: BrowseBundle {
+            trending: catalog_items.clone(),
+            this_season: catalog_items.clone(),
+            next_season: vec![],
+            popular: catalog_items.clone(),
+            top_rated: catalog_items,
+        },
+        rate_limit: Default::default(),
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 44)).expect("test terminal");
+    let mut group = c.benchmark_group("render_browse_25");
+    group.throughput(Throughput::Elements(1));
+    state.seasonals.view_mode = BrowseViewMode::Grid;
+    group.bench_function("render_browse_grid_steady_state", |b| {
+        b.iter(|| {
+            terminal
+                .draw(|frame| anits::ui::render(frame, black_box(&mut state)))
+                .expect("render browse grid");
+        });
+    });
+    state.seasonals.view_mode = BrowseViewMode::List;
+    group.bench_function("render_browse_list_steady_state", |b| {
+        b.iter(|| {
+            terminal
+                .draw(|frame| anits::ui::render(frame, black_box(&mut state)))
+                .expect("render browse list");
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, bench_render_500, bench_render_browse);
 criterion_main!(benches);

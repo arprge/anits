@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lru::LruCache;
@@ -18,9 +18,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::domain::{LibraryCollection, MediaId, MediaType};
+use crate::domain::{AnimeSeason, BrowseBundle, LibraryCollection, MediaId, MediaType};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+pub const BROWSE_SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+pub const BROWSE_CACHE_TTL_SECS: u64 = 15 * 60;
 pub const BINARY_SNAPSHOT_MAGIC: &[u8; 8] = b"ANITSRK2";
 pub const BINARY_SNAPSHOT_HEADER_LEN: usize = 32;
 pub const SNAPSHOT_FLAG_RAW: u32 = 0;
@@ -29,8 +31,8 @@ pub const MAX_UNCOMPRESSED_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) const COVER_RESIZE: Resize = Resize::Scale(Some(image::imageops::FilterType::Triangle));
 
-const DEFAULT_COVER_CACHE_CAPACITY: usize = 34;
-const MAX_CONCURRENT_COVER_DOWNLOADS: usize = 4;
+const DEFAULT_COVER_CACHE_CAPACITY: usize = 48;
+const MAX_CONCURRENT_COVER_DOWNLOADS: usize = 6;
 const MAX_CONCURRENT_COVER_DECODES: usize = 4;
 const MAX_DISK_COVERS: usize = 500;
 
@@ -75,6 +77,24 @@ pub struct LibrarySnapshot {
     pub username: String,
     pub saved_at_unix: u64,
     pub library: LibraryCollection,
+}
+
+#[derive(Debug, Clone, Archive, RkyvSerialize, RkyvDeserialize)]
+pub struct BrowseSnapshot {
+    pub version: u32,
+    pub media_type: MediaType,
+    pub season: AnimeSeason,
+    pub year: i32,
+    pub saved_at_unix: u64,
+    pub bundle: BrowseBundle,
+}
+
+#[must_use]
+pub fn browse_snapshot_path_for(cache_dir: &Path, media_type: MediaType) -> PathBuf {
+    match media_type {
+        MediaType::Anime => cache_dir.join("browse_anime.rkyv"),
+        MediaType::Manga => cache_dir.join("browse_manga.rkyv"),
+    }
 }
 
 #[must_use]
@@ -127,6 +147,31 @@ pub fn binary_snapshot_path(cache_dir: &Path, username: &str) -> PathBuf {
     binary_snapshot_path_for(cache_dir, username, MediaType::Anime)
 }
 
+fn frame_binary_archive(
+    version: u32,
+    saved_at_unix: u64,
+    archived: &[u8],
+    mode: SnapshotMode,
+) -> Vec<u8> {
+    let compressed;
+    let payload: &[u8] = match mode {
+        SnapshotMode::Raw => archived,
+        SnapshotMode::Lz4 => {
+            compressed = lz4_flex::block::compress_prepend_size(archived);
+            compressed.as_slice()
+        }
+    };
+
+    let mut out = Vec::with_capacity(BINARY_SNAPSHOT_HEADER_LEN + payload.len());
+    out.extend_from_slice(BINARY_SNAPSHOT_MAGIC);
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&mode.flag().to_le_bytes());
+    out.extend_from_slice(&saved_at_unix.to_le_bytes());
+    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(payload);
+    out
+}
+
 /// Encodes `snapshot` into the 32-byte-aligned `ANITSRK2` binary format.
 pub fn encode_binary_snapshot(
     snapshot: &LibrarySnapshot,
@@ -134,24 +179,12 @@ pub fn encode_binary_snapshot(
 ) -> Result<Vec<u8>, CacheError> {
     let archived = rkyv::to_bytes::<rkyv::rancor::Error>(snapshot)
         .map_err(|e| CacheError::Binary(e.to_string()))?;
-
-    let compressed;
-    let payload: &[u8] = match mode {
-        SnapshotMode::Raw => archived.as_slice(),
-        SnapshotMode::Lz4 => {
-            compressed = lz4_flex::block::compress_prepend_size(archived.as_slice());
-            compressed.as_slice()
-        }
-    };
-
-    let mut out = Vec::with_capacity(BINARY_SNAPSHOT_HEADER_LEN + payload.len());
-    out.extend_from_slice(BINARY_SNAPSHOT_MAGIC);
-    out.extend_from_slice(&snapshot.version.to_le_bytes());
-    out.extend_from_slice(&mode.flag().to_le_bytes());
-    out.extend_from_slice(&snapshot.saved_at_unix.to_le_bytes());
-    out.extend_from_slice(&[0u8; 8]);
-    out.extend_from_slice(payload);
-    Ok(out)
+    Ok(frame_binary_archive(
+        snapshot.version,
+        snapshot.saved_at_unix,
+        archived.as_slice(),
+        mode,
+    ))
 }
 
 enum AlignedArchiveBuffer {
@@ -168,7 +201,7 @@ impl AlignedArchiveBuffer {
     }
 }
 
-fn read_aligned_binary_archive(path: &Path) -> Option<AlignedArchiveBuffer> {
+fn read_aligned_binary_archive(path: &Path, expected_version: u32) -> Option<AlignedArchiveBuffer> {
     let mut file = std::fs::File::open(path).ok()?;
     let file_len = usize::try_from(file.metadata().ok()?.len()).ok()?;
     if !(BINARY_SNAPSHOT_HEADER_LEN..=BINARY_SNAPSHOT_HEADER_LEN + MAX_UNCOMPRESSED_SNAPSHOT_BYTES)
@@ -186,7 +219,7 @@ fn read_aligned_binary_archive(path: &Path) -> Option<AlignedArchiveBuffer> {
         return None;
     }
     let version = u32::from_le_bytes(header[8..12].try_into().ok()?);
-    if version != SNAPSHOT_SCHEMA_VERSION {
+    if version != expected_version {
         return None;
     }
     let flags = u32::from_le_bytes(header[12..16].try_into().ok()?);
@@ -232,7 +265,7 @@ fn load_binary_snapshot_for(
     media_type: MediaType,
 ) -> Option<LibrarySnapshot> {
     let path = binary_snapshot_path_for(cache_dir, username, media_type);
-    let buf = read_aligned_binary_archive(&path)?;
+    let buf = read_aligned_binary_archive(&path, SNAPSHOT_SCHEMA_VERSION)?;
     let archived = access_verified_snapshot(&buf, username)?;
     rkyv::deserialize::<LibrarySnapshot, rkyv::rancor::Error>(archived).ok()
 }
@@ -265,10 +298,85 @@ pub fn peek_snapshot_freshness_for(
     window_secs: u64,
 ) -> Option<bool> {
     let path = binary_snapshot_path_for(cache_dir, username, media_type);
-    let buf = read_aligned_binary_archive(&path)?;
+    let buf = read_aligned_binary_archive(&path, SNAPSHOT_SCHEMA_VERSION)?;
     let archived = access_verified_snapshot(&buf, username)?;
     let saved_at = archived.saved_at_unix.to_native();
     Some(now_unix >= saved_at && (now_unix - saved_at) < window_secs)
+}
+
+/// Validates browse disk snapshot via `rkyv::access` and checks media type + anime season before deserializing.
+#[must_use]
+pub fn load_browse_snapshot(
+    cache_dir: &Path,
+    media_type: MediaType,
+    season: AnimeSeason,
+    year: i32,
+) -> Option<BrowseSnapshot> {
+    let path = browse_snapshot_path_for(cache_dir, media_type);
+    let buf = read_aligned_binary_archive(&path, BROWSE_SNAPSHOT_SCHEMA_VERSION)?;
+    let archived =
+        rkyv::access::<ArchivedBrowseSnapshot, rkyv::rancor::Error>(buf.payload_slice()).ok()?;
+    if archived.version.to_native() != BROWSE_SNAPSHOT_SCHEMA_VERSION {
+        return None;
+    }
+    let archived_mt =
+        rkyv::deserialize::<MediaType, rkyv::rancor::Error>(&archived.media_type).ok()?;
+    if archived_mt != media_type {
+        return None;
+    }
+    if media_type == MediaType::Anime {
+        let archived_season =
+            rkyv::deserialize::<AnimeSeason, rkyv::rancor::Error>(&archived.season).ok()?;
+        if archived_season != season || archived.year.to_native() != year {
+            return None;
+        }
+    }
+    rkyv::deserialize::<BrowseSnapshot, rkyv::rancor::Error>(archived).ok()
+}
+
+pub async fn save_browse_snapshot(
+    cache_dir: PathBuf,
+    media_type: MediaType,
+    season: AnimeSeason,
+    year: i32,
+    bundle: BrowseBundle,
+) -> Result<(), CacheError> {
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|source| CacheError::Io {
+            path: cache_dir.clone(),
+            source,
+        })?;
+
+    let dest = browse_snapshot_path_for(&cache_dir, media_type);
+    let saved_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let snapshot = BrowseSnapshot {
+        version: BROWSE_SNAPSHOT_SCHEMA_VERSION,
+        media_type,
+        season,
+        year,
+        saved_at_unix,
+        bundle,
+    };
+    let prefix = match media_type {
+        MediaType::Anime => "browse_anime",
+        MediaType::Manga => "browse_manga",
+    };
+    let bytes = tokio::task::spawn_blocking(move || {
+        let archived = rkyv::to_bytes::<rkyv::rancor::Error>(&snapshot)
+            .map_err(|e| CacheError::Binary(e.to_string()))?;
+        Ok::<_, CacheError>(frame_binary_archive(
+            snapshot.version,
+            snapshot.saved_at_unix,
+            archived.as_slice(),
+            SnapshotMode::Lz4,
+        ))
+    })
+    .await??;
+    write_file_atomic(&cache_dir, &dest, prefix, &bytes).await?;
+    Ok(())
 }
 
 /// Validates `.rkyv` header + `archived.username` via `rkyv::access` without deserializing
@@ -422,6 +530,19 @@ impl CoverCache {
         self.entries.get_mut(&id).map(|entry| &mut entry.proto)
     }
 
+    /// Returns the exact cell dimensions that `COVER_RESIZE` will render this cover into
+    /// inside `max_area`, accounting for both the image's aspect ratio and the terminal's
+    /// actual font cell size. Returns `None` if the cover is not yet decoded in cache.
+    #[must_use]
+    pub fn fitted_size(&self, id: MediaId, max_area: Rect) -> Option<(u16, u16)> {
+        if max_area.width == 0 || max_area.height == 0 {
+            return None;
+        }
+        let entry = self.entries.peek(&id)?;
+        let size = entry.proto.size_for(COVER_RESIZE, max_area.into());
+        (size.width > 0 && size.height > 0).then_some((size.width, size.height))
+    }
+
     #[must_use]
     pub fn get_accent(&self, id: MediaId) -> Option<[u8; 3]> {
         self.entries.peek(&id).and_then(|entry| entry.accent)
@@ -479,11 +600,16 @@ impl CoverCache {
     pub fn is_loading(&self, id: MediaId) -> bool {
         self.in_flight.contains(&id)
     }
+
+    #[must_use]
+    pub fn is_failed(&self, id: MediaId) -> bool {
+        self.failed.contains(&id)
+    }
 }
 
 #[derive(Clone)]
 pub struct CoverLoader {
-    http: reqwest::Client,
+    http: Arc<RwLock<reqwest::Client>>,
     covers_dir: PathBuf,
     picker: Picker,
     semaphore: Arc<Semaphore>,
@@ -493,6 +619,15 @@ pub struct CoverLoader {
 impl CoverLoader {
     #[must_use]
     pub fn new(http: reqwest::Client, covers_dir: PathBuf, picker: Picker) -> Self {
+        Self::with_shared_http(Arc::new(RwLock::new(http)), covers_dir, picker)
+    }
+
+    #[must_use]
+    pub(crate) fn with_shared_http(
+        http: Arc<RwLock<reqwest::Client>>,
+        covers_dir: PathBuf,
+        picker: Picker,
+    ) -> Self {
         Self {
             http,
             covers_dir,
@@ -515,7 +650,7 @@ impl CoverLoader {
         target_area: Rect,
         tx: mpsc::UnboundedSender<CoverLoaded>,
     ) {
-        let http = self.http.clone();
+        let http = Arc::clone(&self.http);
         let covers_dir = self.covers_dir.clone();
         let disk_path = self.cover_path(media_id, &url);
         let picker = self.picker.clone();
@@ -624,12 +759,53 @@ fn hash_cover_url(url: &str) -> u64 {
     hash
 }
 
+async fn download_cover_bytes(
+    shared_http: &Arc<RwLock<reqwest::Client>>,
+    url: &str,
+) -> Result<Vec<u8>, String> {
+    for attempt in 0..2 {
+        let http = shared_http
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let response = match http.get(url).send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                if let Ok(fresh) = crate::api::build_http_client() {
+                    *shared_http.write().unwrap_or_else(|e| e.into_inner()) = fresh;
+                }
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(format!("cover download failed: {e}"));
+            }
+        };
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("cover download returned HTTP {status}"));
+        }
+        match response.bytes().await {
+            Ok(bytes) => return Ok(bytes.to_vec()),
+            Err(e) => {
+                if let Ok(fresh) = crate::api::build_http_client() {
+                    *shared_http.write().unwrap_or_else(|e| e.into_inner()) = fresh;
+                }
+                if attempt == 0 {
+                    continue;
+                }
+                return Err(format!("cover response read failed: {e}"));
+            }
+        }
+    }
+    Err("cover download failed".to_owned())
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "internal helper coordinates HTTP, disk cache, and bounded decode semaphores"
 )]
 async fn load_or_fetch_cover(
-    http: reqwest::Client,
+    http: Arc<RwLock<reqwest::Client>>,
     covers_dir: PathBuf,
     disk_path: PathBuf,
     picker: Picker,
@@ -660,17 +836,9 @@ async fn load_or_fetch_cover(
         return (Err("cover semaphore closed".to_owned()), None);
     };
 
-    let response = match http.get(&url).send().await {
-        Ok(resp) => resp,
-        Err(e) => return (Err(format!("cover download failed: {e}")), None),
-    };
-    let status = response.status();
-    if !status.is_success() {
-        return (Err(format!("cover download returned HTTP {status}")), None);
-    }
-    let body = match response.bytes().await {
+    let body = match download_cover_bytes(&http, &url).await {
         Ok(bytes) => bytes,
-        Err(e) => return (Err(format!("cover response read failed: {e}")), None),
+        Err(e) => return (Err(e), None),
     };
     // Release network concurrency slot before blocking decode or disk I/O.
     drop(permit);
@@ -705,7 +873,7 @@ where
         let img = image::load_from_memory(bytes.as_ref())
             .map_err(|e| format!("image decode failed: {e}"))?;
         let accent = crate::color::extract_cover_accent(&img);
-        let img = pad_cover_vertical(img);
+        let img = pad_cover_vertical(normalize_cover_aspect(img));
         let mut proto = picker.new_resize_protocol(img);
         pre_encode_protocol(&mut proto, target_area);
         Ok((proto, accent))
@@ -714,11 +882,37 @@ where
     .map_err(|e| format!("cover decode task failed: {e}"))?
 }
 
-/// Adds subtle transparent vertical padding (~4% top and bottom) to a decoded cover
-/// so terminal image protocols show a balanced sub-cell margin without sacrificing full rows.
+/// Center-crops a decoded cover to a uniform 2:3 portrait aspect ratio (like CSS
+/// `object-fit: cover`) so posters with slightly different source dimensions fill
+/// carousel cards and spotlight frames at identical heights with no uneven gaps.
+pub fn normalize_cover_aspect(img: image::DynamicImage) -> image::DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return img;
+    }
+    let lhs = u64::from(w) * 3;
+    let rhs = u64::from(h) * 2;
+    if lhs > rhs {
+        let crop_w = ((u64::from(h) * 2) / 3).max(1) as u32;
+        if crop_w < w {
+            let x = (w - crop_w) / 2;
+            return img.crop_imm(x, 0, crop_w, h);
+        }
+    } else if lhs < rhs {
+        let crop_h = ((u64::from(w) * 3) / 2).max(1) as u32;
+        if crop_h < h {
+            let y = (h - crop_h) / 2;
+            return img.crop_imm(0, y, w, crop_h);
+        }
+    }
+    img
+}
+
+/// Adds subtle transparent vertical padding (~2% top and bottom) to a decoded cover
+/// so terminal image protocols show a crisp sub-cell margin without creating a visible gap.
 pub fn pad_cover_vertical(img: image::DynamicImage) -> image::DynamicImage {
     let (w, h) = (img.width(), img.height());
-    let pad_y = h / 25;
+    let pad_y = h / 50;
     if w == 0 || h == 0 || pad_y == 0 {
         return img;
     }
@@ -1180,8 +1374,10 @@ mod tests {
 
         cache.mark_failed(id1);
         assert!(!cache.is_loading(id1));
+        assert!(cache.is_failed(id1));
         assert!(!cache.try_mark_in_flight(id1));
         cache.clear_failures();
+        assert!(!cache.is_failed(id1));
         assert!(cache.try_mark_in_flight(id1));
 
         cache.insert(id1, dummy_protocol());
@@ -1329,6 +1525,55 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cover_loader_retries_once_after_transport_drop() {
+        let dir = unique_temp_dir("cover_drop_retry");
+        std::fs::create_dir_all(&dir).expect("create covers dir");
+
+        let png = tiny_png_bytes();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback server");
+        let addr = listener.local_addr().expect("local addr");
+        let png_resp = png.clone();
+        let server = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 512];
+                    let _ = stream.read(&mut req_buf);
+                    if attempt == 0 {
+                        // Drop first connection to simulate dead pooled socket after wake/Wi-Fi blip.
+                        drop(stream);
+                    } else {
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            png_resp.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes());
+                        let _ = stream.write_all(&png_resp);
+                        let _ = stream.flush();
+                    }
+                }
+            }
+        });
+
+        let loader = CoverLoader::new(reqwest::Client::new(), dir.clone(), test_picker());
+        let id = media_id(89);
+        let url = format!("http://{addr}/cover-retry.png");
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        loader.request_cover(id, url, Rect::new(0, 0, 12, 12), tx);
+
+        let loaded = rx.recv().await.expect("receive retried cover");
+        assert_eq!(loaded.media_id, id);
+        assert!(
+            loaded.result.is_ok(),
+            "expected cover download to recover on retry, got: {:?}",
+            loaded.result.err()
+        );
+
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cover_filename_changes_with_url_and_prune_removes_stale_and_excess_files() {
         let dir = unique_temp_dir("cover_prune");
         std::fs::create_dir_all(&dir).expect("create covers dir");
@@ -1374,22 +1619,22 @@ mod tests {
     }
 
     #[test]
-    fn default_cover_cache_retains_34_entries_and_evicts_lru_on_35th() {
+    fn default_cover_cache_retains_48_entries_and_evicts_lru_on_49th() {
         let mut cache = CoverCache::default();
-        for idx in 1..=34u32 {
+        for idx in 1..=48u32 {
             cache.insert(media_id(idx), dummy_protocol());
         }
-        for idx in 1..=34u32 {
+        for idx in 1..=48u32 {
             assert!(cache.contains(media_id(idx)), "expected id {idx} in cache");
         }
 
         // Touch id 1 so id 2 becomes the least-recently-used entry.
         assert!(cache.get_mut(media_id(1)).is_some());
 
-        cache.insert(media_id(35), dummy_protocol());
+        cache.insert(media_id(49), dummy_protocol());
         assert!(cache.contains(media_id(1)));
         assert!(!cache.contains(media_id(2)));
-        assert!(cache.contains(media_id(35)));
+        assert!(cache.contains(media_id(49)));
     }
 
     #[test]
@@ -1398,25 +1643,42 @@ mod tests {
             DynamicImage::ImageRgba8(ImageBuffer::from_pixel(20, 100, Rgba([200, 100, 50, 255])));
         let padded = pad_cover_vertical(src).to_rgba8();
         assert_eq!(padded.width(), 20);
-        // 100 / 25 = 4 px top + 4 px bottom
-        assert_eq!(padded.height(), 108);
+        // 100 / 50 = 2 px top + 2 px bottom
+        assert_eq!(padded.height(), 104);
         assert_eq!(*padded.get_pixel(0, 0), Rgba([0, 0, 0, 0]));
-        assert_eq!(*padded.get_pixel(0, 3), Rgba([0, 0, 0, 0]));
-        assert_eq!(*padded.get_pixel(0, 4), Rgba([200, 100, 50, 255]));
-        assert_eq!(*padded.get_pixel(0, 103), Rgba([200, 100, 50, 255]));
-        assert_eq!(*padded.get_pixel(0, 104), Rgba([0, 0, 0, 0]));
-        assert_eq!(*padded.get_pixel(0, 107), Rgba([0, 0, 0, 0]));
+        assert_eq!(*padded.get_pixel(0, 1), Rgba([0, 0, 0, 0]));
+        assert_eq!(*padded.get_pixel(0, 2), Rgba([200, 100, 50, 255]));
+        assert_eq!(*padded.get_pixel(0, 101), Rgba([200, 100, 50, 255]));
+        assert_eq!(*padded.get_pixel(0, 102), Rgba([0, 0, 0, 0]));
+        assert_eq!(*padded.get_pixel(0, 103), Rgba([0, 0, 0, 0]));
 
         // Non-RGBA8 input also converts and preserves exact pixels.
         let rgb_src =
             DynamicImage::ImageRgb8(ImageBuffer::from_pixel(10, 50, image::Rgb([10, 20, 30])));
         let rgb_padded = pad_cover_vertical(rgb_src).to_rgba8();
         assert_eq!(rgb_padded.width(), 10);
-        assert_eq!(rgb_padded.height(), 54);
-        assert_eq!(*rgb_padded.get_pixel(5, 1), Rgba([0, 0, 0, 0]));
-        assert_eq!(*rgb_padded.get_pixel(5, 2), Rgba([10, 20, 30, 255]));
-        assert_eq!(*rgb_padded.get_pixel(5, 51), Rgba([10, 20, 30, 255]));
-        assert_eq!(*rgb_padded.get_pixel(5, 52), Rgba([0, 0, 0, 0]));
+        assert_eq!(rgb_padded.height(), 52);
+        assert_eq!(*rgb_padded.get_pixel(5, 0), Rgba([0, 0, 0, 0]));
+        assert_eq!(*rgb_padded.get_pixel(5, 1), Rgba([10, 20, 30, 255]));
+        assert_eq!(*rgb_padded.get_pixel(5, 50), Rgba([10, 20, 30, 255]));
+        assert_eq!(*rgb_padded.get_pixel(5, 51), Rgba([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn normalize_cover_aspect_center_crops_wider_and_taller_posters_to_2_by_3() {
+        let wide = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(460, 650, Rgba([1, 2, 3, 255])));
+        let cropped_wide = normalize_cover_aspect(wide);
+        assert_eq!(cropped_wide.width(), 433);
+        assert_eq!(cropped_wide.height(), 650);
+
+        let tall = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(460, 720, Rgba([1, 2, 3, 255])));
+        let cropped_tall = normalize_cover_aspect(tall);
+        assert_eq!(cropped_tall.width(), 460);
+        assert_eq!(cropped_tall.height(), 690);
+
+        let exact = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(400, 600, Rgba([1, 2, 3, 255])));
+        let unchanged = normalize_cover_aspect(exact);
+        assert_eq!((unchanged.width(), unchanged.height()), (400, 600));
     }
 
     #[test]
@@ -1481,6 +1743,74 @@ mod tests {
         remove_library_snapshot(&dir, "alice");
         assert!(!binary_snapshot_path_for(&dir, "alice", MediaType::Anime).exists());
         assert!(!binary_snapshot_path_for(&dir, "alice", MediaType::Manga).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn browse_snapshots_roundtrip_and_reject_mismatched_anime_season() {
+        let dir = unique_temp_dir("browse_snapshots");
+        let item = crate::domain::CatalogMedia {
+            id: media_id(901),
+            media_type: MediaType::Anime,
+            title: "Cached Hit".to_owned(),
+            alt_title: None,
+            episodes: Some(12),
+            release_status: "RELEASING".to_owned(),
+            format: Some("TV".to_owned()),
+            season: Some(AnimeSeason::Fall),
+            season_year: Some(2026),
+            next_airing: None,
+            average_score: Some(88),
+            popularity: Some(50_000),
+            genres: vec!["Action".to_owned()],
+            studio: None,
+            description_text: "Cached.".to_owned(),
+            cover_url: None,
+            site_url: None,
+        };
+        let bundle = BrowseBundle {
+            trending: vec![item.clone()],
+            this_season: vec![item],
+            next_season: vec![],
+            popular: vec![],
+            top_rated: vec![],
+        };
+
+        save_browse_snapshot(
+            dir.clone(),
+            MediaType::Anime,
+            AnimeSeason::Fall,
+            2026,
+            bundle.clone(),
+        )
+        .await
+        .expect("save browse anime");
+
+        let loaded =
+            load_browse_snapshot(&dir, MediaType::Anime, AnimeSeason::Fall, 2026).expect("load");
+        assert_eq!(loaded.bundle.trending[0].title, "Cached Hit");
+        assert!(load_browse_snapshot(&dir, MediaType::Anime, AnimeSeason::Winter, 2027).is_none());
+
+        let mut manga_item = loaded.bundle.trending[0].clone();
+        manga_item.media_type = MediaType::Manga;
+        manga_item.title = "Cached Manga".to_owned();
+        save_browse_snapshot(
+            dir.clone(),
+            MediaType::Manga,
+            AnimeSeason::Fall,
+            2026,
+            BrowseBundle {
+                trending: vec![manga_item],
+                ..BrowseBundle::default()
+            },
+        )
+        .await
+        .expect("save browse manga");
+
+        // Manga snapshots ignore season/year mismatch because charts are seasonless.
+        let loaded_manga = load_browse_snapshot(&dir, MediaType::Manga, AnimeSeason::Spring, 2025)
+            .expect("load manga");
+        assert_eq!(loaded_manga.bundle.trending[0].title, "Cached Manga");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

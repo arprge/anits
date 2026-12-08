@@ -135,6 +135,22 @@ impl MediaType {
             Self::Manga => "Chapters",
         }
     }
+
+    #[must_use]
+    pub const fn noun_plural(self) -> &'static str {
+        match self {
+            Self::Anime => "anime",
+            Self::Manga => "manga",
+        }
+    }
+
+    #[must_use]
+    pub const fn unit_short_lower(self) -> &'static str {
+        match self {
+            Self::Anime => "ep",
+            Self::Manga => "ch",
+        }
+    }
 }
 
 impl fmt::Display for MediaType {
@@ -1132,43 +1148,7 @@ impl AnimeItem {
 
     #[must_use]
     pub fn release_status_display(&self) -> Cow<'static, str> {
-        match self.release_status.as_str() {
-            "FINISHED" => return Cow::Borrowed("Finished"),
-            "RELEASING" => return Cow::Borrowed("Releasing"),
-            "NOT_YET_RELEASED" => return Cow::Borrowed("Not Yet Released"),
-            "CANCELLED" => return Cow::Borrowed("Cancelled"),
-            "HIATUS" => return Cow::Borrowed("Hiatus"),
-            "UNKNOWN" | "" => return Cow::Borrowed("Unknown"),
-            _ => {}
-        }
-
-        let mut out = String::with_capacity(self.release_status.len());
-        for (idx, word) in self
-            .release_status
-            .split('_')
-            .filter(|w| !w.is_empty())
-            .enumerate()
-        {
-            if idx > 0 {
-                out.push(' ');
-            }
-            let mut chars = word.chars();
-            if let Some(first) = chars.next() {
-                for up in first.to_uppercase() {
-                    out.push(up);
-                }
-                for rest in chars {
-                    for low in rest.to_lowercase() {
-                        out.push(low);
-                    }
-                }
-            }
-        }
-        if out.is_empty() {
-            Cow::Borrowed("Unknown")
-        } else {
-            Cow::Owned(out)
-        }
+        format_release_status(&self.release_status)
     }
 
     #[must_use]
@@ -1187,6 +1167,377 @@ impl AnimeItem {
         }
         let lowercase_query = needle.to_lowercase();
         self.matches_normalized(&lowercase_query)
+    }
+}
+
+fn format_release_status(raw: &str) -> Cow<'static, str> {
+    match raw {
+        "FINISHED" => Cow::Borrowed("Finished"),
+        "RELEASING" => Cow::Borrowed("Releasing"),
+        "NOT_YET_RELEASED" => Cow::Borrowed("Not Yet Released"),
+        "CANCELLED" => Cow::Borrowed("Cancelled"),
+        "HIATUS" => Cow::Borrowed("Hiatus"),
+        "UNKNOWN" | "" => Cow::Borrowed("Unknown"),
+        _ => title_case_enum(raw, "Unknown"),
+    }
+}
+
+fn title_case_enum(raw: &str, fallback: &'static str) -> Cow<'static, str> {
+    let mut out = String::with_capacity(raw.len());
+    for (idx, word) in raw.split('_').filter(|w| !w.is_empty()).enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            for up in first.to_uppercase() {
+                out.push(up);
+            }
+            for rest in chars {
+                for low in rest.to_lowercase() {
+                    out.push(low);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        Cow::Borrowed(fallback)
+    } else {
+        Cow::Owned(out)
+    }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    Archive,
+    RkyvSerialize,
+    RkyvDeserialize,
+)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AnimeSeason {
+    Winter,
+    Spring,
+    Summer,
+    Fall,
+}
+
+impl AnimeSeason {
+    pub const ALL: [Self; 4] = [Self::Winter, Self::Spring, Self::Summer, Self::Fall];
+
+    #[must_use]
+    pub const fn graphql_value(self) -> &'static str {
+        match self {
+            Self::Winter => "WINTER",
+            Self::Spring => "SPRING",
+            Self::Summer => "SUMMER",
+            Self::Fall => "FALL",
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Winter => "Winter",
+            Self::Spring => "Spring",
+            Self::Summer => "Summer",
+            Self::Fall => "Fall",
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self, year: i32) -> (Self, i32) {
+        match self {
+            Self::Winter => (Self::Spring, year),
+            Self::Spring => (Self::Summer, year),
+            Self::Summer => (Self::Fall, year),
+            Self::Fall => (Self::Winter, year.saturating_add(1)),
+        }
+    }
+
+    #[must_use]
+    pub const fn prev(self, year: i32) -> (Self, i32) {
+        match self {
+            Self::Winter => (Self::Fall, year.saturating_sub(1)),
+            Self::Spring => (Self::Winter, year),
+            Self::Summer => (Self::Spring, year),
+            Self::Fall => (Self::Summer, year),
+        }
+    }
+
+    /// Computes the current AniList `(AnimeSeason, year)` from a UTC Unix timestamp.
+    #[must_use]
+    pub const fn current_from_unix(now_unix: u64) -> (Self, i32) {
+        let days = (now_unix / 86_400) as i64;
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = (yoe as i64) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = (y + if month <= 2 { 1 } else { 0 }) as i32;
+        let season = match month {
+            1..=3 => Self::Winter,
+            4..=6 => Self::Spring,
+            7..=9 => Self::Summer,
+            _ => Self::Fall,
+        };
+        (season, year)
+    }
+}
+
+impl fmt::Display for AnimeSeason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Non-library media metadata returned by AniList seasonal and search queries.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
+)]
+pub struct CatalogMedia {
+    pub id: MediaId,
+    pub media_type: MediaType,
+    pub title: String,
+    pub alt_title: Option<String>,
+    pub episodes: Option<u32>,
+    pub release_status: String,
+    pub format: Option<String>,
+    pub season: Option<AnimeSeason>,
+    pub season_year: Option<i32>,
+    pub next_airing: Option<NextAiringEpisode>,
+    pub average_score: Option<u8>,
+    pub popularity: Option<u32>,
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub studio: Option<String>,
+    pub description_text: String,
+    pub cover_url: Option<String>,
+    pub site_url: Option<String>,
+}
+
+impl CatalogMedia {
+    #[must_use]
+    pub fn format_display(&self) -> Cow<'static, str> {
+        let Some(raw) = self.format.as_deref() else {
+            return Cow::Borrowed("—");
+        };
+        match raw {
+            "TV" => Cow::Borrowed("TV"),
+            "TV_SHORT" => Cow::Borrowed("TV Short"),
+            "MOVIE" => Cow::Borrowed("Movie"),
+            "OVA" => Cow::Borrowed("OVA"),
+            "ONA" => Cow::Borrowed("ONA"),
+            "SPECIAL" => Cow::Borrowed("Special"),
+            "MUSIC" => Cow::Borrowed("Music"),
+            "MANGA" => Cow::Borrowed("Manga"),
+            "NOVEL" => Cow::Borrowed("Novel"),
+            "ONE_SHOT" => Cow::Borrowed("One-shot"),
+            _ => title_case_enum(raw, "—"),
+        }
+    }
+
+    #[must_use]
+    pub fn release_status_display(&self) -> Cow<'static, str> {
+        format_release_status(&self.release_status)
+    }
+
+    #[must_use]
+    pub fn to_anime_item(&self, entry: LibraryEntry) -> AnimeItem {
+        AnimeItem::new(
+            self.id,
+            self.title.clone(),
+            self.alt_title.clone(),
+            self.episodes,
+            self.release_status.clone(),
+            self.average_score,
+            self.genres.clone(),
+            self.description_text.clone(),
+            self.cover_url.clone(),
+            self.site_url.clone(),
+            entry,
+        )
+        .with_next_airing(self.next_airing)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BrowseSection {
+    #[default]
+    Trending,
+    ThisSeason,
+    NextSeason,
+    Popular,
+    TopRated,
+}
+
+impl BrowseSection {
+    pub const ANIME_SECTIONS: [Self; 5] = [
+        Self::Trending,
+        Self::ThisSeason,
+        Self::NextSeason,
+        Self::Popular,
+        Self::TopRated,
+    ];
+    pub const MANGA_SECTIONS: [Self; 3] = [Self::Trending, Self::Popular, Self::TopRated];
+
+    #[must_use]
+    pub const fn sections_for(media_type: MediaType) -> &'static [Self] {
+        match media_type {
+            MediaType::Anime => &Self::ANIME_SECTIONS,
+            MediaType::Manga => &Self::MANGA_SECTIONS,
+        }
+    }
+
+    #[must_use]
+    pub fn index_in(self, media_type: MediaType) -> usize {
+        Self::sections_for(media_type)
+            .iter()
+            .position(|&s| s == self)
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn from_index_for(idx: usize, media_type: MediaType) -> Option<Self> {
+        Self::sections_for(media_type).get(idx).copied()
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Trending => "Trending Now",
+            Self::ThisSeason => "This Season",
+            Self::NextSeason => "Next Season",
+            Self::Popular => "All Time Popular",
+            Self::TopRated => "Top Rated",
+        }
+    }
+
+    #[must_use]
+    pub const fn compact_label(self) -> &'static str {
+        match self {
+            Self::Trending => "Trend",
+            Self::ThisSeason => "Season",
+            Self::NextSeason => "Next",
+            Self::Popular => "Popular",
+            Self::TopRated => "Top",
+        }
+    }
+
+    #[must_use]
+    pub const fn supports_season_step(self) -> bool {
+        matches!(self, Self::ThisSeason | Self::NextSeason)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Archive, RkyvSerialize, RkyvDeserialize)]
+pub struct BrowseBundle {
+    pub trending: Vec<CatalogMedia>,
+    pub this_season: Vec<CatalogMedia>,
+    pub next_season: Vec<CatalogMedia>,
+    pub popular: Vec<CatalogMedia>,
+    pub top_rated: Vec<CatalogMedia>,
+}
+
+impl BrowseBundle {
+    #[must_use]
+    pub fn items_for(&self, section: BrowseSection) -> &[CatalogMedia] {
+        match section {
+            BrowseSection::Trending => &self.trending,
+            BrowseSection::ThisSeason => &self.this_season,
+            BrowseSection::NextSeason => &self.next_season,
+            BrowseSection::Popular => &self.popular,
+            BrowseSection::TopRated => &self.top_rated,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowseViewMode {
+    #[default]
+    Carousel,
+    Grid,
+    List,
+}
+
+impl BrowseViewMode {
+    #[must_use]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Carousel => Self::Grid,
+            Self::Grid => Self::List,
+            Self::List => Self::Carousel,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Carousel => "Carousel",
+            Self::Grid => "Grid",
+            Self::List => "List",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrowseSort {
+    #[default]
+    Default,
+    Score,
+    Popularity,
+    Title,
+}
+
+impl BrowseSort {
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Default => Self::Score,
+            Self::Score => Self::Popularity,
+            Self::Popularity => Self::Title,
+            Self::Title => Self::Default,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Rank",
+            Self::Score => "Score ↓",
+            Self::Popularity => "Popular ↓",
+            Self::Title => "Title A-Z",
+        }
+    }
+
+    #[must_use]
+    pub fn compare(self, a: &CatalogMedia, b: &CatalogMedia) -> Ordering {
+        match self {
+            Self::Default => Ordering::Equal,
+            Self::Score => b
+                .average_score
+                .cmp(&a.average_score)
+                .then_with(|| b.popularity.cmp(&a.popularity)),
+            Self::Popularity => b
+                .popularity
+                .cmp(&a.popularity)
+                .then_with(|| b.average_score.cmp(&a.average_score)),
+            Self::Title => a
+                .title
+                .bytes()
+                .map(|ch| ch.to_ascii_lowercase())
+                .cmp(b.title.bytes().map(|ch| ch.to_ascii_lowercase()))
+                .then_with(|| a.id.get().cmp(&b.id.get())),
+        }
     }
 }
 
@@ -2008,5 +2359,172 @@ mod tests {
             LibraryStatus::Planning.label_for(MediaType::Manga),
             "Planning"
         );
+    }
+
+    #[test]
+    fn anime_season_navigation_and_unix_date_mapping_work() {
+        assert_eq!(AnimeSeason::Winter.next(2026), (AnimeSeason::Spring, 2026));
+        assert_eq!(AnimeSeason::Spring.next(2026), (AnimeSeason::Summer, 2026));
+        assert_eq!(AnimeSeason::Summer.next(2026), (AnimeSeason::Fall, 2026));
+        assert_eq!(AnimeSeason::Fall.next(2026), (AnimeSeason::Winter, 2027));
+
+        assert_eq!(AnimeSeason::Winter.prev(2026), (AnimeSeason::Fall, 2025));
+        assert_eq!(AnimeSeason::Spring.prev(2026), (AnimeSeason::Winter, 2026));
+        assert_eq!(AnimeSeason::Summer.prev(2026), (AnimeSeason::Spring, 2026));
+        assert_eq!(AnimeSeason::Fall.prev(2026), (AnimeSeason::Summer, 2026));
+
+        // 1970-01-01 -> Winter 1970
+        assert_eq!(
+            AnimeSeason::current_from_unix(0),
+            (AnimeSeason::Winter, 1970)
+        );
+        // 2024-04-15 -> Spring 2024 (1713139200)
+        assert_eq!(
+            AnimeSeason::current_from_unix(1_713_139_200),
+            (AnimeSeason::Spring, 2024)
+        );
+        // 2024-08-01 -> Summer 2024 (1722470400)
+        assert_eq!(
+            AnimeSeason::current_from_unix(1_722_470_400),
+            (AnimeSeason::Summer, 2024)
+        );
+        // 2026-12-05 -> Fall 2026 (1796428800)
+        assert_eq!(
+            AnimeSeason::current_from_unix(1_796_428_800),
+            (AnimeSeason::Fall, 2026)
+        );
+    }
+
+    #[test]
+    fn catalog_media_formats_types_and_converts_to_anime_item() {
+        let media = CatalogMedia {
+            id: MediaId(NonZeroU32::new(501).unwrap()),
+            media_type: MediaType::Anime,
+            title: "Dandadan".to_owned(),
+            alt_title: Some("DAN DA DAN".to_owned()),
+            episodes: Some(12),
+            release_status: "RELEASING".to_owned(),
+            format: Some("TV_SHORT".to_owned()),
+            season: Some(AnimeSeason::Fall),
+            season_year: Some(2024),
+            next_airing: NextAiringEpisode::new(5, 1_730_000_000),
+            average_score: Some(86),
+            popularity: Some(120_000),
+            genres: vec!["Action".to_owned(), "Sci-Fi".to_owned()],
+            studio: None,
+            description_text: "Aliens and ghosts.".to_owned(),
+            cover_url: Some("https://example.com/cover.jpg".to_owned()),
+            site_url: Some("https://anilist.co/anime/501".to_owned()),
+        };
+
+        assert_eq!(media.format_display(), "TV Short");
+        assert_eq!(media.release_status_display(), "Releasing");
+
+        let converted = media.to_anime_item(LibraryEntry {
+            id: None,
+            status: LibraryStatus::Planning,
+            progress: 0,
+            score: None,
+        });
+        assert_eq!(converted.id, media.id);
+        assert_eq!(converted.title, "Dandadan");
+        assert_eq!(converted.next_airing, media.next_airing);
+        assert!(converted.matches_filter("sci-fi"));
+    }
+
+    #[test]
+    fn browse_section_and_bundle_helpers_cover_anime_and_manga() {
+        assert_eq!(BrowseSection::sections_for(MediaType::Anime).len(), 5);
+        assert_eq!(BrowseSection::sections_for(MediaType::Manga).len(), 3);
+        assert_eq!(
+            BrowseSection::from_index_for(1, MediaType::Anime),
+            Some(BrowseSection::ThisSeason)
+        );
+        assert_eq!(
+            BrowseSection::from_index_for(1, MediaType::Manga),
+            Some(BrowseSection::Popular)
+        );
+        assert_eq!(BrowseSection::from_index_for(3, MediaType::Manga), None);
+        assert_eq!(BrowseSection::TopRated.index_in(MediaType::Manga), 2);
+        assert!(BrowseSection::ThisSeason.supports_season_step());
+        assert!(BrowseSection::NextSeason.supports_season_step());
+        assert!(!BrowseSection::Trending.supports_season_step());
+
+        let t = CatalogMedia {
+            id: MediaId(NonZeroU32::new(1).unwrap()),
+            media_type: MediaType::Anime,
+            title: "T".to_owned(),
+            alt_title: None,
+            episodes: None,
+            release_status: "RELEASING".to_owned(),
+            format: None,
+            season: None,
+            season_year: None,
+            next_airing: None,
+            average_score: None,
+            popularity: None,
+            genres: vec![],
+            studio: None,
+            description_text: String::new(),
+            cover_url: None,
+            site_url: None,
+        };
+        let mut p = t.clone();
+        p.title = "P".to_owned();
+        let bundle = BrowseBundle {
+            trending: vec![t],
+            this_season: vec![],
+            next_season: vec![],
+            popular: vec![p],
+            top_rated: vec![],
+        };
+        assert_eq!(bundle.items_for(BrowseSection::Trending)[0].title, "T");
+        assert_eq!(bundle.items_for(BrowseSection::Popular)[0].title, "P");
+        assert!(bundle.items_for(BrowseSection::TopRated).is_empty());
+    }
+
+    #[test]
+    fn media_type_and_browse_sort_helpers_behave_consistently() {
+        assert_eq!(MediaType::Anime.noun_plural(), "anime");
+        assert_eq!(MediaType::Manga.noun_plural(), "manga");
+        assert_eq!(MediaType::Anime.unit_short_lower(), "ep");
+        assert_eq!(MediaType::Manga.unit_short_lower(), "ch");
+
+        let s = BrowseSort::Default;
+        assert_eq!(s.label(), "Rank");
+        assert_eq!(s.next(), BrowseSort::Score);
+        assert_eq!(s.next().label(), "Score ↓");
+        assert_eq!(s.next().next(), BrowseSort::Popularity);
+        assert_eq!(s.next().next().next(), BrowseSort::Title);
+        assert_eq!(s.next().next().next().next(), BrowseSort::Default);
+
+        let a = CatalogMedia {
+            id: MediaId(NonZeroU32::new(1).unwrap()),
+            media_type: MediaType::Anime,
+            title: "beta".to_owned(),
+            alt_title: None,
+            episodes: None,
+            release_status: "FINISHED".to_owned(),
+            format: None,
+            season: None,
+            season_year: None,
+            next_airing: None,
+            average_score: Some(90),
+            popularity: Some(10_000),
+            genres: vec![],
+            studio: None,
+            description_text: String::new(),
+            cover_url: None,
+            site_url: None,
+        };
+        let mut b = a.clone();
+        b.id = MediaId(NonZeroU32::new(2).unwrap());
+        b.title = "Alpha".to_owned();
+        b.average_score = Some(80);
+        b.popularity = Some(50_000);
+
+        assert_eq!(BrowseSort::Score.compare(&a, &b), Ordering::Less);
+        assert_eq!(BrowseSort::Popularity.compare(&b, &a), Ordering::Less);
+        assert_eq!(BrowseSort::Title.compare(&b, &a), Ordering::Less);
     }
 }
