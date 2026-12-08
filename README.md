@@ -23,7 +23,7 @@ Terminal UI for [AniList](https://anilist.co), written in Rust with `ratatui` an
 
 Cache snapshots use `rkyv` + `lz4_flex` instead of JSON so startup can read your library and browse data straight off disk and render right away while syncing in the background. Frames are wrapped in DEC Mode 2026 synchronized output so image redraws and layout updates don't flicker mid-frame, and the render loop itself does zero I/O. Cover art is fetched and decoded off-thread into a disk + LRU cache, and adaptive cover accents are computed in OKLCH with contrast checks against whatever theme you're using
 
-Filtering runs on `nucleo-matcher` across preferred, English, and romaji titles, and rapid edits like spamming `+`/`-` are debounced and coalesced on a background queue while the UI updates optimistically and rolls back if something is wrong
+Searching runs on `nucleo-matcher` across preferred, English, and romaji titles, and rapid edits like spamming `+`/`-` are debounced and coalesced on a background queue while the UI updates optimistically and rolls back if something is wrong
 
 ## Installation
 
