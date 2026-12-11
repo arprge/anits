@@ -132,7 +132,7 @@ fn find_all_positions(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
 }
 
 // ============================================================================
-// Experiment 1: DEC Mode 2026 Synchronized Output & Bracketed Paste
+// DEC Mode 2026 Synchronized Output
 // ============================================================================
 
 #[test]
@@ -407,7 +407,7 @@ fn fuzzy_search_ranking_and_ui_title_highlighting() {
         media_id(10)
     );
 
-    // End-to-end AppState filtering + ratatui::ui::render highlight verification.
+    // End-to-end AppState filtering + anits::ui::render highlight verification.
     let mut state = authenticated_state(library);
     state.filter_scope = FilterScope::AllLists;
 
@@ -421,7 +421,7 @@ fn fuzzy_search_ranking_and_ui_title_highlighting() {
         );
     }
 
-    // Use "bynd jrny" (2 results across Watching + Planning) at compact 64x28 width so " [Watching]" suffix renders.
+    // Use "bynd jrny" (2 results across Watching + Planning) at compact 69x28 width so " [Watching]" suffix renders.
     state.filter_query = "bynd jrny".to_owned();
     state.rebuild_visible_rows();
     assert_eq!(state.visible_rows().len(), 2);

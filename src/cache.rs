@@ -1148,7 +1148,7 @@ mod tests {
                 .matches_filter("sousou")
         );
 
-        // Verify legacy JSON fallback and backward compatibility with v2 JSON snapshots lacking `next_airing`.
+        // Verify legacy JSON fallback and deserialization of JSON snapshots lacking `next_airing`.
         std::fs::remove_file(&binary_path).expect("remove .rkyv to exercise json fallback");
         let json_snap = LibrarySnapshot {
             version: SNAPSHOT_SCHEMA_VERSION,

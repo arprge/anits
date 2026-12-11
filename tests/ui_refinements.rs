@@ -280,7 +280,7 @@ fn browse_layout_adapts_to_viewport_and_section_tabs_switch_on_click() {
         assert!(cards.len() >= 2 && cards[1].x == cards[0].right());
     }
 
-    // Clicking row 1 ("This Season") in the bottom-right Switcher switches BrowseSection.
+    // Clicking row 1 ("This Season") in the bottom-left Switcher switches BrowseSection.
     let _ = render_at(&mut state, 140, 45);
     let lists = state.layout.sidebar_lists;
     assert!(lists.height >= 2, "expected sidebar_lists hit area");
