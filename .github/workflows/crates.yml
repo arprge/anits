@@ -27,7 +27,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       published: ${{ steps.version.outputs.published }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check crates.io for current version
@@ -51,7 +51,7 @@ jobs:
     if: ${{ needs.build.outputs.published == 'false' && (github.event_name == 'push' || inputs.publish) }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Package dry-run
