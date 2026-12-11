@@ -17,7 +17,7 @@ use crate::app::{
     ToastLevel,
 };
 use crate::cache::COVER_RESIZE;
-use crate::config::{ANILIST_OAUTH_PIN, ThemePalette};
+use crate::config::{ANILIST_OAUTH_PIN, DEFAULT_CLIENT_ID, ThemePalette};
 use crate::domain::{
     AnimeItem, AnimeSeason, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia,
     LibraryCollection, LibraryOverview, LibraryStatus, MediaId, MediaType, ScoreFormat,
@@ -38,12 +38,14 @@ use modals::{ModalContext, render_modal};
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const HORIZ_RULE: &str = "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────";
 
-const AUTH_FOOTER_HINT: &str = "Tab/↑↓ Field   Ctrl+O Open OAuth   Enter Confirm   Ctrl+C Quit";
+const AUTH_FOOTER_HINT: &str =
+    "Tab/↑↓ Field   Ctrl+O Open OAuth   Ctrl+E Custom ID   Enter Confirm   Ctrl+C Quit";
 
 struct AuthView<'a> {
     palette: ThemePalette,
     username: Option<&'a str>,
     client_id: &'a str,
+    show_custom_client_id: bool,
     token: &'a str,
     focused: &'a AuthField,
     submitting: bool,
@@ -213,6 +215,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 palette: state.palette,
                 username: state.username.as_deref(),
                 client_id: &auth.client_id,
+                show_custom_client_id: auth.show_custom_client_id,
                 token: &auth.token,
                 focused: &auth.focused,
                 submitting: auth.submitting,
@@ -605,7 +608,13 @@ fn render_auth_view(
     } else {
         main_area.width
     };
-    let modal_height: u16 = if view.error.is_some() { 20 } else { 18 };
+    let show_client_id = view.show_custom_client_id;
+    let base_height: u16 = if show_client_id { 18 } else { 15 };
+    let modal_height: u16 = if view.error.is_some() {
+        base_height + 2
+    } else {
+        base_height
+    };
     let modal_area = centered_rect(main_area, modal_width, modal_height);
 
     let outer_block = Block::bordered()
@@ -633,39 +642,57 @@ fn render_auth_view(
 
     if inner.width > 0 && inner.height > 0 {
         let err_height = if view.error.is_some() { 2 } else { 0 };
-        let [
-            note_area,
-            step1_area,
-            step2_area,
-            step3_area,
-            step4_area,
-            err_area,
-        ] = if inner.height >= 15 {
-            Layout::vertical([
-                Constraint::Length(2),
-                Constraint::Length(3),
-                Constraint::Length(4),
-                Constraint::Length(3),
-                Constraint::Length(3),
-                Constraint::Length(err_height),
-            ])
-            .areas(inner)
-        } else {
-            Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Min(1),
-                Constraint::Min(1),
-                Constraint::Min(1),
-                Constraint::Length(1),
-                Constraint::Length(if view.error.is_some() { 1 } else { 0 }),
-            ])
-            .areas(inner)
-        };
+        let (note_area, client_id_area, url_area, token_area, submit_area, err_area) =
+            if show_client_id {
+                let [note, cid, url, tok, submit, err] = if inner.height >= 15 {
+                    Layout::vertical([
+                        Constraint::Length(2),
+                        Constraint::Length(3),
+                        Constraint::Length(4),
+                        Constraint::Length(3),
+                        Constraint::Length(3),
+                        Constraint::Length(err_height),
+                    ])
+                    .areas(inner)
+                } else {
+                    Layout::vertical([
+                        Constraint::Length(1),
+                        Constraint::Min(1),
+                        Constraint::Min(1),
+                        Constraint::Min(1),
+                        Constraint::Length(1),
+                        Constraint::Length(if view.error.is_some() { 1 } else { 0 }),
+                    ])
+                    .areas(inner)
+                };
+                (note, Some(cid), url, tok, submit, err)
+            } else {
+                let [note, url, tok, submit, err] = if inner.height >= 12 {
+                    Layout::vertical([
+                        Constraint::Length(2),
+                        Constraint::Length(4),
+                        Constraint::Length(3),
+                        Constraint::Length(3),
+                        Constraint::Length(err_height),
+                    ])
+                    .areas(inner)
+                } else {
+                    Layout::vertical([
+                        Constraint::Length(1),
+                        Constraint::Min(1),
+                        Constraint::Min(1),
+                        Constraint::Length(1),
+                        Constraint::Length(if view.error.is_some() { 1 } else { 0 }),
+                    ])
+                    .areas(inner)
+                };
+                (note, None, url, tok, submit, err)
+            };
 
-        layout.auth_client_id = step1_area;
-        layout.auth_open_url = step2_area;
-        layout.auth_token = step3_area;
-        layout.auth_submit = step4_area;
+        layout.auth_client_id = client_id_area.unwrap_or_default();
+        layout.auth_open_url = url_area;
+        layout.auth_token = token_area;
+        layout.auth_submit = submit_area;
 
         let note_line = match view.username {
             Some(user) => Line::from(vec![
@@ -680,8 +707,12 @@ fn render_auth_view(
                     Style::default().fg(palette.muted),
                 ),
             ]),
+            None if show_client_id => Line::styled(
+                format!("Custom OAuth2 Client ID. App Redirect URL: {ANILIST_OAUTH_PIN}"),
+                Style::default().fg(palette.muted),
+            ),
             None => Line::styled(
-                format!("OAuth2 Client ID + access token. App Redirect URL: {ANILIST_OAUTH_PIN}"),
+                "Authorize anits in your browser and paste the access token below",
                 Style::default().fg(palette.muted),
             ),
         };
@@ -690,37 +721,39 @@ fn render_auth_view(
             note_area,
         );
 
-        let client_id_focused = matches!(view.focused, AuthField::ClientId);
-        let client_id_line = if view.client_id.is_empty() {
-            let mut spans = Vec::with_capacity(2);
-            if client_id_focused {
-                spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
-            }
-            spans.push(Span::styled(
-                "Enter AniList Client ID (or set ANILIST_CLIENT_ID)",
-                Style::default().fg(palette.muted),
-            ));
-            Line::from(spans)
-        } else {
-            let mut spans = Vec::with_capacity(2);
-            spans.push(Span::styled(
-                view.client_id,
-                Style::default().fg(palette.text),
-            ));
-            if client_id_focused {
-                spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
-            }
-            Line::from(spans)
-        };
-        render_auth_field_box(
-            frame,
-            step1_area,
-            " 01 Client ID ",
-            None,
-            client_id_line,
-            client_id_focused,
-            palette,
-        );
+        if let Some(step1_area) = client_id_area {
+            let client_id_focused = matches!(view.focused, AuthField::ClientId);
+            let client_id_line = if view.client_id.is_empty() {
+                let mut spans = Vec::with_capacity(2);
+                if client_id_focused {
+                    spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
+                }
+                spans.push(Span::styled(
+                    format!("Built-in default: {DEFAULT_CLIENT_ID} (or set ANILIST_CLIENT_ID)"),
+                    Style::default().fg(palette.muted),
+                ));
+                Line::from(spans)
+            } else {
+                let mut spans = Vec::with_capacity(2);
+                spans.push(Span::styled(
+                    view.client_id,
+                    Style::default().fg(palette.text),
+                ));
+                if client_id_focused {
+                    spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
+                }
+                Line::from(spans)
+            };
+            render_auth_field_box(
+                frame,
+                step1_area,
+                " 01 Client ID ",
+                Some(" Ctrl+U clear   Ctrl+E hide "),
+                client_id_line,
+                client_id_focused,
+                palette,
+            );
+        }
 
         let url_focused = matches!(view.focused, AuthField::OpenUrl);
         let url_line = match view.oauth_url {
@@ -735,10 +768,15 @@ fn render_auth_view(
                 Style::default().fg(palette.muted),
             ),
         };
+        let url_title = if show_client_id {
+            " 02 Authorize App "
+        } else {
+            " 01 Authorize App "
+        };
         render_auth_field_box(
             frame,
-            step2_area,
-            " 02 Authorize App ",
+            url_area,
+            url_title,
             Some(" Enter / Ctrl+O to open in browser "),
             url_line,
             url_focused,
@@ -746,7 +784,9 @@ fn render_auth_view(
         );
 
         let token_focused = matches!(view.focused, AuthField::Token);
-        let masked_token = mask_secret(view.token);
+        // Reserve borders (2), horizontal padding (2), and cursor glyph (1).
+        let token_max_width = usize::from(token_area.width.saturating_sub(5));
+        let masked_token = mask_secret_for_width(view.token, token_max_width);
         let token_line = if masked_token.is_empty() {
             let mut spans = Vec::with_capacity(2);
             if token_focused {
@@ -768,16 +808,21 @@ fn render_auth_view(
             }
             Line::from(spans)
         };
-        let step3_hint = if view.token.is_empty() {
+        let token_title = if show_client_id {
+            " 03 Access Token "
+        } else {
+            " 02 Access Token "
+        };
+        let token_hint = if view.token.is_empty() {
             None
         } else {
-            Some(" Token or full callback URL ")
+            Some(" Ctrl+U clear ")
         };
         render_auth_field_box(
             frame,
-            step3_area,
-            " 03 Access Token ",
-            step3_hint,
+            token_area,
+            token_title,
+            token_hint,
             token_line,
             token_focused,
             palette,
@@ -803,7 +848,7 @@ fn render_auth_view(
                 .add_modifier(Modifier::BOLD)
         };
 
-        if step4_area.height >= 3 {
+        if submit_area.height >= 3 {
             let btn_block = Block::bordered()
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(if submit_focused {
@@ -816,13 +861,13 @@ fn render_auth_view(
                 Paragraph::new(Line::styled(btn_label, btn_style))
                     .alignment(Alignment::Center)
                     .block(btn_block),
-                step4_area,
+                submit_area,
             );
-        } else if step4_area.height > 0 {
+        } else if submit_area.height > 0 {
             frame.render_widget(
                 Paragraph::new(Line::styled(format!("[ {btn_label} ]"), btn_style))
                     .alignment(Alignment::Center),
-                step4_area,
+                submit_area,
             );
         }
 
@@ -906,13 +951,22 @@ fn render_auth_field_box(
     }
 }
 
-fn mask_secret(input: &str) -> String {
+fn mask_secret_for_width(input: &str, max_width: usize) -> String {
     let count = input.chars().count();
-    let mut masked = String::with_capacity(count * '•'.len_utf8());
-    for _ in 0..count {
-        masked.push('•');
+    if count == 0 || max_width == 0 {
+        return String::new();
     }
-    masked
+    if count <= max_width {
+        return "•".repeat(count);
+    }
+    let suffix = format!("... ({count} chars)");
+    let suffix_len = suffix.chars().count();
+    if max_width > suffix_len {
+        let dots = max_width - suffix_len;
+        format!("{}{suffix}", "•".repeat(dots))
+    } else {
+        "•".repeat(max_width)
+    }
 }
 
 

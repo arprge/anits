@@ -52,6 +52,7 @@ fn auth_screen_renders_focused_fields_masked_token_and_error() {
         palette,
         username: Some("nkaet"),
         client_id: "12345",
+        show_custom_client_id: false,
         token: "secret-tok",
         focused: &AuthField::Token,
         submitting: false,
@@ -72,14 +73,33 @@ fn auth_screen_renders_focused_fields_masked_token_and_error() {
     let rendered = buffer_to_string(terminal.backend());
     assert!(rendered.contains("AniList Library — Connect Account"));
     assert!(rendered.contains("@nkaet"));
-    assert!(rendered.contains("12345"));
+    assert!(!rendered.contains("01 Client ID"));
+    assert!(rendered.contains("01 Authorize App"));
+    assert!(rendered.contains("02 Access Token"));
     assert!(rendered.contains("https://anilist.co/api/v2/oauth/authorize"));
     assert!(rendered.contains("Enter / Ctrl+O to open in browser"));
     assert!(rendered.contains("••••••••••"));
     assert!(!rendered.contains("secret-tok"));
     assert!(rendered.contains("Connect & Sync Library"));
     assert!(rendered.contains("Invalid access token provided"));
+    assert!(rendered.contains("Ctrl+E Custom ID"));
     assert!(rendered.contains("Tab/↑↓ Field"));
+
+    // Long JWTs stay within the 1-line box with a char count and visible cursor.
+    let long_token = "a".repeat(900);
+    let long_view = AuthView {
+        token: &long_token,
+        ..view
+    };
+    terminal
+        .draw(|f| {
+            let area = f.area();
+            fill_background(f, area, palette);
+            render_auth_view(f, area, &long_view, &mut LayoutRegions::default());
+        })
+        .unwrap();
+    let long_rendered = buffer_to_string(terminal.backend());
+    assert!(long_rendered.contains("(900 chars)▏"));
 }
 
 #[test]
@@ -93,6 +113,7 @@ fn auth_screen_handles_transparent_background_and_submitting_state() {
         palette,
         username: None,
         client_id: "",
+        show_custom_client_id: true,
         token: "",
         focused: &AuthField::Submit,
         submitting: true,
@@ -109,7 +130,8 @@ fn auth_screen_handles_transparent_background_and_submitting_state() {
         .unwrap();
 
     let rendered = buffer_to_string(terminal.backend());
-    assert!(rendered.contains("Enter AniList Client ID (or set ANILIST_CLIENT_ID)"));
+    assert!(rendered.contains("01 Client ID"));
+    assert!(rendered.contains("Built-in default: 57594"));
     assert!(rendered.contains("Enter Client ID to generate authorization link"));
     assert!(rendered.contains("Paste token or full callback URL"));
     assert!(rendered.contains("Verifying token..."));
@@ -763,8 +785,9 @@ fn extreme_small_terminals_render_without_panic() {
             palette,
             username: None,
             client_id: "123",
+            show_custom_client_id: false,
             token: "abc",
-            focused: &AuthField::ClientId,
+            focused: &AuthField::OpenUrl,
             submitting: false,
             error: Some("err"),
             oauth_url: Some("https://example.com"),

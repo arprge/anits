@@ -9,7 +9,9 @@ use ratatui::layout::Rect;
 
 use crate::api::RateLimitInfo;
 use crate::cache::{CoverCache, CoverLoaded};
-use crate::config::{AppConfig, AuthSession, ScoreFormatPreference, ThemePalette, oauth_url};
+use crate::config::{
+    AppConfig, AuthSession, DEFAULT_CLIENT_ID, ScoreFormatPreference, ThemePalette, oauth_url,
+};
 use crate::current_unix_secs;
 use crate::domain::{
     AnimeItem, AnimeSeason, BrowseBundle, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia,
@@ -361,20 +363,32 @@ pub enum AuthField {
 
 impl AuthField {
     #[must_use]
-    pub const fn next(self) -> Self {
+    pub const fn next(self, include_client_id: bool) -> Self {
         match self {
             Self::ClientId => Self::OpenUrl,
             Self::OpenUrl => Self::Token,
             Self::Token => Self::Submit,
-            Self::Submit => Self::ClientId,
+            Self::Submit => {
+                if include_client_id {
+                    Self::ClientId
+                } else {
+                    Self::OpenUrl
+                }
+            }
         }
     }
 
     #[must_use]
-    pub const fn prev(self) -> Self {
+    pub const fn prev(self, include_client_id: bool) -> Self {
         match self {
             Self::ClientId => Self::Submit,
-            Self::OpenUrl => Self::ClientId,
+            Self::OpenUrl => {
+                if include_client_id {
+                    Self::ClientId
+                } else {
+                    Self::Submit
+                }
+            }
             Self::Token => Self::OpenUrl,
             Self::Submit => Self::Token,
         }
@@ -384,6 +398,7 @@ impl AuthField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthScreenState {
     pub client_id: String,
+    pub show_custom_client_id: bool,
     pub token: String,
     pub focused: AuthField,
     pub submitting: bool,
@@ -796,9 +811,10 @@ impl AppState {
             Screen::Library
         } else {
             Screen::Auth(AuthScreenState {
-                client_id: auth.resolve_client_id().unwrap_or_default(),
+                client_id: auth.resolve_client_id(),
+                show_custom_client_id: false,
                 token: auth.access_token.clone().unwrap_or_default(),
-                focused: AuthField::ClientId,
+                focused: AuthField::OpenUrl,
                 submitting: false,
                 error: None,
             })
@@ -1169,7 +1185,8 @@ impl AppState {
             } => {
                 self.session_epoch = self.session_epoch.wrapping_add(1);
                 self.rate_limit = rate_limit;
-                self.auth_session.client_id = Some(client_id);
+                self.auth_session.client_id =
+                    (client_id != DEFAULT_CLIENT_ID).then_some(client_id);
                 self.auth_session.access_token = Some(token);
                 self.auth_session.username = Some(username.clone());
                 self.username = Some(username.clone());
@@ -1217,6 +1234,7 @@ impl AppState {
                 self.rate_limit = rate_limit;
                 if let Screen::Auth(auth) = &mut self.screen {
                     auth.submitting = false;
+                    auth.focused = AuthField::Token;
                     auth.error = Some(error);
                 }
                 Vec::new()
@@ -1705,7 +1723,11 @@ impl AppState {
                 Vec::new()
             }
             AppEvent::Notice { message, level } => {
-                self.set_toast(message, level);
+                if let Screen::Auth(auth) = &mut self.screen {
+                    auth.error = Some(message);
+                } else {
+                    self.set_toast(message, level);
+                }
                 Vec::new()
             }
             AppEvent::CoverLoaded(loaded) => {

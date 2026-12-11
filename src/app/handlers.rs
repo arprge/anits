@@ -8,7 +8,9 @@ use crossterm::event::{
 };
 use ratatui::layout::Rect;
 
-use crate::config::{ANILIST_OAUTH_PIN, ScoreFormatPreference, ThemePalette, oauth_url};
+use crate::config::{
+    ANILIST_OAUTH_PIN, DEFAULT_CLIENT_ID, ScoreFormatPreference, ThemePalette, oauth_url,
+};
 use crate::current_unix_secs;
 use crate::domain::{
     AnimeSeason, LibraryCollection, LibraryStatus, MediaType, Point3Score, ScoreFormat,
@@ -70,7 +72,8 @@ impl AppState {
                             commands: Vec::new(),
                         }
                     }
-                    AuthField::Token => {
+                    AuthField::Token | AuthField::OpenUrl | AuthField::Submit => {
+                        auth.focused = AuthField::Token;
                         auth.token.push_str(trimmed);
                         auth.error = None;
                         PasteOutcome {
@@ -78,7 +81,6 @@ impl AppState {
                             commands: Vec::new(),
                         }
                     }
-                    AuthField::OpenUrl | AuthField::Submit => PasteOutcome::default(),
                 }
             }
             Screen::Library => {
@@ -162,20 +164,49 @@ impl AppState {
         if has_ctrl && key.code == KeyCode::Char('o') {
             return open_auth_url(auth);
         }
+        if has_ctrl && key.code == KeyCode::Char('e') {
+            auth.show_custom_client_id = !auth.show_custom_client_id;
+            auth.error = None;
+            if auth.show_custom_client_id {
+                auth.focused = AuthField::ClientId;
+            } else {
+                if auth.client_id.trim().is_empty() {
+                    auth.client_id = DEFAULT_CLIENT_ID.to_owned();
+                }
+                if auth.focused == AuthField::ClientId {
+                    auth.focused = AuthField::OpenUrl;
+                }
+            }
+            return Vec::new();
+        }
+        if has_ctrl && key.code == KeyCode::Char('u') {
+            match auth.focused {
+                AuthField::ClientId => {
+                    auth.client_id.clear();
+                    auth.error = None;
+                }
+                AuthField::Token => {
+                    auth.token.clear();
+                    auth.error = None;
+                }
+                AuthField::OpenUrl | AuthField::Submit => {}
+            }
+            return Vec::new();
+        }
 
         match key.code {
             KeyCode::Tab | KeyCode::Down => {
-                auth.focused = auth.focused.next();
+                auth.focused = auth.focused.next(auth.show_custom_client_id);
                 Vec::new()
             }
             KeyCode::BackTab | KeyCode::Up => {
-                auth.focused = auth.focused.prev();
+                auth.focused = auth.focused.prev(auth.show_custom_client_id);
                 Vec::new()
             }
             KeyCode::Esc => vec![AppCommand::Quit],
             KeyCode::Enter => match auth.focused {
                 AuthField::ClientId => {
-                    auth.focused = auth.focused.next();
+                    auth.focused = auth.focused.next(auth.show_custom_client_id);
                     Vec::new()
                 }
                 AuthField::OpenUrl => open_auth_url(auth),
@@ -183,7 +214,7 @@ impl AppState {
                     if !auth.client_id.trim().is_empty() && !auth.token.trim().is_empty() {
                         submit_auth_form(auth)
                     } else {
-                        auth.focused = auth.focused.next();
+                        auth.focused = auth.focused.next(auth.show_custom_client_id);
                         Vec::new()
                     }
                 }
@@ -239,7 +270,7 @@ impl AppState {
         }
 
         let (col, row) = (mouse.column, mouse.row);
-        if rect_contains(layout.auth_client_id, col, row) {
+        if auth.show_custom_client_id && rect_contains(layout.auth_client_id, col, row) {
             if auth.focused != AuthField::ClientId {
                 auth.focused = AuthField::ClientId;
                 return MouseOutcome::redraw();
@@ -1565,9 +1596,10 @@ impl AppState {
         self.progress_rollback_base.clear();
 
         self.screen = Screen::Auth(AuthScreenState {
-            client_id: self.auth_session.resolve_client_id().unwrap_or_default(),
+            client_id: self.auth_session.resolve_client_id(),
+            show_custom_client_id: false,
             token: String::new(),
-            focused: AuthField::ClientId,
+            focused: AuthField::OpenUrl,
             submitting: false,
             error: None,
         });
@@ -1610,17 +1642,11 @@ impl AppState {
         self.active_mutations.clear();
         self.progress_rollback_base.clear();
 
-        let client_id = self.auth_session.resolve_client_id().unwrap_or_default();
-        let focused = if client_id.is_empty() {
-            AuthField::ClientId
-        } else {
-            AuthField::Token
-        };
-
         self.screen = Screen::Auth(AuthScreenState {
-            client_id,
+            client_id: self.auth_session.resolve_client_id(),
+            show_custom_client_id: false,
             token: String::new(),
-            focused,
+            focused: AuthField::OpenUrl,
             submitting: false,
             error: Some(error_message),
         });
@@ -1952,9 +1978,12 @@ pub(super) fn open_auth_url(auth: &mut AuthScreenState) -> Vec<AppCommand> {
     match oauth_url(&auth.client_id) {
         Ok(url) => {
             auth.error = None;
+            auth.focused = AuthField::Token;
             vec![AppCommand::OpenUrl(url)]
         }
         Err(_) => {
+            auth.show_custom_client_id = true;
+            auth.focused = AuthField::ClientId;
             auth.error = Some("Enter your AniList Client ID first.".to_owned());
             Vec::new()
         }
@@ -1964,14 +1993,20 @@ pub(super) fn open_auth_url(auth: &mut AuthScreenState) -> Vec<AppCommand> {
 pub(super) fn submit_auth_form(auth: &mut AuthScreenState) -> Vec<AppCommand> {
     let client_id = auth.client_id.trim();
     if client_id.is_empty() {
+        auth.show_custom_client_id = true;
+        auth.focused = AuthField::ClientId;
         auth.error = Some("Client ID is required.".to_owned());
         return Vec::new();
     }
     let Some(token) = extract_access_token(&auth.token) else {
-        auth.error = Some(if auth.token.contains("error=") {
+        let trimmed = auth.token.trim();
+        auth.error = Some(if trimmed.contains("error=") {
             format!(
                 "AniList returned an OAuth error. Set the app's Redirect URL to {ANILIST_OAUTH_PIN} and try again."
             )
+        } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            "That URL has no access_token. Paste the token shown on AniList's pin page."
+                .to_owned()
         } else {
             "Access token is required.".to_owned()
         });
@@ -1988,9 +2023,9 @@ pub(super) fn submit_auth_form(auth: &mut AuthScreenState) -> Vec<AppCommand> {
 
 /// Extracts an AniList access token from whatever the browser shows.
 ///
-/// Accepts a bare JWT, a `Bearer ...` header value, or a full auth-pin
-/// callback URL containing `access_token=...`, so users can paste the
-/// callback URL instead of hunting for the token fragment.
+/// Accepts a bare JWT (including line-wrapped copies), a `Bearer ...` header value,
+/// or a full auth-pin callback URL containing `access_token=...`, so users can paste
+/// the callback URL instead of hunting for the token fragment.
 pub(super) fn extract_access_token(input: &str) -> Option<String> {
     let text = input.trim().trim_matches(|c| c == '"' || c == '\'');
     if text.is_empty() {
@@ -2001,16 +2036,23 @@ pub(super) fn extract_access_token(input: &str) -> Option<String> {
     }
     let candidate = match text.split_once("access_token=") {
         Some((_, rest)) => rest.split(['&', '#']).next().unwrap_or(rest),
-        None => text
-            .strip_prefix("Bearer ")
-            .or_else(|| text.strip_prefix("bearer "))
-            .unwrap_or(text),
+        None => {
+            if text.starts_with("http://") || text.starts_with("https://") {
+                return None;
+            }
+            text.strip_prefix("Bearer ")
+                .or_else(|| text.strip_prefix("bearer "))
+                .unwrap_or(text)
+        }
     };
-    let candidate = candidate.trim();
+    let candidate: String = candidate
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     if candidate.is_empty() {
         None
     } else {
-        Some(candidate.to_owned())
+        Some(candidate)
     }
 }
 

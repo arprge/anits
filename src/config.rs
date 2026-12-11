@@ -156,20 +156,20 @@ impl AuthSession {
                 .is_some_and(|u| !u.trim().is_empty())
     }
 
-    /// Resolves the AniList client ID from `ANILIST_CLIENT_ID` first, then saved config.
+    /// Resolves the AniList client ID from `ANILIST_CLIENT_ID`, then saved config, then [`DEFAULT_CLIENT_ID`].
     #[must_use]
-    pub fn resolve_client_id(&self) -> Option<String> {
+    pub fn resolve_client_id(&self) -> String {
         if let Ok(env_id) = std::env::var("ANILIST_CLIENT_ID") {
             let trimmed = env_id.trim();
             if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
+                return trimmed.to_owned();
             }
         }
         self.client_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+            .map_or_else(|| DEFAULT_CLIENT_ID.to_owned(), str::to_owned)
     }
 
     pub fn clear_credentials(&mut self) {
@@ -177,6 +177,8 @@ impl AuthSession {
         self.username = None;
     }
 }
+
+pub const DEFAULT_CLIENT_ID: &str = "57594";
 
 /// AniList's copy/paste OAuth redirect.
 ///
@@ -707,6 +709,19 @@ mod tests {
             "https://anilist.co/api/v2/oauth/authorize?client_id=12345&response_type=token"
         );
         assert_eq!(ANILIST_OAUTH_PIN, "https://anilist.co/api/v2/oauth/pin");
+        assert_eq!(DEFAULT_CLIENT_ID, "57594");
+
+        if std::env::var("ANILIST_CLIENT_ID")
+            .ok()
+            .is_none_or(|v| v.trim().is_empty())
+        {
+            assert_eq!(AuthSession::default().resolve_client_id(), DEFAULT_CLIENT_ID);
+            let custom = AuthSession {
+                client_id: Some("99999".to_owned()),
+                ..AuthSession::default()
+            };
+            assert_eq!(custom.resolve_client_id(), "99999");
+        }
     }
 
     #[test]

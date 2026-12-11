@@ -533,25 +533,11 @@ fn auth_screen_validation_field_cycling_and_submission() {
     let Screen::Auth(auth) = &state.screen else {
         panic!("expected Auth screen");
     };
-    assert_eq!(auth.focused, AuthField::ClientId);
-    assert!(auth.oauth_url_preview().is_none());
+    assert_eq!(auth.focused, AuthField::OpenUrl);
+    assert!(!auth.show_custom_client_id);
+    assert!(auth.oauth_url_preview().is_some());
 
-    // Ctrl+O without client ID sets inline error.
-    let cmds = state.handle_key(ctrl('o'));
-    assert!(cmds.is_empty());
-    if let Screen::Auth(auth) = &state.screen {
-        assert!(auth.error.is_some());
-    }
-
-    // Cycle forward and backward.
-    state.handle_key(key(KeyCode::Tab));
-    assert!(matches!(
-        state.screen,
-        Screen::Auth(AuthScreenState {
-            focused: AuthField::OpenUrl,
-            ..
-        })
-    ));
+    // Default 3-field cycling: OpenUrl -> Token -> Submit -> OpenUrl.
     state.handle_key(key(KeyCode::Tab));
     assert!(matches!(
         state.screen,
@@ -568,25 +554,54 @@ fn auth_screen_validation_field_cycling_and_submission() {
             ..
         })
     ));
+    state.handle_key(key(KeyCode::Tab));
+    assert!(matches!(
+        state.screen,
+        Screen::Auth(AuthScreenState {
+            focused: AuthField::OpenUrl,
+            ..
+        })
+    ));
     state.handle_key(key(KeyCode::BackTab));
     assert!(matches!(
         state.screen,
         Screen::Auth(AuthScreenState {
-            focused: AuthField::Token,
+            focused: AuthField::Submit,
             ..
         })
     ));
-    state.handle_key(key(KeyCode::Up));
-    state.handle_key(key(KeyCode::Up));
+
+    // Ctrl+E reveals optional Client ID field and focuses it.
+    state.handle_key(ctrl('e'));
     assert!(matches!(
         state.screen,
         Screen::Auth(AuthScreenState {
+            show_custom_client_id: true,
             focused: AuthField::ClientId,
             ..
         })
     ));
 
-    // Type Client ID (including 'q' which must not quit while typing).
+    // Ctrl+U clears Client ID; Ctrl+O with empty Client ID shows inline error.
+    state.handle_key(ctrl('u'));
+    let cmds = state.handle_key(ctrl('o'));
+    assert!(cmds.is_empty());
+    if let Screen::Auth(auth) = &state.screen {
+        assert!(auth.client_id.is_empty());
+        assert!(auth.error.is_some());
+    }
+
+    // Closing Ctrl+E with empty Client ID restores DEFAULT_CLIENT_ID and focuses OpenUrl.
+    state.handle_key(ctrl('e'));
+    if let Screen::Auth(auth) = &state.screen {
+        assert!(!auth.show_custom_client_id);
+        assert_eq!(auth.focused, AuthField::OpenUrl);
+        assert_eq!(auth.client_id, crate::config::DEFAULT_CLIENT_ID);
+    }
+
+    // Re-open Ctrl+E, clear and type custom Client ID (including 'q' which must not quit).
+    state.handle_key(ctrl('e'));
+    state.handle_key(ctrl('u'));
     for ch in "123q".chars() {
         let cmds = state.handle_key(key(KeyCode::Char(ch)));
         assert!(cmds.is_empty());
@@ -600,16 +615,30 @@ fn auth_screen_validation_field_cycling_and_submission() {
         );
     }
 
-    // Open URL via Ctrl+O.
+    // Open URL via Ctrl+O emits OpenUrl and auto-focuses Token.
     let open_cmds = state.handle_key(ctrl('o'));
     assert!(matches!(
         open_cmds.as_slice(),
         [AppCommand::OpenUrl(url)] if url.contains("client_id=123")
     ));
+    assert!(matches!(
+        state.screen,
+        Screen::Auth(AuthScreenState {
+            focused: AuthField::Token,
+            ..
+        })
+    ));
 
-    // Advance to Token, try Submit with blank token -> error.
-    state.handle_key(key(KeyCode::Enter)); // OpenUrl
-    state.handle_key(key(KeyCode::Tab)); // Token
+    // Browser-open Notice on Auth screen surfaces in auth.error.
+    state.apply_event(AppEvent::Notice {
+        message: "Could not open browser".to_owned(),
+        level: ToastLevel::Warning,
+    });
+    if let Screen::Auth(auth) = &state.screen {
+        assert_eq!(auth.error.as_deref(), Some("Could not open browser"));
+    }
+
+    // Try Submit with blank token -> error.
     state.handle_key(key(KeyCode::Enter)); // Submit (token blank)
     let bad_submit = state.handle_key(key(KeyCode::Enter));
     assert!(bad_submit.is_empty());
@@ -634,13 +663,14 @@ fn auth_screen_validation_field_cycling_and_submission() {
         assert!(auth.error.is_none());
     }
 
-    // AuthFailed clears submitting and records error.
+    // AuthFailed clears submitting, focuses Token, and records error.
     state.apply_event(AppEvent::AuthFailed {
         error: "HTTP 401".to_owned(),
         rate_limit: RateLimitInfo::default(),
     });
     if let Screen::Auth(auth) = &state.screen {
         assert!(!auth.submitting);
+        assert_eq!(auth.focused, AuthField::Token);
         assert_eq!(auth.error.as_deref(), Some("HTTP 401"));
     }
 
@@ -673,6 +703,10 @@ fn access_token_input_accepts_raw_headers_and_callback_urls() {
         Some("eyJ.a.b")
     );
     assert_eq!(
+        extract_access_token("eyJ.\na.b\r\n").as_deref(),
+        Some("eyJ.a.b")
+    );
+    assert_eq!(
         extract_access_token("\"eyJ.a.b\"").as_deref(),
         Some("eyJ.a.b")
     );
@@ -697,6 +731,10 @@ fn access_token_input_accepts_raw_headers_and_callback_urls() {
     );
     assert_eq!(extract_access_token("   "), None);
     assert_eq!(
+        extract_access_token("https://anilist.co/api/v2/oauth/pin"),
+        None
+    );
+    assert_eq!(
         extract_access_token(
             "https://anilist.co/api/v2/oauth/pin#error=unsupported_grant_type"
         ),
@@ -708,6 +746,7 @@ fn access_token_input_accepts_raw_headers_and_callback_urls() {
 fn auth_submit_extracts_token_from_callback_url_and_explains_grant_errors() {
     let mut auth = AuthScreenState {
         client_id: "123".to_owned(),
+        show_custom_client_id: false,
         token: "https://anilist.co/api/v2/oauth/pin#access_token=secret-tok".to_owned(),
         focused: AuthField::Token,
         submitting: false,
@@ -720,6 +759,16 @@ fn auth_submit_extracts_token_from_callback_url_and_explains_grant_errors() {
         [AppCommand::Authenticate { client_id, token }]
             if client_id == "123" && token == "secret-tok"
     ));
+
+    auth.submitting = false;
+    auth.token = "https://anilist.co/api/v2/oauth/pin".to_owned();
+    let cmds = submit_auth_form(&mut auth);
+    assert!(cmds.is_empty());
+    assert!(
+        auth.error
+            .as_deref()
+            .is_some_and(|error| error.contains("no access_token"))
+    );
 
     auth.submitting = false;
     auth.token = "https://anilist.co/api/v2/oauth/pin#error=unsupported_grant_type".to_owned();
@@ -812,7 +861,7 @@ fn focus_cycling_help_modal_description_scroll_refresh_and_view_url() {
     assert!(matches!(
         state.screen,
         Screen::Auth(AuthScreenState {
-            focused: AuthField::Token,
+            focused: AuthField::OpenUrl,
             error: Some(_),
             ..
         })
@@ -844,7 +893,6 @@ fn stale_session_events_are_dropped_after_logout_or_reauth() {
     let auth_epoch = state.session_epoch();
     assert_ne!(auth_epoch, old_epoch);
 
-    state.handle_key(key(KeyCode::Tab));
     state.handle_key(key(KeyCode::Tab));
     state.handle_key(key(KeyCode::Char('x')));
 
@@ -1271,11 +1319,24 @@ fn bracketed_paste_populates_auth_token_and_filter_in_single_event() {
     // Auth paste into ClientId also strips newlines and trims.
     if let Screen::Auth(ref mut auth) = auth_state.screen {
         auth.focused = AuthField::ClientId;
+        auth.client_id.clear();
     }
     let cid_outcome = auth_state.handle_paste(" 12345\r\n ");
     assert!(cid_outcome.changed);
     if let Screen::Auth(ref auth) = auth_state.screen {
         assert_eq!(auth.client_id, "12345");
+    }
+
+    // Auth paste while Submit is focused auto-focuses Token and appends.
+    if let Screen::Auth(ref mut auth) = auth_state.screen {
+        auth.focused = AuthField::Submit;
+        auth.token.clear();
+    }
+    let auto_outcome = auth_state.handle_paste("auto-focused-tok\n");
+    assert!(auto_outcome.changed);
+    if let Screen::Auth(ref auth) = auth_state.screen {
+        assert_eq!(auth.focused, AuthField::Token);
+        assert_eq!(auth.token, "auto-focused-tok");
     }
 
     // Auth paste when submitting is ignored.
