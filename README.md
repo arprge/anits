@@ -9,15 +9,15 @@ Terminal UI for [AniList](https://anilist.co), written in Rust with `ratatui` an
 ![Help and settings modal](assets/screenshots/keybind.png)
 ![Browse](assets/screenshots/browse.png)
 
-## What it does
+## Features 
 
-- Manage both anime and manga lists
-- Fuzzy search (`/`) across the current list or all lists, and sort 
+- Manage anilist anime and manga lists
+- Fuzzy search across the current list or all lists, and sort 
 - Browse trending, seasonal, popular, and top-rated AniList catalogs (`b`) in grid, carousel, or list view, or search AniList directly (`A`) to add titles
 - Edit progress (`+`/`-`), list status (`a`), ratings (`r`), and personal notes (`n`) with optimistic updates and rollback if a request fails
-- Follow your AniList `scoreFormat` (`9.8/10`, `100`, `10`, `5★`, `3-point smiley`) or override it in config
-- Render cover art in terminals that support image protocols (Kitty, Ghostty, WezTerm, etc.), with optional adaptive accents pulled from the selected cover
-- 7 built-in themes (AniList dark, transparent terminal, Catppuccin Mocha, Tokyo Night, Nord, Gruvbox, Dracula) and full mouse support
+- Follow your AniList `scoreFormat` (`9.8/10`, `100`, `10`, `5★`, `3-point smiley`) or change if you need to
+- Render cover art in terminals that support image protocols (Kitty, Ghostty, WezTerm, etc.), with optional adaptive accents pulled from the cover
+- Themes and full mouse support
 
 ## Under the hood
 
@@ -27,6 +27,7 @@ Searching runs on `nucleo-matcher` across preferred, English, and romaji titles,
 
 ## Installation
 
+it's on crates.io, so you can just 
 ```bash
 cargo install anits
 ```
