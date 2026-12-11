@@ -21,7 +21,7 @@ use crate::domain::{
 pub const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co";
 
 const DEFAULT_PER_CHUNK: u32 = 500;
-const MAX_CHUNKS: u32 = 20;
+const MAX_CHUNKS: u32 = 22;
 const MAX_SEASONAL_PAGES: u32 = 2;
 const SEASONAL_PER_PAGE: u32 = 50;
 const BROWSE_PER_PAGE: u32 = 25;
@@ -863,21 +863,12 @@ impl AnilistClient {
             }
         };
         if !status.is_success() {
-            if let Ok(envelope) = serde_json::from_str::<GraphQlEnvelope<serde_json::Value>>(&body)
+            if !matches!(status.as_u16(), 502..=504)
+                && let Ok(envelope) =
+                    serde_json::from_str::<GraphQlEnvelope<serde_json::Value>>(&body)
                 && !envelope.errors.is_empty()
             {
-                if envelope.errors.iter().any(is_auth_graphql_error) {
-                    return Err(AnilistError::Unauthorized);
-                }
-                if status == StatusCode::BAD_REQUEST {
-                    let msg = envelope
-                        .errors
-                        .into_iter()
-                        .map(|e| e.message)
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    return Err(AnilistError::GraphQl(msg));
-                }
+                return Err(format_graphql_errors(&envelope.errors));
             }
             return Err(AnilistError::HttpStatus {
                 status: status.as_u16(),
@@ -887,16 +878,7 @@ impl AnilistClient {
 
         let envelope: GraphQlEnvelope<D> = serde_json::from_str(&body)?;
         if !envelope.errors.is_empty() {
-            if envelope.errors.iter().any(is_auth_graphql_error) {
-                return Err(AnilistError::Unauthorized);
-            }
-            let msg = envelope
-                .errors
-                .into_iter()
-                .map(|e| e.message)
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(AnilistError::GraphQl(msg));
+            return Err(format_graphql_errors(&envelope.errors));
         }
 
         envelope.data.ok_or(AnilistError::MissingData)
@@ -1026,12 +1008,40 @@ struct GraphQlErrorItem {
     message: String,
     #[serde(default)]
     status: Option<u16>,
+    #[serde(default)]
+    validation: Option<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 fn is_auth_graphql_error(err: &GraphQlErrorItem) -> bool {
     err.status == Some(StatusCode::UNAUTHORIZED.as_u16())
         || err.message.eq_ignore_ascii_case("invalid token")
         || err.message.eq_ignore_ascii_case("unauthorized")
+}
+
+fn format_graphql_errors(errors: &[GraphQlErrorItem]) -> AnilistError {
+    if errors.iter().any(is_auth_graphql_error) {
+        return AnilistError::Unauthorized;
+    }
+
+    let msg = errors
+        .iter()
+        .map(|err| {
+            let details: Vec<&str> = err
+                .validation
+                .iter()
+                .flat_map(|fields| fields.values())
+                .flat_map(|msgs| msgs.iter().map(String::as_str))
+                .collect();
+            if details.is_empty() {
+                err.message.clone()
+            } else {
+                format!("{}: {}", err.message, details.join("; "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    AnilistError::GraphQl(msg)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1374,10 +1384,14 @@ fn merge_library_chunk(
             .and_then(|opts| opts.score_format);
     }
 
-    for group in collection.lists {
-        if group.is_custom_list == Some(true) {
-            continue;
-        }
+    // Process default status lists first, then custom lists so entries hidden
+    // from default status lists are still included without duplicating others.
+    let (custom_lists, default_lists): (Vec<_>, Vec<_>) = collection
+        .lists
+        .into_iter()
+        .partition(|group| group.is_custom_list == Some(true));
+
+    for group in default_lists.into_iter().chain(custom_lists) {
         for raw_entry in group.entries {
             let Some(status) = raw_entry.status.or(group.status) else {
                 continue;

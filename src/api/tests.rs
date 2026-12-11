@@ -101,7 +101,7 @@ fn parses_full_library_response_with_null_fields_and_user_preferred() {
 }
 
 #[test]
-fn skips_custom_lists_and_deduplicates_across_chunks() {
+fn includes_custom_list_only_entries_and_deduplicates_across_chunks() {
     let chunk1 = r#"{
       "data": {
         "MediaListCollection": {
@@ -148,6 +148,23 @@ fn skips_custom_lists_and_deduplicates_across_chunks() {
                     "status": "FINISHED",
                     "averageScore": 90,
                     "genres": [],
+                    "coverImage": null
+                  }
+                },
+                {
+                  "id": 102,
+                  "status": "PAUSED",
+                  "progress": 6,
+                  "score": 80,
+                  "media": {
+                    "id": 5114,
+                    "title": { "userPreferred": "Fullmetal Alchemist: Brotherhood", "english": null, "romaji": null },
+                    "siteUrl": null,
+                    "episodes": 64,
+                    "description": null,
+                    "status": "FINISHED",
+                    "averageScore": 90,
+                    "genres": ["Action"],
                     "coverImage": null
                   }
                 }
@@ -232,8 +249,9 @@ fn skips_custom_lists_and_deduplicates_across_chunks() {
 
     let lib = LibraryCollection::from_array(grouped, score_format);
     assert_eq!(lib.score_format, None);
-    assert_eq!(lib.total_count(), 2);
+    assert_eq!(lib.total_count(), 3);
     assert_eq!(lib.count_for(LibraryStatus::Completed), 1);
+    assert_eq!(lib.count_for(LibraryStatus::Paused), 1);
     assert_eq!(lib.count_for(LibraryStatus::Planning), 1);
 }
 
@@ -1174,6 +1192,39 @@ async fn http_400_non_auth_graphql_error_maps_to_graphql_error() {
     assert!(matches!(err, AnilistError::GraphQl(ref msg) if msg == "Validation error"));
     assert!(!err.is_auth_error());
     assert_eq!(server.finish().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_403_and_400_validation_graphql_errors_surface_clean_messages() {
+    let server = MockServer::start(vec![
+        MockReply::status(
+            "403 Forbidden",
+            r#"{"errors":[{"message":"The AniList API has been temporarily disabled.","status":403}],"data":null}"#,
+        ),
+        MockReply::status(
+            "400 Bad Request",
+            r#"{"errors":[{"message":"validation","status":400,"validation":{"score":["The score may not be greater than 100."]}}],"data":null}"#,
+        ),
+    ]);
+    let client = server.client();
+
+    let err_403 = client
+        .fetch_viewer_name("tok")
+        .await
+        .expect_err("403 GraphQL error");
+    assert!(
+        matches!(err_403, AnilistError::GraphQl(ref msg) if msg.contains("temporarily disabled"))
+    );
+
+    let err_400 = client
+        .fetch_viewer_name("tok")
+        .await
+        .expect_err("400 validation error");
+    assert!(
+        matches!(err_400, AnilistError::GraphQl(ref msg) if msg.contains("The score may not be greater than 100."))
+    );
+
+    assert_eq!(server.finish().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
