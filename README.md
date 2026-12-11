@@ -46,23 +46,14 @@ cargo install --path . --locked
 
 ## AniList Setup
 
-1. Open [AniList Developer Settings](https://anilist.co/settings/developer) and click `Create New Client`
+`anits` ships with a built-in AniList OAuth client, so you don't need to register your own app:
 
-   <img src="assets/guide/open.png" alt="guide" width="650">
+1. Launch `anits` and press `Enter` (or `Ctrl+O`) on **Authorize App** to open AniList in your browser
+2. Approve the app, copy the access token shown on AniList's pin page, and paste it into **Access Token**
+3. Press `Enter` to connect and sync your library (tokens last one year)
 
-2. Set the `Redirect URL` to `https://anilist.co/api/v2/oauth/pin`
-
-   <img src="assets/guide/make.png" alt="guide" width="650">
-
-3. Launch `anits`, enter your **Client ID** (or set `ANILIST_CLIENT_ID`), press `Ctrl+O` to open the OAuth link in your browser, and paste the token
-
-   <img src="assets/guide/paste.png" alt="guide" width="650">
-
-> [!NOTE]
-> If AniList reports `unsupported_grant_type`, the client's Redirect URL is
-> pointing at a callback/token server. Change it to the pin URL above, save,
-> and open the authorization link again. `anits` uses the implicit grant and
-> never exchanges an authorization code.
+> [!TIP]
+> Want to use your own AniList OAuth client instead? Press `Ctrl+E` on the login screen (or set `ANILIST_CLIENT_ID`), and set your app's `Redirect URL` in [AniList Developer Settings](https://anilist.co/settings/developer) to `https://anilist.co/api/v2/oauth/pin`.
 
 ## Keybindings
 
