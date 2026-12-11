@@ -735,9 +735,7 @@ fn access_token_input_accepts_raw_headers_and_callback_urls() {
         None
     );
     assert_eq!(
-        extract_access_token(
-            "https://anilist.co/api/v2/oauth/pin#error=unsupported_grant_type"
-        ),
+        extract_access_token("https://anilist.co/api/v2/oauth/pin#error=unsupported_grant_type"),
         None
     );
 }
@@ -1296,13 +1294,13 @@ fn sync_guard_balances_begin_and_end_on_success_and_error() {
 #[test]
 fn bracketed_paste_populates_auth_token_and_filter_in_single_event() {
     // 1. Auth screen paste into Token strips CR/LF, trims whitespace, clears error, sets changed.
-    let mut auth_state =
-        AppState::new(ThemePalette::from_name("anilist"), AuthSession::default());
+    let mut auth_state = AppState::new(ThemePalette::from_name("anilist"), AuthSession::default());
     if let Screen::Auth(ref mut auth) = auth_state.screen {
         auth.focused = AuthField::Token;
         auth.error = Some("previous error".to_owned());
     }
-    let pasted_url = "  https://anilist.co/api/v2/oauth/pin#access_token=\r\ntok-abc-123&token_type=Bearer  \n";
+    let pasted_url =
+        "  https://anilist.co/api/v2/oauth/pin#access_token=\r\ntok-abc-123&token_type=Bearer  \n";
     let outcome = auth_state.handle_paste(pasted_url);
     assert!(outcome.changed);
     assert!(outcome.commands.is_empty());

@@ -20,7 +20,6 @@ use crate::domain::{
 };
 use crate::search::FuzzySearchEngine;
 
-
 mod browse;
 mod handlers;
 mod runtime;
@@ -1174,7 +1173,6 @@ impl AppState {
         }
     }
 
-
     pub fn apply_event(&mut self, event: AppEvent) -> Vec<AppCommand> {
         match event {
             AppEvent::AuthSucceeded {
@@ -1185,8 +1183,7 @@ impl AppState {
             } => {
                 self.session_epoch = self.session_epoch.wrapping_add(1);
                 self.rate_limit = rate_limit;
-                self.auth_session.client_id =
-                    (client_id != DEFAULT_CLIENT_ID).then_some(client_id);
+                self.auth_session.client_id = (client_id != DEFAULT_CLIENT_ID).then_some(client_id);
                 self.auth_session.access_token = Some(token);
                 self.auth_session.username = Some(username.clone());
                 self.username = Some(username.clone());
@@ -1783,7 +1780,6 @@ impl AppState {
         }
     }
 
-
     fn apply_rollback(&mut self, media_id: MediaId, rollback: PendingRollback) {
         match rollback {
             PendingRollback::Progress {
@@ -1912,16 +1908,14 @@ impl AppState {
                 let end = ((row_offset + rows + 1) * cols).min(total).min(start + 32);
                 self.collect_seasonal_cover_range(items, start, end)
             }
-            BrowseViewMode::List => self.prefetch_cover_window(
-                total,
-                self.seasonals.selected,
-                |visible_idx| {
+            BrowseViewMode::List => {
+                self.prefetch_cover_window(total, self.seasonals.selected, |visible_idx| {
                     let &idx = self.seasonals.visible_indices.get(visible_idx)?;
                     let item = items.get(idx)?;
                     let url = item.cover_url.as_ref().filter(|u| !u.trim().is_empty())?;
                     Some((item.id, url.clone()))
-                },
-            ),
+                })
+            }
         }
     }
 
@@ -2042,4 +2036,3 @@ impl AppState {
         });
     }
 }
-

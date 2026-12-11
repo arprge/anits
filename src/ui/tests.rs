@@ -1310,8 +1310,7 @@ fn cover_area_displays_at_55_cols_grows_at_78_cols_and_has_top_margin() {
         "small cover at 48x36 should be vertically centered: {rect_48:?}"
     );
     for (w, h) in [(48u16, 24u16), (55, 24), (60, 26), (78, 24)] {
-        let rect =
-            measure_cover(w, h).expect("compact/short terminal should display cover art");
+        let rect = measure_cover(w, h).expect("compact/short terminal should display cover art");
         assert!(
             rect.y >= 3,
             "cover escaped Spotlight interior at {w}x{h}: {rect:?}"
@@ -1697,8 +1696,7 @@ fn mouse_interactions_support_click_scroll_modals_compact_tabs_and_ignore_hover(
     // Open SortPicker: clicking outside dismisses it; clicking row 1 selects Title sort.
     state.modal = ActiveModal::SortPicker { selected: 0 };
     terminal.draw(|f| super::render(f, &mut state)).unwrap();
-    let dismiss =
-        state.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 0, 0));
+    let dismiss = state.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 0, 0));
     assert!(dismiss.changed);
     assert_eq!(state.modal, ActiveModal::None);
 
@@ -2535,7 +2533,11 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             assert!(sbuf.contains("Seasonal Hit One"));
             assert!(sbuf.contains("✓ Planning"));
             assert!(sbuf.contains("2026 TV"));
-            assert_eq!(modal_covers.len(), 2, "{w}x{h}: expected 2 cover thumbnails");
+            assert_eq!(
+                modal_covers.len(),
+                2,
+                "{w}x{h}: expected 2 cover thumbnails"
+            );
             for &(_, thumb) in &modal_covers {
                 assert_eq!((thumb.width, thumb.height), (4, 2));
             }
@@ -2772,7 +2774,10 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
         let mut offset = 0usize;
         let mut layout = LayoutRegions::default();
         let short_cover = |_: MediaId, max_box: Rect| {
-            Some((max_box.width.saturating_sub(2), max_box.height.saturating_sub(3)))
+            Some((
+                max_box.width.saturating_sub(2),
+                max_box.height.saturating_sub(3),
+            ))
         };
         let view = SeasonalsView {
             palette,
@@ -3336,7 +3341,11 @@ fn browse_layouts_adapt_across_font_aspect_ratios_and_viewports() {
                     );
                 })
                 .unwrap();
-            assert_eq!(modal_covers.len(), 1, "font={font_label} {w}x{h}: expected modal cover");
+            assert_eq!(
+                modal_covers.len(),
+                1,
+                "font={font_label} {w}x{h}: expected modal cover"
+            );
             let (_, cov) = modal_covers[0];
             assert!(
                 cov.x >= layout.modal_popup.x
@@ -3433,4 +3442,3 @@ fn media_detail_modal_long_title_renders_full_width_header_badges_and_aligned_co
         "cover should sit flush below the 3-row header + 1-row divider"
     );
 }
-

@@ -13,16 +13,14 @@ use ratatui::widgets::{
 
 use crate::app::{FocusPane, LayoutRegions};
 use crate::config::ThemePalette;
-use crate::domain::{
-    BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia, MediaId, MediaType,
-};
+use crate::domain::{BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia, MediaId, MediaType};
 
 use super::{
     SPINNER_FRAMES, SeasonalsView, SpotlightFields, TitleCellStyle, TopBarMode, TopBarView,
     build_highlighted_title_cell, compute_table_window, contrast_fg_on, format_avg_score,
-    format_popularity_compact, join_genres_cow, render_seasonals_footer,
-    render_spotlight_fields, render_top_bar, score_micro_bar, score_tier_color, split_details_area,
-    status_badge_color, truncate_chars,
+    format_popularity_compact, join_genres_cow, render_seasonals_footer, render_spotlight_fields,
+    render_top_bar, score_micro_bar, score_tier_color, split_details_area, status_badge_color,
+    truncate_chars,
 };
 
 const SIDE_INFO_MIN_WIDTH: u16 = 92;
@@ -319,9 +317,8 @@ fn render_browse_grid_workspace(
         } else {
             3
         };
-        let [grid, preview] =
-            Layout::vertical([Constraint::Min(8), Constraint::Length(preview_h)])
-                .areas(content_area);
+        let [grid, preview] = Layout::vertical([Constraint::Min(8), Constraint::Length(preview_h)])
+            .areas(content_area);
         layout.details_pane = preview;
         (grid, Some(preview))
     } else {
@@ -349,15 +346,14 @@ fn render_browse_grid_workspace(
             let (fw, _) = (view.cover_size)(media.id, Rect::new(0, 0, inner.width, est_cover_h))?;
             (fw >= 8).then_some(fw)
         });
-        let est_poster_w = probed_poster_w
-            .unwrap_or_else(|| ((u32::from(est_cover_h) * 13) / 10).max(12) as u16);
+        let est_poster_w =
+            probed_poster_w.unwrap_or_else(|| ((u32::from(est_cover_h) * 13) / 10).max(12) as u16);
         let target_card_w = est_poster_w.saturating_add(3).clamp(18, 38);
         grid_cols = usize::from((inner.width + target_card_w / 2) / target_card_w).clamp(1, 6);
 
         let total = view.visible_indices.len();
         let selected = view.selected.min(total.saturating_sub(1));
-        let (col_start, col_end) =
-            compute_browse_window(total, selected, grid_cols, grid_offset);
+        let (col_start, col_end) = compute_browse_window(total, selected, grid_cols, grid_offset);
 
         if total > grid_cols {
             let first_item = col_start + 1;
@@ -489,8 +485,8 @@ fn render_browse_true_grid(
             let (fw, _) = (view.cover_size)(media.id, Rect::new(0, 0, inner.width, est_cover_h))?;
             (fw >= 8).then_some(fw)
         });
-        let est_poster_w = probed_poster_w
-            .unwrap_or_else(|| ((u32::from(est_cover_h) * 13) / 10).max(12) as u16);
+        let est_poster_w =
+            probed_poster_w.unwrap_or_else(|| ((u32::from(est_cover_h) * 13) / 10).max(12) as u16);
         let target_card_w = est_poster_w.saturating_add(4).clamp(19, 34);
         let max_cols = if inner.width <= 165 { 5 } else { 7 };
         grid_cols =
@@ -906,7 +902,6 @@ fn render_browse_grid_preview(frame: &mut Frame<'_>, area: Rect, view: &Seasonal
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-
 fn render_seasonal_workspace(
     frame: &mut Frame<'_>,
     content_area: Rect,
@@ -1024,7 +1019,10 @@ fn render_browse_mirrored_l_info(
         let w = usize::from(meta_inner.width);
         let rank = view
             .visible_indices
-            .get(view.selected.min(view.visible_indices.len().saturating_sub(1)))
+            .get(
+                view.selected
+                    .min(view.visible_indices.len().saturating_sub(1)),
+            )
             .map(|&idx| idx + 1);
         let action_line = build_browse_info_action_line(media, view);
         if meta_inner.height >= 12 {
@@ -1037,11 +1035,8 @@ fn render_browse_mirrored_l_info(
                 .areas(meta_inner);
                 (body, Some(sep), act)
             } else {
-                let [body, act] = Layout::vertical([
-                    Constraint::Min(1),
-                    Constraint::Length(1),
-                ])
-                .areas(meta_inner);
+                let [body, act] =
+                    Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(meta_inner);
                 (body, None, act)
             };
             let meta_lines =
@@ -1274,7 +1269,10 @@ fn build_browse_info_meta_lines<'a>(
             format!("{score}% "),
             Style::default().fg(tier).add_modifier(Modifier::BOLD),
         ));
-        score_spans.push(Span::styled(score_micro_bar(score), Style::default().fg(tier)));
+        score_spans.push(Span::styled(
+            score_micro_bar(score),
+            Style::default().fg(tier),
+        ));
     } else {
         score_spans.push(Span::styled("No score", Style::default().fg(palette.muted)));
     }
@@ -2550,14 +2548,12 @@ fn render_seasonals_table(
     frame.render_stateful_widget(table, inner, &mut table_state);
 }
 
-
 #[derive(Clone, Copy)]
 enum SeasonalTableMode {
     Wide,
     Medium,
     Compact,
 }
-
 
 fn seasonal_avg_cell<'a>(avg: Option<u8>, is_selected: bool, palette: ThemePalette) -> Cell<'a> {
     let label = format_avg_score(avg);
@@ -2571,4 +2567,3 @@ fn seasonal_avg_cell<'a>(avg: Option<u8>, is_selected: bool, palette: ThemePalet
     };
     Cell::from(label).style(Style::default().fg(color))
 }
-

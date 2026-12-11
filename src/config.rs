@@ -715,7 +715,10 @@ mod tests {
             .ok()
             .is_none_or(|v| v.trim().is_empty())
         {
-            assert_eq!(AuthSession::default().resolve_client_id(), DEFAULT_CLIENT_ID);
+            assert_eq!(
+                AuthSession::default().resolve_client_id(),
+                DEFAULT_CLIENT_ID
+            );
             let custom = AuthSession {
                 client_id: Some("99999".to_owned()),
                 ..AuthSession::default()

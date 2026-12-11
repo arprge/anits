@@ -137,7 +137,6 @@ fn render_left_workspace(
     cover_target
 }
 
-
 fn render_sidebar(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -760,7 +759,6 @@ pub(super) fn render_anime_table(
     frame.render_stateful_widget(table, inner, &mut table_state);
 }
 
-
 fn format_table_progress(item: &AnimeItem) -> String {
     match item.episodes {
         Some(total) => format!("{} / {total}", item.entry.progress),
@@ -815,4 +813,3 @@ fn rating_cell<'a>(
     };
     Cell::from(format.format_table(Some(raw))).style(Style::default().fg(color))
 }
-

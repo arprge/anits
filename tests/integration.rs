@@ -51,7 +51,9 @@ fn make_item(
     progress: u32,
     episodes: Option<u32>,
 ) -> AnimeItem {
-    make_anime_item(id, status, title, alt_title, genres, progress, episodes, None)
+    make_anime_item(
+        id, status, title, alt_title, genres, progress, episodes, None,
+    )
 }
 
 fn sample_library() -> LibraryCollection {

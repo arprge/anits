@@ -375,7 +375,8 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 AppPage::Library => state.media_type,
                 AppPage::Seasonals => state.seasonals.media_type,
             };
-            let detail_cover_size = |media_id, max_area| state.cover_cache.fitted_size(media_id, max_area);
+            let detail_cover_size =
+                |media_id, max_area| state.cover_cache.fitted_size(media_id, max_area);
             let media_detail_view = match state.modal {
                 ActiveModal::MediaDetail { scroll } => {
                     state.selected_seasonal_item().map(|media| {
@@ -969,7 +970,6 @@ fn mask_secret_for_width(input: &str, max_width: usize) -> String {
     }
 }
 
-
 fn render_top_bar(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1170,12 +1170,8 @@ fn render_top_bar(
     if brand_w > 0 {
         let (offset, width) = media_hitbox;
         if width > 0 && offset + width <= brand_area.width {
-            layout.media_toggle = Rect::new(
-                brand_area.x.saturating_add(offset),
-                brand_area.y,
-                width,
-                1,
-            );
+            layout.media_toggle =
+                Rect::new(brand_area.x.saturating_add(offset), brand_area.y, width, 1);
         }
         frame.render_widget(Paragraph::new(brand_line), brand_area);
     }
@@ -1186,12 +1182,8 @@ fn render_top_bar(
             .saturating_add(right_area.width.saturating_sub(right_line_w));
         let (offset, width) = toggle_hitbox;
         if width > 0 && offset + width <= right_line_w {
-            layout.seasonals_toggle = Rect::new(
-                right_start_x.saturating_add(offset),
-                right_area.y,
-                width,
-                1,
-            );
+            layout.seasonals_toggle =
+                Rect::new(right_start_x.saturating_add(offset), right_area.y, width, 1);
         }
     }
 
@@ -1330,7 +1322,6 @@ fn tail_slice_by_display_width(text: &str, max_width: usize) -> &str {
     &text[start_byte..]
 }
 
-
 const fn score_micro_bar(score: u8) -> &'static str {
     if score >= 85 {
         "━━━━━"
@@ -1422,7 +1413,6 @@ fn format_popularity_compact(pop: u32) -> String {
         format!("{:.1}k", f64::from(pop) / 1_000.0)
     }
 }
-
 
 fn compute_table_window(
     total: usize,
@@ -1548,7 +1538,6 @@ fn build_highlighted_title_cell<'a>(
 
     Cell::from(Line::from(spans))
 }
-
 
 fn render_details_base(
     frame: &mut Frame<'_>,
@@ -2187,12 +2176,11 @@ fn render_seasonals_footer(frame: &mut Frame<'_>, area: Rect, view: &SeasonalsVi
         Span::styled(" ● ", dot_style(LibraryStatus::Dropped)),
         Span::styled("Drop  ", lbl_style),
     ]);
-    let legend_w = u16::try_from(legend_line.width()).unwrap_or(0).min(area.width);
-    let [left_area, right_area] = Layout::horizontal([
-        Constraint::Min(1),
-        Constraint::Length(legend_w),
-    ])
-    .areas(area);
+    let legend_w = u16::try_from(legend_line.width())
+        .unwrap_or(0)
+        .min(area.width);
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Min(1), Constraint::Length(legend_w)]).areas(area);
 
     frame.render_widget(
         Paragraph::new(Line::styled(
@@ -2269,7 +2257,6 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
     render_toast_or_hint(frame, area, view.palette, view.toast, hint);
 }
 
-
 fn render_horiz_rule(frame: &mut Frame<'_>, area: Rect, color: Color) {
     if area.height == 0 || area.width == 0 {
         return;
@@ -2314,7 +2301,6 @@ const fn status_badge_color(status: LibraryStatus, palette: ThemePalette) -> Col
     }
 }
 
-
 fn format_avg_score(avg: Option<u8>) -> Cow<'static, str> {
     match avg {
         Some(score) => Cow::Owned(format!("{score}%")),
@@ -2345,4 +2331,3 @@ fn truncate_chars(s: &str, max_chars: usize) -> Cow<'_, str> {
     out.push('…');
     Cow::Owned(out)
 }
-

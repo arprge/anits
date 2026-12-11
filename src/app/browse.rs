@@ -220,7 +220,6 @@ impl AppState {
         }
     }
 
-
     pub fn open_seasonals(&mut self) -> Vec<AppCommand> {
         self.page = AppPage::Seasonals;
         self.filter_active = false;
@@ -1235,5 +1234,4 @@ impl AppState {
             _ => Vec::new(),
         }
     }
-
 }

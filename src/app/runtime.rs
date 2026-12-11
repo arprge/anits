@@ -1360,4 +1360,3 @@ fn format_anilist_error(err: &AnilistError) -> String {
         None => raw,
     }
 }
-

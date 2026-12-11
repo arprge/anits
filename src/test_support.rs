@@ -59,11 +59,7 @@ pub(crate) fn sample_anime_item(
     )
 }
 
-pub(crate) fn sample_catalog_media(
-    id: u32,
-    title: &str,
-    media_type: MediaType,
-) -> CatalogMedia {
+pub(crate) fn sample_catalog_media(id: u32, title: &str, media_type: MediaType) -> CatalogMedia {
     CatalogMedia {
         id: media_id(id),
         media_type,

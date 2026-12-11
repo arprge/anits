@@ -425,10 +425,7 @@ impl AnilistClient {
 
     #[must_use]
     pub fn http(&self) -> reqwest::Client {
-        self.http
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.http.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     #[must_use]
@@ -1271,13 +1268,7 @@ fn append_catalog_page(
     out: &mut Vec<CatalogMedia>,
     seen_ids: &mut HashSet<MediaId>,
 ) -> bool {
-    append_catalog_page_with_cover(
-        data,
-        fallback_type,
-        out,
-        seen_ids,
-        resolve_browse_cover_url,
-    )
+    append_catalog_page_with_cover(data, fallback_type, out, seen_ids, resolve_browse_cover_url)
 }
 
 fn append_catalog_page_with_cover(
@@ -1287,13 +1278,7 @@ fn append_catalog_page_with_cover(
     seen_ids: &mut HashSet<MediaId>,
     cover_resolver: fn(Option<CoverImageNode>) -> Option<String>,
 ) -> bool {
-    append_catalog_page_node_with_cover(
-        data.page,
-        fallback_type,
-        out,
-        seen_ids,
-        cover_resolver,
-    )
+    append_catalog_page_node_with_cover(data.page, fallback_type, out, seen_ids, cover_resolver)
 }
 
 fn append_catalog_page_node(

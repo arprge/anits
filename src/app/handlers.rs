@@ -148,7 +148,6 @@ impl AppState {
         }
     }
 
-
     fn handle_auth_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
         let Screen::Auth(ref mut auth) = self.screen else {
             return Vec::new();
@@ -508,9 +507,9 @@ impl AppState {
                 }
 
                 match self.modal {
-                    ActiveModal::None | ActiveModal::NotesEditor | ActiveModal::MediaDetail { .. } => {
-                        MouseOutcome::ignored()
-                    }
+                    ActiveModal::None
+                    | ActiveModal::NotesEditor
+                    | ActiveModal::MediaDetail { .. } => MouseOutcome::ignored(),
                     ActiveModal::Help => {
                         if rect_contains(self.layout.help_theme_row, col, row) {
                             return MouseOutcome::with_commands(self.cycle_theme());
@@ -675,7 +674,6 @@ impl AppState {
             _ => MouseOutcome::ignored(),
         }
     }
-
 
     fn handle_library_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
         if self.modal != ActiveModal::None {
@@ -1557,7 +1555,6 @@ impl AppState {
         cmds
     }
 
-
     pub(super) fn perform_logout(&mut self) -> Vec<AppCommand> {
         self.session_epoch = self.session_epoch.wrapping_add(1);
         let old_username = self.username.take();
@@ -1962,7 +1959,6 @@ impl AppState {
             },
         }]
     }
-
 }
 
 pub(super) fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
@@ -2005,8 +2001,7 @@ pub(super) fn submit_auth_form(auth: &mut AuthScreenState) -> Vec<AppCommand> {
                 "AniList returned an OAuth error. Set the app's Redirect URL to {ANILIST_OAUTH_PIN} and try again."
             )
         } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            "That URL has no access_token. Paste the token shown on AniList's pin page."
-                .to_owned()
+            "That URL has no access_token. Paste the token shown on AniList's pin page.".to_owned()
         } else {
             "Access token is required.".to_owned()
         });
@@ -2055,4 +2050,3 @@ pub(super) fn extract_access_token(input: &str) -> Option<String> {
         Some(candidate)
     }
 }
-

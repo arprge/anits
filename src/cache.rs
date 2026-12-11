@@ -1666,17 +1666,20 @@ mod tests {
 
     #[test]
     fn normalize_cover_aspect_center_crops_wider_and_taller_posters_to_2_by_3() {
-        let wide = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(460, 650, Rgba([1, 2, 3, 255])));
+        let wide =
+            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(460, 650, Rgba([1, 2, 3, 255])));
         let cropped_wide = normalize_cover_aspect(wide);
         assert_eq!(cropped_wide.width(), 433);
         assert_eq!(cropped_wide.height(), 650);
 
-        let tall = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(460, 720, Rgba([1, 2, 3, 255])));
+        let tall =
+            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(460, 720, Rgba([1, 2, 3, 255])));
         let cropped_tall = normalize_cover_aspect(tall);
         assert_eq!(cropped_tall.width(), 460);
         assert_eq!(cropped_tall.height(), 690);
 
-        let exact = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(400, 600, Rgba([1, 2, 3, 255])));
+        let exact =
+            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(400, 600, Rgba([1, 2, 3, 255])));
         let unchanged = normalize_cover_aspect(exact);
         assert_eq!((unchanged.width(), unchanged.height()), (400, 600));
     }

@@ -12,14 +12,13 @@ use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, 
 use crate::app::{ActiveModal, LayoutRegions};
 use crate::config::{ScoreFormatPreference, ThemePalette};
 use crate::domain::{
-    LibraryStatus, MediaId, MediaType, Point3Score, ScoreFormat, ScoreRaw, SortDirection,
-    SortField,
+    LibraryStatus, MediaId, MediaType, Point3Score, ScoreFormat, ScoreRaw, SortDirection, SortField,
 };
 
 use super::{
     MediaDetailView, SPINNER_FRAMES, SearchAddView, centered_rect, compute_table_window,
-    contrast_fg_on, format_popularity_compact, render_horiz_rule,
-    render_modal_frame, score_micro_bar, score_tier_color, status_badge_color, truncate_chars,
+    contrast_fg_on, format_popularity_compact, render_horiz_rule, render_modal_frame,
+    score_micro_bar, score_tier_color, status_badge_color, truncate_chars,
 };
 
 pub(super) struct ModalContext<'a> {
@@ -180,9 +179,8 @@ fn render_media_detail_modal(
     };
 
     // Contrasting recessed chip background (modal surface is `palette.surface`).
-    let pill_bg =
-        (palette.background != Color::Reset && palette.background != palette.surface)
-            .then_some(palette.background);
+    let pill_bg = (palette.background != Color::Reset && palette.background != palette.surface)
+        .then_some(palette.background);
 
     let full_w = usize::from(main_area.width);
     let sep_style = Style::default().fg(palette.muted);
@@ -302,10 +300,9 @@ fn render_media_detail_modal(
         {
             (fw.min(max_cover_w), fh.min(max_cover_h))
         } else {
-            let ideal_w = ((u32::from(max_cover_h) * 13) / 10).clamp(12, u32::from(max_cover_w))
-                as u16;
-            let fitted_h =
-                ((u32::from(ideal_w) * 10) / 13).clamp(6, u32::from(max_cover_h)) as u16;
+            let ideal_w =
+                ((u32::from(max_cover_h) * 13) / 10).clamp(12, u32::from(max_cover_w)) as u16;
+            let fitted_h = ((u32::from(ideal_w) * 10) / 13).clamp(6, u32::from(max_cover_h)) as u16;
             (ideal_w, fitted_h)
         };
         if cover_w >= 10 {
@@ -796,10 +793,9 @@ fn render_search_add_modal(
                 let mut line1_spans = Vec::with_capacity(3);
                 line1_spans.push(Span::styled(title_display, title_style));
                 if let (Some(badge), Some(status)) = (badge_text, existing) {
-                    let pad = text_w_usize
-                        .saturating_sub(
-                            line1_spans[0].content.chars().count() + badge.chars().count(),
-                        );
+                    let pad = text_w_usize.saturating_sub(
+                        line1_spans[0].content.chars().count() + badge.chars().count(),
+                    );
                     if pad > 0 {
                         let mut pad_style = Style::default();
                         if let Some(bg) = sel_bg {
@@ -909,7 +905,6 @@ fn render_search_add_modal(
 
     cover_targets
 }
-
 
 fn render_sort_picker_modal(
     frame: &mut Frame<'_>,
@@ -1074,9 +1069,15 @@ fn render_rating_picker_modal(
 
     let is_point5 = ctx.score_format == ScoreFormat::Point5;
     let popup_height = if is_point5 { 11 } else { 9 };
-    let Some(inner) =
-        render_modal_frame(frame, root, 36, popup_height, " Rate Anime ", palette, layout)
-    else {
+    let Some(inner) = render_modal_frame(
+        frame,
+        root,
+        36,
+        popup_height,
+        " Rate Anime ",
+        palette,
+        layout,
+    ) else {
         return;
     };
 
@@ -1565,4 +1566,3 @@ fn render_help_modal(
         );
     }
 }
-
