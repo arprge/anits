@@ -1553,11 +1553,7 @@ fn render_details_base(
     let palette = view.palette;
     let spotlight_accent = view.spotlight_accent;
     let is_focused = matches!(view.focus, FocusPane::Details);
-    let title = if is_focused && area.width >= 32 {
-        " Spotlight (j/k: Scroll) "
-    } else {
-        " Spotlight "
-    };
+    let title = " Spotlight ";
 
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
