@@ -1,6 +1,6 @@
 # anits
 
-Terminal UI for [AniList](https://anilist.co), written in Rust with `ratatui` and `ratatui-image`
+TUI client for [AniList](https://anilist.co), written in Rust with `ratatui` and `ratatui-image`
 
 ## Preview
 
