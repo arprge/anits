@@ -9,7 +9,8 @@ use crossterm::event::{
 use ratatui::layout::Rect;
 
 use crate::config::{
-    ANILIST_OAUTH_PIN, DEFAULT_CLIENT_ID, ScoreFormatPreference, ThemePalette, oauth_url,
+    ANILIST_OAUTH_PIN, DEFAULT_CLIENT_ID, KeymapConfig, ScoreFormatPreference, ThemePalette,
+    oauth_url,
 };
 use crate::current_unix_secs;
 use crate::domain::{
@@ -694,188 +695,164 @@ impl AppState {
             return self.handle_filter_key(key);
         }
 
-        let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let has_alt = key.modifiers.contains(KeyModifiers::ALT);
+        let keys = &self.app_config.keys;
 
-        if has_ctrl {
-            return match key.code {
-                KeyCode::Char('n') => {
-                    self.focus = self.next_visible_focus(true);
-                    Vec::new()
-                }
-                KeyCode::Char('p') => {
-                    self.focus = self.next_visible_focus(false);
-                    Vec::new()
-                }
-                KeyCode::Char('a') => {
-                    self.filter_scope = self.filter_scope.toggle();
-                    self.description_scroll = 0;
-                    self.rebuild_visible_rows();
-                    self.ensure_covers_commands()
-                }
-                KeyCode::Char('d') => self.scroll_library_half_page(true),
-                KeyCode::Char('u') => self.scroll_library_half_page(false),
-                _ => Vec::new(),
-            };
+        if KeymapConfig::matches(&keys.quit, key) {
+            return vec![AppCommand::Quit];
         }
-
-        if has_alt {
+        if KeymapConfig::matches(&keys.help, key) {
+            self.modal = ActiveModal::Help;
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.focus_next, key) {
+            self.focus = self.next_visible_focus(true);
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.focus_prev, key) {
+            self.focus = self.next_visible_focus(false);
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.toggle_all_lists, key) {
+            self.filter_scope = self.filter_scope.toggle();
+            self.description_scroll = 0;
+            self.rebuild_visible_rows();
+            return self.ensure_covers_commands();
+        }
+        if KeymapConfig::matches(&keys.half_page_down, key) {
+            return self.scroll_library_half_page(true);
+        }
+        if KeymapConfig::matches(&keys.half_page_up, key) {
+            return self.scroll_library_half_page(false);
+        }
+        if KeymapConfig::matches(&keys.toggle_media, key) {
+            return self.toggle_media_type();
+        }
+        if KeymapConfig::matches(&keys.toggle_browse, key) {
+            return self.open_seasonals();
+        }
+        if KeymapConfig::matches(&keys.search_add, key) {
+            self.open_search_add();
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.refresh, key) {
+            if self.username.is_some() && !self.syncing {
+                self.syncing = true;
+                return vec![AppCommand::FetchLibrary(self.media_type)];
+            }
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.search, key) {
+            self.filter_active = true;
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.sort, key) {
+            self.modal = ActiveModal::SortPicker {
+                selected: self.sort_field.index(),
+            };
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.sort_reverse, key) {
+            return self.apply_sort(self.sort_field, self.sort_direction.toggle());
+        }
+        if KeymapConfig::matches(&keys.progress_inc, key) {
+            return self.mutate_progress(1);
+        }
+        if KeymapConfig::matches(&keys.progress_dec, key) {
+            return self.mutate_progress(-1);
+        }
+        if KeymapConfig::matches(&keys.status_picker, key) {
+            if let Some(item) = self.selected_item() {
+                self.modal = ActiveModal::StatusPicker {
+                    selected: item.entry.status.index(),
+                };
+            }
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.rate, key) {
+            if let Some(item) = self.selected_item() {
+                let format = self.effective_score_format();
+                match format {
+                    ScoreFormat::Point3 => {
+                        let selected = item
+                            .entry
+                            .score
+                            .map(Point3Score::from_score_raw)
+                            .and_then(|score| Point3Score::ALL.iter().position(|&s| s == score))
+                            .unwrap_or(0);
+                        self.modal = ActiveModal::RatingPicker { selected };
+                    }
+                    ScoreFormat::Point5 => {
+                        let selected = item.entry.score.map_or(0, |raw| {
+                            usize::from(5u8.saturating_sub(ScoreFormat::raw_to_point5(raw)))
+                        });
+                        self.modal = ActiveModal::RatingPicker { selected };
+                    }
+                    ScoreFormat::Point10Decimal | ScoreFormat::Point10 | ScoreFormat::Point100 => {
+                        self.rating_input = format.format_input_initial(item.entry.score);
+                        self.rating_input_error = None;
+                        self.clear_rating_input_on_edit = true;
+                        self.modal = ActiveModal::RatingPicker { selected: 0 };
+                    }
+                }
+            }
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.notes, key) {
+            if let Some(item) = self.selected_item() {
+                self.notes_input = item.notes.clone().unwrap_or_default();
+                self.modal = ActiveModal::NotesEditor;
+            }
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.open_url, key) {
+            if let Some(url) = self.selected_site_url() {
+                return vec![AppCommand::OpenUrl(url)];
+            }
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.copy_url, key) {
+            if let Some(url) = self.selected_site_url() {
+                return vec![AppCommand::CopyUrl(url)];
+            }
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.scroll_details_down, key) {
+            if self.selected_item().is_some() {
+                let step = if key.code == KeyCode::PageDown { 5 } else { 1 };
+                self.description_scroll = self.description_scroll.saturating_add(step);
+            }
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.scroll_details_up, key) {
+            if self.selected_item().is_some() {
+                let step = if key.code == KeyCode::PageUp { 5 } else { 1 };
+                self.description_scroll = self.description_scroll.saturating_sub(step);
+            }
             return Vec::new();
         }
 
-        match key.code {
-            KeyCode::Char('q') => return vec![AppCommand::Quit],
-            KeyCode::Char('?') | KeyCode::Char(',') => {
-                self.modal = ActiveModal::Help;
-                return Vec::new();
-            }
-            KeyCode::Char('m') => return self.toggle_media_type(),
-            KeyCode::Char('b') => return self.open_seasonals(),
-            KeyCode::Char('A') => {
-                self.open_search_add();
-                return Vec::new();
-            }
-            KeyCode::Char('R') => {
-                if self.username.is_some() && !self.syncing {
-                    self.syncing = true;
-                    return vec![AppCommand::FetchLibrary(self.media_type)];
-                }
-                return Vec::new();
-            }
-            KeyCode::Char('/') => {
-                self.filter_active = true;
-                return Vec::new();
-            }
-            KeyCode::Char('s') => {
-                self.modal = ActiveModal::SortPicker {
-                    selected: self.sort_field.index(),
-                };
-                return Vec::new();
-            }
-            KeyCode::Char('S') => {
-                return self.apply_sort(self.sort_field, self.sort_direction.toggle());
-            }
-            KeyCode::Esc => {
-                if !self.filter_query.is_empty() {
-                    self.filter_query.clear();
-                    self.description_scroll = 0;
-                    self.rebuild_visible_rows();
-                    return self.ensure_covers_commands();
-                }
-                return Vec::new();
-            }
-            KeyCode::Tab => {
-                self.focus = self.next_visible_focus(true);
-                return Vec::new();
-            }
-            KeyCode::BackTab => {
-                self.focus = self.next_visible_focus(false);
-                return Vec::new();
-            }
-            KeyCode::Char('h') | KeyCode::Left => {
-                self.focus = self.next_visible_focus(true);
-                return Vec::new();
-            }
-            KeyCode::Char('l') | KeyCode::Right => {
-                self.focus = self.next_visible_focus(false);
-                return Vec::new();
-            }
-            KeyCode::Char(c @ '1'..='6') => {
-                let idx = (c as usize) - ('1' as usize);
-                if let Some(status) = LibraryStatus::from_index(idx) {
-                    return self.switch_active_status(status);
-                }
-                return Vec::new();
-            }
-            KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('i') => {
-                return self.mutate_progress(1);
-            }
-            KeyCode::Char('-') | KeyCode::Char('d') => {
-                return self.mutate_progress(-1);
-            }
-            KeyCode::Char('a') => {
-                if let Some(item) = self.selected_item() {
-                    self.modal = ActiveModal::StatusPicker {
-                        selected: item.entry.status.index(),
-                    };
-                }
-                return Vec::new();
-            }
-            KeyCode::Char('r') => {
-                if let Some(item) = self.selected_item() {
-                    let format = self.effective_score_format();
-                    match format {
-                        ScoreFormat::Point3 => {
-                            let selected = item
-                                .entry
-                                .score
-                                .map(Point3Score::from_score_raw)
-                                .and_then(|score| Point3Score::ALL.iter().position(|&s| s == score))
-                                .unwrap_or(0);
-                            self.modal = ActiveModal::RatingPicker { selected };
-                        }
-                        ScoreFormat::Point5 => {
-                            let selected = item.entry.score.map_or(0, |raw| {
-                                usize::from(5u8.saturating_sub(ScoreFormat::raw_to_point5(raw)))
-                            });
-                            self.modal = ActiveModal::RatingPicker { selected };
-                        }
-                        ScoreFormat::Point10Decimal
-                        | ScoreFormat::Point10
-                        | ScoreFormat::Point100 => {
-                            self.rating_input = format.format_input_initial(item.entry.score);
-                            self.rating_input_error = None;
-                            self.clear_rating_input_on_edit = true;
-                            self.modal = ActiveModal::RatingPicker { selected: 0 };
-                        }
+        let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let has_alt = key.modifiers.contains(KeyModifiers::ALT);
+        if !has_ctrl && !has_alt {
+            match key.code {
+                KeyCode::Esc => {
+                    if !self.filter_query.is_empty() {
+                        self.filter_query.clear();
+                        self.description_scroll = 0;
+                        self.rebuild_visible_rows();
+                        return self.ensure_covers_commands();
                     }
+                    return Vec::new();
                 }
-                return Vec::new();
-            }
-            KeyCode::Char('n') => {
-                if let Some(item) = self.selected_item() {
-                    self.notes_input = item.notes.clone().unwrap_or_default();
-                    self.modal = ActiveModal::NotesEditor;
+                KeyCode::Char(c @ '1'..='6') => {
+                    let idx = (c as usize) - ('1' as usize);
+                    if let Some(status) = LibraryStatus::from_index(idx) {
+                        return self.switch_active_status(status);
+                    }
+                    return Vec::new();
                 }
-                return Vec::new();
+                _ => {}
             }
-            KeyCode::Char('o') => {
-                if let Some(url) = self.selected_site_url() {
-                    return vec![AppCommand::OpenUrl(url)];
-                }
-                return Vec::new();
-            }
-            KeyCode::Char('y') => {
-                if let Some(url) = self.selected_site_url() {
-                    return vec![AppCommand::CopyUrl(url)];
-                }
-                return Vec::new();
-            }
-            KeyCode::Char('J') => {
-                if self.selected_item().is_some() {
-                    self.description_scroll = self.description_scroll.saturating_add(1);
-                }
-                return Vec::new();
-            }
-            KeyCode::Char('K') => {
-                if self.selected_item().is_some() {
-                    self.description_scroll = self.description_scroll.saturating_sub(1);
-                }
-                return Vec::new();
-            }
-            KeyCode::PageDown => {
-                if self.selected_item().is_some() {
-                    self.description_scroll = self.description_scroll.saturating_add(5);
-                }
-                return Vec::new();
-            }
-            KeyCode::PageUp => {
-                if self.selected_item().is_some() {
-                    self.description_scroll = self.description_scroll.saturating_sub(5);
-                }
-                return Vec::new();
-            }
-            _ => {}
         }
 
         self.handle_focused_pane_key(key)
@@ -915,9 +892,15 @@ impl AppState {
     }
 
     fn handle_focused_pane_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
+        let keys = &self.app_config.keys;
+        let is_down = KeymapConfig::matches(&keys.move_down, key);
+        let is_up = KeymapConfig::matches(&keys.move_up, key);
+        let is_top = KeymapConfig::matches(&keys.top, key);
+        let is_bottom = KeymapConfig::matches(&keys.bottom, key);
+
         match self.focus {
-            FocusPane::Sidebar => match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
+            FocusPane::Sidebar => {
+                if is_down {
                     let max_idx = SidebarItem::ALL.len().saturating_sub(1);
                     if self.sidebar_index < max_idx {
                         self.sidebar_index += 1;
@@ -928,8 +911,7 @@ impl AppState {
                         }
                     }
                     Vec::new()
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
+                } else if is_up {
                     if self.sidebar_index > 0 {
                         self.sidebar_index -= 1;
                         if let Some(SidebarItem::Status(status)) =
@@ -939,8 +921,7 @@ impl AppState {
                         }
                     }
                     Vec::new()
-                }
-                KeyCode::Char('g') | KeyCode::Home => {
+                } else if is_top {
                     self.sidebar_index = 0;
                     if let Some(SidebarItem::Status(status)) =
                         SidebarItem::ALL.get(self.sidebar_index).copied()
@@ -948,12 +929,10 @@ impl AppState {
                         return self.switch_active_status(status);
                     }
                     Vec::new()
-                }
-                KeyCode::Char('G') | KeyCode::End => {
+                } else if is_bottom {
                     self.sidebar_index = SidebarItem::ALL.len().saturating_sub(1);
                     Vec::new()
-                }
-                KeyCode::Enter | KeyCode::Char(' ') => {
+                } else if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) {
                     match SidebarItem::ALL.get(self.sidebar_index).copied() {
                         Some(SidebarItem::Status(status)) => {
                             self.focus = FocusPane::Table;
@@ -962,27 +941,26 @@ impl AppState {
                         Some(SidebarItem::LogOut) => self.perform_logout(),
                         None => Vec::new(),
                     }
+                } else {
+                    Vec::new()
                 }
-                _ => Vec::new(),
-            },
-            FocusPane::Table => match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
+            }
+            FocusPane::Table => {
+                if is_down {
                     if self.table_selected + 1 < self.visible_rows.len() {
                         self.table_selected += 1;
                         self.description_scroll = 0;
                         return self.ensure_covers_commands();
                     }
                     Vec::new()
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
+                } else if is_up {
                     if self.table_selected > 0 {
                         self.table_selected -= 1;
                         self.description_scroll = 0;
                         return self.ensure_covers_commands();
                     }
                     Vec::new()
-                }
-                KeyCode::Char('g') | KeyCode::Home => {
+                } else if is_top {
                     if !self.visible_rows.is_empty() && self.table_selected != 0 {
                         self.table_selected = 0;
                         self.table_offset = 0;
@@ -990,8 +968,7 @@ impl AppState {
                         return self.ensure_covers_commands();
                     }
                     Vec::new()
-                }
-                KeyCode::Char('G') | KeyCode::End => {
+                } else if is_bottom {
                     if let Some(last) = self.visible_rows.len().checked_sub(1)
                         && self.table_selected != last
                     {
@@ -1000,30 +977,25 @@ impl AppState {
                         return self.ensure_covers_commands();
                     }
                     Vec::new()
-                }
-                KeyCode::Enter => {
+                } else if key.code == KeyCode::Enter {
                     if self.selected_item().is_some() && self.is_pane_visible(FocusPane::Details) {
                         self.focus = FocusPane::Details;
                     }
                     Vec::new()
+                } else {
+                    Vec::new()
                 }
-                _ => Vec::new(),
-            },
-            FocusPane::Details => match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
+            }
+            FocusPane::Details => {
+                if is_down {
                     self.description_scroll = self.description_scroll.saturating_add(1);
-                    Vec::new()
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
+                } else if is_up {
                     self.description_scroll = self.description_scroll.saturating_sub(1);
-                    Vec::new()
-                }
-                KeyCode::Char('g') | KeyCode::Home => {
+                } else if is_top {
                     self.description_scroll = 0;
-                    Vec::new()
                 }
-                _ => Vec::new(),
-            },
+                Vec::new()
+            }
         }
     }
 

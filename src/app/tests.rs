@@ -2616,3 +2616,51 @@ fn declarative_config_startup_defaults_focus_skipping_and_live_reload() {
     assert_eq!(toast.level, ToastLevel::Warning);
     assert!(toast.message.contains("invalid color"));
 }
+
+#[test]
+fn custom_keymap_overrides_library_and_browse_bindings() {
+    use crate::config::{AppConfig, KeyBinding};
+
+    let mut cfg = AppConfig::default();
+    cfg.keys.quit = vec![KeyBinding::char('x')];
+    cfg.keys.toggle_browse = vec![KeyBinding::char('B')];
+    cfg.keys.move_down = vec![KeyBinding::char('z')];
+    cfg.keys.browse_discover = vec![KeyBinding::char('D')];
+
+    let auth = AuthSession {
+        access_token: Some("tok".to_owned()),
+        client_id: None,
+        username: Some("nkaet".to_owned()),
+    };
+    let mut state = AppState::from_config(cfg, auth);
+    let epoch = state.session_epoch();
+    state.apply_event(AppEvent::LibraryLoaded {
+        epoch,
+        media_type: MediaType::Anime,
+        library: sample_library(),
+        rate_limit: RateLimitInfo::default(),
+    });
+
+    // Old 'q' no longer quits; custom 'x' and global Ctrl+C safety net both quit.
+    assert!(state.handle_key(key(KeyCode::Char('q'))).is_empty());
+    assert_eq!(
+        state.handle_key(key(KeyCode::Char('x'))),
+        vec![AppCommand::Quit]
+    );
+    assert_eq!(state.handle_key(ctrl('c')), vec![AppCommand::Quit]);
+
+    // Custom 'z' moves down in the library table.
+    assert_eq!(state.table_selected, 0);
+    state.handle_key(key(KeyCode::Char('z')));
+    assert_eq!(state.table_selected, 1);
+
+    // Custom 'B' opens Browse, custom 'D' toggles Discover (old 'd' ignored), 'B' returns.
+    state.handle_key(key(KeyCode::Char('B')));
+    assert_eq!(state.page, AppPage::Seasonals);
+    state.handle_key(key(KeyCode::Char('d')));
+    assert!(!state.seasonals.hide_in_library);
+    state.handle_key(key(KeyCode::Char('D')));
+    assert!(state.seasonals.hide_in_library);
+    state.handle_key(key(KeyCode::Char('B')));
+    assert_eq!(state.page, AppPage::Library);
+}
