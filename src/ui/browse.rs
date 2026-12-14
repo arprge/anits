@@ -7,12 +7,12 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Cell, List, ListItem, ListState, Padding, Paragraph, Row,
-    Scrollbar, ScrollbarOrientation, ScrollbarState, Table, TableState, Wrap,
+    Block, Borders, Cell, List, ListItem, ListState, Padding, Paragraph, Row, Scrollbar,
+    ScrollbarOrientation, ScrollbarState, Table, TableState, Wrap,
 };
 
 use crate::app::{FocusPane, LayoutRegions};
-use crate::config::ThemePalette;
+use crate::config::{BrowseColumn, DetailsPlacement, SidebarPlacement, ThemePalette};
 use crate::domain::{BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia, MediaId, MediaType};
 
 use super::{
@@ -20,7 +20,7 @@ use super::{
     build_highlighted_title_cell, compute_table_window, contrast_fg_on, format_avg_score,
     format_popularity_compact, join_genres_cow, render_seasonals_footer, render_spotlight_fields,
     render_top_bar, score_micro_bar, score_tier_color, split_details_area, status_badge_color,
-    truncate_chars,
+    styled_block, truncate_chars,
 };
 
 const SIDE_INFO_MIN_WIDTH: u16 = 92;
@@ -211,28 +211,60 @@ pub(super) fn render_seasonals_base(
                 }
             }
             BrowseViewMode::List => {
-                if root.width >= 76 {
-                    // List view mirrors Library: Spotlight (with full cover) over Table on the left,
-                    // Browse section switcher sidebar on the right.
-                    let sidebar_w = if root.width >= 112 { 27 } else { 23 };
-                    let [content_area, _gutter, sidebar_area] = Layout::horizontal([
-                        Constraint::Min(24),
-                        Constraint::Length(1),
-                        Constraint::Length(sidebar_w),
-                    ])
-                    .areas(padded_body);
+                if root.width >= view.layout_cfg.compact_width
+                    && view.layout_cfg.sidebar != SidebarPlacement::Hidden
+                {
+                    // List view mirrors Library: Spotlight (with full cover) over Table on one side,
+                    // Browse section switcher sidebar on the configured side.
+                    let sidebar_w = if root.width >= 112 {
+                        view.layout_cfg.sidebar_width
+                    } else {
+                        view.layout_cfg.sidebar_width.min(23)
+                    };
+                    let cover_targets = match view.layout_cfg.sidebar {
+                        SidebarPlacement::Right => {
+                            let [content_area, _gutter, sidebar_area] = Layout::horizontal([
+                                Constraint::Min(24),
+                                Constraint::Length(1),
+                                Constraint::Length(sidebar_w),
+                            ])
+                            .areas(padded_body);
 
-                    let cover_targets = render_seasonal_workspace(
-                        frame,
-                        content_area,
-                        root.width,
-                        view,
-                        table_offset,
-                        layout,
-                    )
-                    .into_iter()
-                    .collect();
-                    render_browse_switcher_panel(frame, sidebar_area, view, layout);
+                            let cover = render_seasonal_workspace(
+                                frame,
+                                content_area,
+                                root.width,
+                                view,
+                                table_offset,
+                                layout,
+                            )
+                            .into_iter()
+                            .collect();
+                            render_browse_switcher_panel(frame, sidebar_area, view, layout);
+                            cover
+                        }
+                        SidebarPlacement::Left => {
+                            let [sidebar_area, _gutter, content_area] = Layout::horizontal([
+                                Constraint::Length(sidebar_w),
+                                Constraint::Length(1),
+                                Constraint::Min(24),
+                            ])
+                            .areas(padded_body);
+
+                            render_browse_switcher_panel(frame, sidebar_area, view, layout);
+                            render_seasonal_workspace(
+                                frame,
+                                content_area,
+                                root.width,
+                                view,
+                                table_offset,
+                                layout,
+                            )
+                            .into_iter()
+                            .collect()
+                        }
+                        SidebarPlacement::Hidden => Vec::new(),
+                    };
                     BrowseRenderResult {
                         cover_targets,
                         grid_cols: 4,
@@ -635,9 +667,7 @@ fn render_browse_poster_card(
         } else {
             Style::default().fg(palette.accent)
         };
-        Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(border_style)
+        styled_block(view.layout_cfg.border_style).border_style(border_style)
     } else {
         Block::default().padding(Padding::uniform(1))
     };
@@ -783,8 +813,7 @@ fn render_browse_grid_preview(frame: &mut Frame<'_>, area: Rect, view: &Seasonal
     } else {
         palette.border
     };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+    let block = styled_block(view.layout_cfg.border_style)
         .padding(Padding::horizontal(1))
         .border_style(Style::default().fg(border_color));
     let inner = block.inner(area);
@@ -913,20 +942,48 @@ fn render_seasonal_workspace(
     if content_area.width == 0 || content_area.height == 0 {
         return None;
     }
-    let details_pct = if content_area.height >= 24 { 44 } else { 46 };
+    let details_pct = if view.layout_cfg.details_ratio == 44 && content_area.height < 24 {
+        46
+    } else {
+        view.layout_cfg.details_ratio
+    };
     let table_pct = 100 - details_pct;
-    let [details_area, table_area] = Layout::vertical([
-        Constraint::Percentage(details_pct),
-        Constraint::Percentage(table_pct),
-    ])
-    .areas(content_area);
 
-    layout.details_pane = details_area;
-    layout.table_pane = table_area;
+    match view.layout_cfg.details_position {
+        DetailsPlacement::Hidden => {
+            layout.details_pane = Rect::default();
+            layout.table_pane = content_area;
+            render_seasonals_table(frame, content_area, view, table_offset, layout);
+            None
+        }
+        DetailsPlacement::Top => {
+            let [details_area, table_area] = Layout::vertical([
+                Constraint::Percentage(details_pct),
+                Constraint::Percentage(table_pct),
+            ])
+            .areas(content_area);
 
-    let cover = render_seasonal_details(frame, details_area, root_width, view, layout);
-    render_seasonals_table(frame, table_area, view, table_offset, layout);
-    cover
+            layout.details_pane = details_area;
+            layout.table_pane = table_area;
+
+            let cover = render_seasonal_details(frame, details_area, root_width, view, layout);
+            render_seasonals_table(frame, table_area, view, table_offset, layout);
+            cover
+        }
+        DetailsPlacement::Bottom => {
+            let [table_area, details_area] = Layout::vertical([
+                Constraint::Percentage(table_pct),
+                Constraint::Percentage(details_pct),
+            ])
+            .areas(content_area);
+
+            layout.table_pane = table_area;
+            layout.details_pane = details_area;
+
+            render_seasonals_table(frame, table_area, view, table_offset, layout);
+            render_seasonal_details(frame, details_area, root_width, view, layout)
+        }
+    }
 }
 
 fn render_browse_mirrored_l_info(
@@ -1422,8 +1479,7 @@ fn render_browse_switcher_panel(
 
     let palette = view.palette;
     let is_focused = matches!(view.focus, FocusPane::Sidebar);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+    let block = styled_block(view.layout_cfg.border_style)
         .padding(Padding::horizontal(1))
         .title(Line::styled(
             " Browse ",
@@ -1876,8 +1932,7 @@ fn render_seasonal_details(
     } else {
         palette.muted
     };
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
+    let mut block = styled_block(view.layout_cfg.border_style)
         .padding(Padding::horizontal(1))
         .title(Line::styled(
             " Spotlight ",
@@ -2170,8 +2225,7 @@ fn build_browse_container_block(
         ));
     }
 
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
+    let mut block = styled_block(view.layout_cfg.border_style)
         .padding(Padding::horizontal(1))
         .title(Line::from(title_spans))
         .border_style(Style::default().fg(if is_focused {
@@ -2401,43 +2455,34 @@ fn render_seasonals_table(
         return;
     }
 
-    let mode = if inner.width >= 68 {
-        SeasonalTableMode::Wide
-    } else if inner.width >= 48 {
-        SeasonalTableMode::Medium
-    } else {
-        SeasonalTableMode::Compact
-    };
+    let resolved = resolve_browse_columns(view.browse_columns, inner.width);
+    let active_cols = resolved.as_slice();
 
     let unit_col = view.media_type.progress_unit_short();
     let header_style = Style::default()
         .fg(palette.muted)
         .add_modifier(Modifier::BOLD);
-    let (header, widths): (Row<'_>, Vec<Constraint>) = match mode {
-        SeasonalTableMode::Wide => (
-            Row::new(["#", "Title", "Format", unit_col, "Avg"]).style(header_style),
-            vec![
-                Constraint::Length(3),
-                Constraint::Min(22),
-                Constraint::Length(9),
-                Constraint::Length(5),
-                Constraint::Length(5),
-            ],
-        ),
-        SeasonalTableMode::Medium => (
-            Row::new(["Title", "Format", unit_col, "Avg"]).style(header_style),
-            vec![
-                Constraint::Min(16),
-                Constraint::Length(8),
-                Constraint::Length(5),
-                Constraint::Length(5),
-            ],
-        ),
-        SeasonalTableMode::Compact => (
-            Row::new(["Title", "Avg"]).style(header_style),
-            vec![Constraint::Min(12), Constraint::Length(5)],
-        ),
-    };
+
+    let mut header_cells = Vec::with_capacity(resolved.len);
+    let mut widths = Vec::with_capacity(resolved.len);
+    for (idx, &col) in active_cols.iter().enumerate() {
+        let label = match col {
+            BrowseColumn::Rank => "#",
+            BrowseColumn::Title => "Title",
+            BrowseColumn::Format => "Format",
+            BrowseColumn::Episodes => unit_col,
+            BrowseColumn::AvgScore => "Avg",
+            BrowseColumn::Popularity => "Pop",
+            BrowseColumn::Year => "Year",
+        };
+        header_cells.push(label);
+        widths.push(if col == BrowseColumn::Title {
+            Constraint::Min(resolved.title_min)
+        } else {
+            Constraint::Length(resolved.widths[idx])
+        });
+    }
+    let header = Row::new(header_cells).style(header_style);
 
     let total = view.visible_indices.len();
     let selected = view.selected.min(total.saturating_sub(1));
@@ -2467,58 +2512,79 @@ fn render_seasonals_table(
         let is_selected_focused = is_focused && is_selected;
         let is_selected_transparent = is_selected && transparent_theme;
         let dot_color = (view.library_lookup)(media.id).map(|s| status_badge_color(s, palette));
-        let title_cell = build_highlighted_title_cell(
-            &media.title,
-            title_indices,
-            TitleCellStyle {
-                leading_dot: dot_color,
-                status_suffix: None,
-                is_selected,
-                is_selected_focused,
-                is_selected_transparent,
-                palette,
-            },
-        );
-        let ep_str: Cow<'static, str> = match media.episodes {
-            Some(ep) => Cow::Owned(ep.to_string()),
-            None => Cow::Borrowed("?"),
-        };
-        let avg_cell = seasonal_avg_cell(media.average_score, is_selected_focused, palette);
 
-        let rank_style = if is_selected_focused {
-            Style::default().fg(contrast_fg_on(palette.accent, palette))
-        } else {
-            match item_idx {
-                0 => Style::default()
-                    .fg(palette.accent)
-                    .add_modifier(Modifier::BOLD),
-                1 => Style::default()
-                    .fg(palette.warning)
-                    .add_modifier(Modifier::BOLD),
-                2 => Style::default()
-                    .fg(palette.secondary)
-                    .add_modifier(Modifier::BOLD),
-                _ => Style::default().fg(palette.muted),
-            }
-        };
-
-        let row = match mode {
-            SeasonalTableMode::Wide => Row::new([
-                Cell::from(format!("{}", item_idx + 1)).style(rank_style),
-                title_cell,
-                Cell::from(media.format_display()),
-                Cell::from(ep_str),
-                avg_cell,
-            ]),
-            SeasonalTableMode::Medium => Row::new([
-                title_cell,
-                Cell::from(media.format_display()),
-                Cell::from(ep_str),
-                avg_cell,
-            ]),
-            SeasonalTableMode::Compact => Row::new([title_cell, avg_cell]),
-        };
-        rows.push(row);
+        let mut cells = Vec::with_capacity(resolved.len);
+        for &col in active_cols {
+            let cell = match col {
+                BrowseColumn::Rank => {
+                    let rank_style = if is_selected_focused {
+                        Style::default().fg(contrast_fg_on(palette.accent, palette))
+                    } else {
+                        match item_idx {
+                            0 => Style::default()
+                                .fg(palette.accent)
+                                .add_modifier(Modifier::BOLD),
+                            1 => Style::default()
+                                .fg(palette.warning)
+                                .add_modifier(Modifier::BOLD),
+                            2 => Style::default()
+                                .fg(palette.secondary)
+                                .add_modifier(Modifier::BOLD),
+                            _ => Style::default().fg(palette.muted),
+                        }
+                    };
+                    Cell::from(format!("{}", item_idx + 1)).style(rank_style)
+                }
+                BrowseColumn::Title => build_highlighted_title_cell(
+                    &media.title,
+                    title_indices,
+                    TitleCellStyle {
+                        leading_dot: dot_color,
+                        status_suffix: None,
+                        is_selected,
+                        is_selected_focused,
+                        is_selected_transparent,
+                        palette,
+                    },
+                ),
+                BrowseColumn::Format => Cell::from(media.format_display()),
+                BrowseColumn::Episodes => {
+                    let ep_str: Cow<'static, str> = match media.episodes {
+                        Some(ep) => Cow::Owned(ep.to_string()),
+                        None => Cow::Borrowed("?"),
+                    };
+                    Cell::from(ep_str)
+                }
+                BrowseColumn::AvgScore => {
+                    seasonal_avg_cell(media.average_score, is_selected_focused, palette)
+                }
+                BrowseColumn::Popularity => {
+                    let pop = media.popularity.map_or_else(
+                        || Cow::Borrowed("—"),
+                        |p| Cow::Owned(format_popularity_compact(p)),
+                    );
+                    let cell = Cell::from(pop);
+                    if is_selected_focused {
+                        cell
+                    } else {
+                        cell.style(Style::default().fg(palette.muted))
+                    }
+                }
+                BrowseColumn::Year => {
+                    let year = media
+                        .season_year
+                        .map_or_else(|| Cow::Borrowed("—"), |y| Cow::Owned(y.to_string()));
+                    let cell = Cell::from(year);
+                    if is_selected_focused {
+                        cell
+                    } else {
+                        cell.style(Style::default().fg(palette.muted))
+                    }
+                }
+            };
+            cells.push(cell);
+        }
+        rows.push(Row::new(cells));
     }
 
     let mut table_state = TableState::default()
@@ -2535,24 +2601,150 @@ fn render_seasonals_table(
             .fg(palette.text)
             .add_modifier(Modifier::BOLD)
     };
-    let col_spacing = if matches!(mode, SeasonalTableMode::Compact) {
-        1
-    } else {
-        2
-    };
     let table = Table::new(rows, widths)
         .header(header)
-        .column_spacing(col_spacing)
+        .column_spacing(resolved.col_spacing)
         .row_highlight_style(highlight_style)
         .highlight_symbol("▌ ");
     frame.render_stateful_widget(table, inner, &mut table_state);
 }
 
-#[derive(Clone, Copy)]
-enum SeasonalTableMode {
-    Wide,
-    Medium,
-    Compact,
+const BROWSE_COL_CAP: usize = 7;
+
+struct ResolvedBrowseColumns {
+    cols: [BrowseColumn; BROWSE_COL_CAP],
+    widths: [u16; BROWSE_COL_CAP],
+    len: usize,
+    title_min: u16,
+    col_spacing: u16,
+}
+
+impl ResolvedBrowseColumns {
+    fn as_slice(&self) -> &[BrowseColumn] {
+        &self.cols[..self.len]
+    }
+}
+
+fn default_browse_col_width(col: BrowseColumn, inner_width: u16) -> u16 {
+    match col {
+        BrowseColumn::Rank => 3,
+        BrowseColumn::Title => 0,
+        BrowseColumn::Format => {
+            if inner_width < 68 {
+                8
+            } else {
+                9
+            }
+        }
+        BrowseColumn::Episodes => 5,
+        BrowseColumn::AvgScore => 5,
+        BrowseColumn::Popularity => 7,
+        BrowseColumn::Year => 5,
+    }
+}
+
+fn browse_col_drop_priority(col: BrowseColumn) -> u8 {
+    match col {
+        BrowseColumn::Year => 1,
+        BrowseColumn::Popularity => 2,
+        BrowseColumn::Rank => 3,
+        BrowseColumn::Episodes => 4,
+        BrowseColumn::Format => 5,
+        BrowseColumn::AvgScore => 6,
+        BrowseColumn::Title => u8::MAX,
+    }
+}
+
+fn resolve_browse_columns(configured: &[BrowseColumn], inner_width: u16) -> ResolvedBrowseColumns {
+    let mut entries = [BrowseColumn::Title; BROWSE_COL_CAP];
+    let mut len = 0usize;
+
+    let source = if configured.is_empty() {
+        &[
+            BrowseColumn::Rank,
+            BrowseColumn::Title,
+            BrowseColumn::Format,
+            BrowseColumn::Episodes,
+            BrowseColumn::AvgScore,
+        ][..]
+    } else {
+        configured
+    };
+
+    for &col in source {
+        if len < BROWSE_COL_CAP && !entries[..len].contains(&col) {
+            entries[len] = col;
+            len += 1;
+        }
+    }
+
+    let col_spacing = if inner_width < 48 { 1 } else { 2 };
+
+    while len > 1 {
+        let fixed_sum: u16 = entries[..len]
+            .iter()
+            .map(|&c| default_browse_col_width(c, inner_width))
+            .sum();
+        let spacing_sum = (len.saturating_sub(1) as u16) * col_spacing;
+        let title_floor = if len >= 5 {
+            38
+        } else if len >= 3 {
+            24
+        } else {
+            12
+        };
+        let needed = fixed_sum
+            .saturating_add(spacing_sum)
+            .saturating_add(title_floor);
+        if needed <= inner_width {
+            break;
+        }
+
+        let mut drop_idx = None;
+        let mut min_prio = u8::MAX;
+        for (i, &col) in entries[..len].iter().enumerate() {
+            if col == BrowseColumn::Title {
+                continue;
+            }
+            let prio = browse_col_drop_priority(col);
+            if prio <= min_prio {
+                min_prio = prio;
+                drop_idx = Some(i);
+            }
+        }
+        let Some(idx) = drop_idx else {
+            break;
+        };
+        for i in idx..len - 1 {
+            entries[i] = entries[i + 1];
+        }
+        len -= 1;
+    }
+
+    let title_min = if len >= 5 {
+        22
+    } else if len >= 3 {
+        16
+    } else {
+        12
+    };
+
+    let mut widths = [0u16; BROWSE_COL_CAP];
+    for i in 0..len {
+        widths[i] = if entries[i] == BrowseColumn::Title {
+            title_min
+        } else {
+            default_browse_col_width(entries[i], inner_width)
+        };
+    }
+
+    ResolvedBrowseColumns {
+        cols: entries,
+        widths,
+        len,
+        title_min,
+        col_spacing,
+    }
 }
 
 fn seasonal_avg_cell<'a>(avg: Option<u8>, is_selected: bool, palette: ThemePalette) -> Cell<'a> {

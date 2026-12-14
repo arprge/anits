@@ -8,11 +8,11 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Cell, List, ListItem, ListState, Padding, Paragraph, Row, Table, TableState,
+    Block, Cell, List, ListItem, ListState, Padding, Paragraph, Row, Table, TableState,
 };
 
 use crate::app::{FilterScope, FocusPane, LayoutRegions, SidebarItem};
-use crate::config::ThemePalette;
+use crate::config::{DetailsPlacement, LibraryColumn, SidebarPlacement, ThemePalette};
 use crate::domain::{
     AnimeItem, LibraryOverview, LibraryStatus, MediaId, MediaType, ScoreFormat, ScoreRaw,
 };
@@ -20,7 +20,7 @@ use crate::domain::{
 use super::{
     LibraryView, TitleCellStyle, TopBarMode, TopBarView, build_highlighted_title_cell,
     compute_table_window, contrast_fg_on, format_avg_score, render_details_base, render_footer,
-    render_top_bar, unfocused_highlight_style,
+    render_top_bar, styled_block, truncate_chars, unfocused_highlight_style,
 };
 
 pub(super) fn render_library_base(
@@ -46,9 +46,11 @@ pub(super) fn render_library_base(
         .areas(root)
     };
 
-    // Tiling-first compact mode: below 76 cols the right sidebar collapses into a
-    // borderless tab row that reuses the top bar's separator row instead of a 3-row box.
-    let compact = root.width < 76;
+    // Tiling-first compact mode: below `compact_width` (or when sidebar is hidden)
+    // the right sidebar collapses into a borderless tab row reusing the top bar's
+    // separator row instead of a 3-row box.
+    let compact = root.width < view.layout_cfg.compact_width;
+    let show_tab_strip = compact || view.layout_cfg.sidebar == SidebarPlacement::Hidden;
     let top_view = TopBarView {
         palette: view.palette,
         username: view.username,
@@ -62,7 +64,7 @@ pub(super) fn render_library_base(
             filter_scope: view.filter_scope,
         },
     };
-    if compact && top_area.height >= 2 {
+    if show_tab_strip && top_area.height >= 2 {
         let [bar_row, tabs_row] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(top_area);
         render_top_bar(frame, bar_row, &top_view, layout);
@@ -84,21 +86,45 @@ pub(super) fn render_library_base(
     };
 
     let cover_target = if padded_body.width > 0 && padded_body.height > 0 {
-        if !compact {
-            let sidebar_w = if root.width >= 112 { 27 } else { 23 };
-            let [content_area, _gutter, sidebar_area] = Layout::horizontal([
-                Constraint::Min(24),
-                Constraint::Length(1),
-                Constraint::Length(sidebar_w),
-            ])
-            .areas(padded_body);
-
-            let cover_target =
-                render_left_workspace(frame, content_area, root.width, view, table_offset, layout);
-            render_sidebar(frame, sidebar_area, view, layout);
-            cover_target
+        let sidebar_w = if root.width >= 112 {
+            view.layout_cfg.sidebar_width
         } else {
-            render_left_workspace(frame, padded_body, root.width, view, table_offset, layout)
+            view.layout_cfg.sidebar_width.min(23)
+        };
+        match (compact, view.layout_cfg.sidebar) {
+            (true, _) | (false, SidebarPlacement::Hidden) => {
+                render_left_workspace(frame, padded_body, root.width, view, table_offset, layout)
+            }
+            (false, SidebarPlacement::Right) => {
+                let [content_area, _gutter, sidebar_area] = Layout::horizontal([
+                    Constraint::Min(24),
+                    Constraint::Length(1),
+                    Constraint::Length(sidebar_w),
+                ])
+                .areas(padded_body);
+
+                let cover_target = render_left_workspace(
+                    frame,
+                    content_area,
+                    root.width,
+                    view,
+                    table_offset,
+                    layout,
+                );
+                render_sidebar(frame, sidebar_area, view, layout);
+                cover_target
+            }
+            (false, SidebarPlacement::Left) => {
+                let [sidebar_area, _gutter, content_area] = Layout::horizontal([
+                    Constraint::Length(sidebar_w),
+                    Constraint::Length(1),
+                    Constraint::Min(24),
+                ])
+                .areas(padded_body);
+
+                render_sidebar(frame, sidebar_area, view, layout);
+                render_left_workspace(frame, content_area, root.width, view, table_offset, layout)
+            }
         }
     } else {
         None
@@ -121,20 +147,48 @@ fn render_left_workspace(
         return None;
     }
 
-    let details_pct = if content_area.height >= 24 { 44 } else { 46 };
+    let details_pct = if view.layout_cfg.details_ratio == 44 && content_area.height < 24 {
+        46
+    } else {
+        view.layout_cfg.details_ratio
+    };
     let table_pct = 100 - details_pct;
-    let [details_area, table_area] = Layout::vertical([
-        Constraint::Percentage(details_pct),
-        Constraint::Percentage(table_pct),
-    ])
-    .areas(content_area);
 
-    layout.details_pane = details_area;
-    layout.table_pane = table_area;
+    match view.layout_cfg.details_position {
+        DetailsPlacement::Hidden => {
+            layout.details_pane = Rect::default();
+            layout.table_pane = content_area;
+            render_anime_table(frame, content_area, view, table_offset, layout);
+            None
+        }
+        DetailsPlacement::Top => {
+            let [details_area, table_area] = Layout::vertical([
+                Constraint::Percentage(details_pct),
+                Constraint::Percentage(table_pct),
+            ])
+            .areas(content_area);
 
-    let cover_target = render_details_base(frame, details_area, root_width, view, layout);
-    render_anime_table(frame, table_area, view, table_offset, layout);
-    cover_target
+            layout.details_pane = details_area;
+            layout.table_pane = table_area;
+
+            let cover_target = render_details_base(frame, details_area, root_width, view, layout);
+            render_anime_table(frame, table_area, view, table_offset, layout);
+            cover_target
+        }
+        DetailsPlacement::Bottom => {
+            let [table_area, details_area] = Layout::vertical([
+                Constraint::Percentage(table_pct),
+                Constraint::Percentage(details_pct),
+            ])
+            .areas(content_area);
+
+            layout.table_pane = table_area;
+            layout.details_pane = details_area;
+
+            render_anime_table(frame, table_area, view, table_offset, layout);
+            render_details_base(frame, details_area, root_width, view, layout)
+        }
+    }
 }
 
 fn render_sidebar(
@@ -151,8 +205,7 @@ fn render_sidebar(
 
     let palette = view.palette;
     let is_focused = matches!(view.focus, FocusPane::Sidebar);
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+    let block = styled_block(view.layout_cfg.border_style)
         .padding(Padding::horizontal(1))
         .title(Line::styled(
             " Collections ",
@@ -506,12 +559,191 @@ const fn compact_status_label(status: LibraryStatus, media_type: MediaType) -> &
     }
 }
 
-#[derive(Clone, Copy)]
-enum TableLayoutMode {
-    WideWithList,
-    Wide,
-    Medium,
-    Compact,
+struct ResolvedLibraryColumns {
+    cols: [LibraryColumn; LibraryColumn::COUNT],
+    widths: [u16; LibraryColumn::COUNT],
+    len: usize,
+    title_min: u16,
+    col_spacing: u16,
+}
+
+impl ResolvedLibraryColumns {
+    fn as_slice(&self) -> &[LibraryColumn] {
+        &self.cols[..self.len]
+    }
+}
+
+fn default_library_col_width(col: LibraryColumn, has_list: bool, inner_width: u16) -> u16 {
+    match col {
+        LibraryColumn::Title => 0,
+        LibraryColumn::List => 10,
+        LibraryColumn::Progress => {
+            if inner_width < 54 {
+                11
+            } else {
+                12
+            }
+        }
+        LibraryColumn::Score | LibraryColumn::AvgScore => 5,
+        LibraryColumn::Airing => {
+            if has_list {
+                14
+            } else {
+                16
+            }
+        }
+        LibraryColumn::Notes => 18,
+    }
+}
+
+fn library_col_drop_priority(col: LibraryColumn, is_auto_list: bool) -> u8 {
+    if is_auto_list {
+        return 1;
+    }
+    match col {
+        LibraryColumn::Notes => 2,
+        LibraryColumn::Airing => 3,
+        LibraryColumn::List => 4,
+        LibraryColumn::AvgScore => 5,
+        LibraryColumn::Score => 6,
+        LibraryColumn::Progress => 7,
+        LibraryColumn::Title => u8::MAX,
+    }
+}
+
+fn resolve_library_columns(
+    configured: &[LibraryColumn],
+    custom_widths: &[Option<u16>; LibraryColumn::COUNT],
+    inner_width: u16,
+    show_all_lists: bool,
+) -> ResolvedLibraryColumns {
+    let mut entries = [(LibraryColumn::Title, false); LibraryColumn::COUNT];
+    let mut len = 0usize;
+
+    let source = if configured.is_empty() {
+        &[
+            LibraryColumn::Title,
+            LibraryColumn::Progress,
+            LibraryColumn::Score,
+            LibraryColumn::AvgScore,
+            LibraryColumn::Airing,
+        ][..]
+    } else {
+        configured
+    };
+
+    for &col in source {
+        if len < LibraryColumn::COUNT && !entries[..len].iter().any(|(c, _)| *c == col) {
+            entries[len] = (col, false);
+            len += 1;
+        }
+    }
+
+    if show_all_lists
+        && !entries[..len]
+            .iter()
+            .any(|(c, _)| *c == LibraryColumn::List)
+        && len < LibraryColumn::COUNT
+    {
+        let insert_at = entries[..len]
+            .iter()
+            .position(|(c, _)| *c == LibraryColumn::Title)
+            .map_or(0, |pos| pos + 1);
+        for i in (insert_at..len).rev() {
+            entries[i + 1] = entries[i];
+        }
+        entries[insert_at] = (LibraryColumn::List, true);
+        len += 1;
+    }
+
+    let col_spacing = if inner_width < 54 { 1 } else { 2 };
+
+    while len > 1 {
+        let has_list = entries[..len]
+            .iter()
+            .any(|(c, _)| *c == LibraryColumn::List);
+        let fixed_sum: u16 = entries[..len]
+            .iter()
+            .map(|&(c, _)| {
+                if c == LibraryColumn::Title {
+                    0
+                } else {
+                    custom_widths[c.index()]
+                        .unwrap_or_else(|| default_library_col_width(c, has_list, inner_width))
+                }
+            })
+            .sum();
+        let spacing_sum = (len.saturating_sub(1) as u16) * col_spacing;
+        let title_floor = if len >= 6 {
+            20
+        } else if len >= 5 {
+            22
+        } else if len == 4 {
+            26
+        } else {
+            10
+        };
+        let needed = fixed_sum
+            .saturating_add(spacing_sum)
+            .saturating_add(title_floor);
+        if needed <= inner_width {
+            break;
+        }
+
+        let mut drop_idx = None;
+        let mut min_prio = u8::MAX;
+        for (i, &(col, is_auto_list)) in entries[..len].iter().enumerate() {
+            if col == LibraryColumn::Title {
+                continue;
+            }
+            let prio = library_col_drop_priority(col, is_auto_list);
+            if prio <= min_prio {
+                min_prio = prio;
+                drop_idx = Some(i);
+            }
+        }
+        let Some(idx) = drop_idx else {
+            break;
+        };
+        for i in idx..len - 1 {
+            entries[i] = entries[i + 1];
+        }
+        len -= 1;
+    }
+
+    let has_list = entries[..len]
+        .iter()
+        .any(|(c, _)| *c == LibraryColumn::List);
+    let title_min = if has_list && len >= 6 {
+        20
+    } else if len >= 5 {
+        22
+    } else if len == 4 {
+        14
+    } else {
+        10
+    };
+
+    let mut cols = [LibraryColumn::Title; LibraryColumn::COUNT];
+    let mut widths = [0u16; LibraryColumn::COUNT];
+    for i in 0..len {
+        let col = entries[i].0;
+        cols[i] = col;
+        widths[i] = if col == LibraryColumn::Title {
+            title_min
+        } else {
+            custom_widths[col.index()]
+                .unwrap_or_else(|| default_library_col_width(col, has_list, inner_width))
+        };
+    }
+
+    ResolvedLibraryColumns {
+        cols,
+        widths,
+        len,
+        title_min,
+        col_spacing,
+    }
 }
 
 pub(super) fn render_anime_table(
@@ -539,8 +771,7 @@ pub(super) fn render_anime_table(
         )
     };
 
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
+    let mut block = styled_block(view.layout_cfg.border_style)
         .padding(Padding::horizontal(1))
         .title(Line::styled(
             title,
@@ -596,15 +827,13 @@ pub(super) fn render_anime_table(
         return;
     }
 
-    let mode = if inner.width >= 76 && show_all_lists {
-        TableLayoutMode::WideWithList
-    } else if inner.width >= 68 {
-        TableLayoutMode::Wide
-    } else if inner.width >= 54 {
-        TableLayoutMode::Medium
-    } else {
-        TableLayoutMode::Compact
-    };
+    let resolved = resolve_library_columns(
+        view.columns,
+        view.column_widths,
+        inner.width,
+        show_all_lists,
+    );
+    let active_cols = resolved.as_slice();
 
     let header_style = Style::default()
         .fg(palette.muted)
@@ -614,54 +843,27 @@ pub(super) fn render_anime_table(
         MediaType::Anime => "Airing",
         MediaType::Manga => "Status",
     };
-    let (header, widths): (Row<'_>, Vec<Constraint>) = match mode {
-        TableLayoutMode::WideWithList => (
-            Row::new([
-                "Title",
-                "List",
-                "Progress",
-                "Rate",
-                "Avg",
-                release_col_header,
-            ])
-            .style(header_style),
-            vec![
-                Constraint::Min(20),
-                Constraint::Length(10),
-                Constraint::Length(12),
-                Constraint::Length(5),
-                Constraint::Length(5),
-                Constraint::Length(14),
-            ],
-        ),
-        TableLayoutMode::Wide => (
-            Row::new(["Title", "Progress", "Rate", "Avg", release_col_header]).style(header_style),
-            vec![
-                Constraint::Min(22),
-                Constraint::Length(12),
-                Constraint::Length(5),
-                Constraint::Length(5),
-                Constraint::Length(16),
-            ],
-        ),
-        TableLayoutMode::Medium => (
-            Row::new(["Title", "Progress", "Rate", "Avg"]).style(header_style),
-            vec![
-                Constraint::Min(14),
-                Constraint::Length(12),
-                Constraint::Length(5),
-                Constraint::Length(5),
-            ],
-        ),
-        TableLayoutMode::Compact => (
-            Row::new(["Title", "Progress", "Rate"]).style(header_style),
-            vec![
-                Constraint::Min(10),
-                Constraint::Length(11),
-                Constraint::Length(5),
-            ],
-        ),
-    };
+
+    let mut header_cells = Vec::with_capacity(resolved.len);
+    let mut widths = Vec::with_capacity(resolved.len);
+    for (idx, &col) in active_cols.iter().enumerate() {
+        let label = match col {
+            LibraryColumn::Title => "Title",
+            LibraryColumn::List => "List",
+            LibraryColumn::Progress => "Progress",
+            LibraryColumn::Score => "Rate",
+            LibraryColumn::AvgScore => "Avg",
+            LibraryColumn::Airing => release_col_header,
+            LibraryColumn::Notes => "Notes",
+        };
+        header_cells.push(label);
+        widths.push(if col == LibraryColumn::Title {
+            Constraint::Min(resolved.title_min)
+        } else {
+            Constraint::Length(resolved.widths[idx])
+        });
+    }
+    let header = Row::new(header_cells).style(header_style);
 
     let total = view.visible_items.len();
     let selected = view.table_selected.min(total.saturating_sub(1));
@@ -677,7 +879,7 @@ pub(super) fn render_anime_table(
     let (window_start, window_end) =
         compute_table_window(total, selected, viewport_rows, table_offset);
 
-    let show_status_suffix = show_all_lists && !matches!(mode, TableLayoutMode::WideWithList);
+    let show_status_suffix = show_all_lists && !active_cols.contains(&LibraryColumn::List);
     let transparent_theme = palette.background == Color::Reset || palette.surface == Color::Reset;
     let mut rows = Vec::with_capacity(window_end.saturating_sub(window_start));
     for abs_idx in window_start..window_end {
@@ -688,48 +890,45 @@ pub(super) fn render_anime_table(
         let is_selected_focused = is_focused && is_selected;
         let is_selected_transparent = is_selected && transparent_theme;
         let suffix = show_status_suffix.then(|| item.entry.status.label());
-        let title_cell = build_highlighted_title_cell(
-            &item.title,
-            title_indices,
-            TitleCellStyle {
-                leading_dot: None,
-                status_suffix: suffix,
-                is_selected,
-                is_selected_focused,
-                is_selected_transparent,
-                palette,
-            },
-        );
         let behind = item.episodes_behind(view.now_unix);
-        let progress = Cell::from(format_table_progress(item));
-        let rating_cell = rating_cell(item.entry.score, view.score_format, palette);
 
-        let row = match mode {
-            TableLayoutMode::WideWithList => {
-                let airing = airing_cell(item, behind, is_selected_focused, palette);
-                let avg = format_avg_score(item.average_score);
-                Row::new([
-                    title_cell,
-                    Cell::from(item.entry.status.label())
-                        .style(Style::default().fg(palette.secondary)),
-                    progress,
-                    rating_cell,
-                    Cell::from(avg),
-                    airing,
-                ])
-            }
-            TableLayoutMode::Wide => {
-                let airing = airing_cell(item, behind, is_selected_focused, palette);
-                let avg = format_avg_score(item.average_score);
-                Row::new([title_cell, progress, rating_cell, Cell::from(avg), airing])
-            }
-            TableLayoutMode::Medium => {
-                let avg = format_avg_score(item.average_score);
-                Row::new([title_cell, progress, rating_cell, Cell::from(avg)])
-            }
-            TableLayoutMode::Compact => Row::new([title_cell, progress, rating_cell]),
-        };
-        rows.push(row);
+        let mut cells = Vec::with_capacity(resolved.len);
+        for (col_idx, &col) in active_cols.iter().enumerate() {
+            let cell = match col {
+                LibraryColumn::Title => build_highlighted_title_cell(
+                    &item.title,
+                    title_indices,
+                    TitleCellStyle {
+                        leading_dot: None,
+                        status_suffix: suffix,
+                        is_selected,
+                        is_selected_focused,
+                        is_selected_transparent,
+                        palette,
+                    },
+                ),
+                LibraryColumn::List => {
+                    let cell = Cell::from(item.entry.status.label());
+                    if is_selected_focused {
+                        cell
+                    } else {
+                        cell.style(Style::default().fg(palette.secondary))
+                    }
+                }
+                LibraryColumn::Progress => Cell::from(format_table_progress(item)),
+                LibraryColumn::Score => rating_cell(item.entry.score, view.score_format, palette),
+                LibraryColumn::AvgScore => Cell::from(format_avg_score(item.average_score)),
+                LibraryColumn::Airing => airing_cell(item, behind, is_selected_focused, palette),
+                LibraryColumn::Notes => notes_cell(
+                    item.notes.as_deref(),
+                    resolved.widths[col_idx],
+                    is_selected_focused,
+                    palette,
+                ),
+            };
+            cells.push(cell);
+        }
+        rows.push(Row::new(cells));
     }
 
     let mut table_state = TableState::default()
@@ -745,18 +944,37 @@ pub(super) fn render_anime_table(
         unfocused_highlight_style(palette)
     };
 
-    let col_spacing = if matches!(mode, TableLayoutMode::Compact) {
-        1
-    } else {
-        2
-    };
     let table = Table::new(rows, widths)
         .header(header)
-        .column_spacing(col_spacing)
+        .column_spacing(resolved.col_spacing)
         .row_highlight_style(highlight_style)
         .highlight_symbol("▌ ");
 
     frame.render_stateful_widget(table, inner, &mut table_state);
+}
+
+fn notes_cell<'a>(
+    notes: Option<&str>,
+    col_width: u16,
+    is_selected_focused: bool,
+    palette: ThemePalette,
+) -> Cell<'a> {
+    let first_line = notes.and_then(|raw| raw.lines().map(str::trim).find(|l| !l.is_empty()));
+    let Some(text) = first_line else {
+        let cell = Cell::from("·");
+        return if is_selected_focused {
+            cell
+        } else {
+            cell.style(Style::default().fg(palette.muted))
+        };
+    };
+    let truncated = truncate_chars(text, usize::from(col_width)).into_owned();
+    let cell = Cell::from(truncated);
+    if is_selected_focused {
+        cell
+    } else {
+        cell.style(Style::default().fg(palette.muted))
+    }
 }
 
 fn format_table_progress(item: &AnimeItem) -> String {

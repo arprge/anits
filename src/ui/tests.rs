@@ -8,10 +8,26 @@ use ratatui_image::picker::Picker;
 use super::library::render_anime_table;
 use super::*;
 use crate::app::SidebarItem;
-use crate::config::ScoreFormatPreference;
+use crate::config::{BrowseColumn, LayoutConfig, LibraryColumn, ScoreFormatPreference};
 use crate::domain::{LibraryEntry, Point3Score, ScoreRaw};
 
 use crate::test_support::buffer_to_string;
+
+const DEFAULT_LIB_COLS: &[LibraryColumn] = &[
+    LibraryColumn::Title,
+    LibraryColumn::Progress,
+    LibraryColumn::Score,
+    LibraryColumn::AvgScore,
+    LibraryColumn::Airing,
+];
+const DEFAULT_NO_WIDTHS: &[Option<u16>; LibraryColumn::COUNT] = &[None; LibraryColumn::COUNT];
+const DEFAULT_BROWSE_COLS: &[BrowseColumn] = &[
+    BrowseColumn::Rank,
+    BrowseColumn::Title,
+    BrowseColumn::Format,
+    BrowseColumn::Episodes,
+    BrowseColumn::AvgScore,
+];
 
 fn make_item(
     id: u32,
@@ -169,6 +185,9 @@ fn library_screen_renders_spotlight_above_table_and_collections_on_right_wide_14
     let view = LibraryView {
         palette,
         spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        columns: DEFAULT_LIB_COLS,
+        column_widths: DEFAULT_NO_WIDTHS,
         media_type: MediaType::Anime,
         username: Some("nkaet"),
         counts: [2, 5, 10, 1, 0, 0],
@@ -281,6 +300,9 @@ fn library_screen_renders_populated_narrow_60x20() {
     let view = LibraryView {
         palette,
         spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        columns: DEFAULT_LIB_COLS,
+        column_widths: DEFAULT_NO_WIDTHS,
         media_type: MediaType::Anime,
         username: Some("nkaet"),
         counts: [1, 3, 7, 0, 0, 0],
@@ -351,6 +373,9 @@ fn library_screen_renders_empty_states_with_and_without_filter() {
     let empty_view = LibraryView {
         palette,
         spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        columns: DEFAULT_LIB_COLS,
+        column_widths: DEFAULT_NO_WIDTHS,
         media_type: MediaType::Anime,
         username: None,
         counts: [0; 6],
@@ -608,6 +633,9 @@ fn footer_toast_renders_all_levels() {
         let view = LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            columns: DEFAULT_LIB_COLS,
+            column_widths: DEFAULT_NO_WIDTHS,
             media_type: MediaType::Anime,
             username: None,
             counts: [0; 6],
@@ -803,6 +831,9 @@ fn extreme_small_terminals_render_without_panic() {
         let lib_view = LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            columns: DEFAULT_LIB_COLS,
+            column_widths: DEFAULT_NO_WIDTHS,
             media_type: MediaType::Anime,
             username: None,
             counts: [1, 0, 0, 0, 0, 0],
@@ -1053,6 +1084,9 @@ fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime()
     let view = LibraryView {
         palette,
         spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        columns: DEFAULT_LIB_COLS,
+        column_widths: DEFAULT_NO_WIDTHS,
         media_type: MediaType::Anime,
         username: Some("nkaet"),
         counts: [4, 0, 0, 0, 0, 0],
@@ -1236,6 +1270,9 @@ fn cover_area_displays_at_55_cols_grows_at_78_cols_and_has_top_margin() {
         let view = LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            columns: DEFAULT_LIB_COLS,
+            column_widths: DEFAULT_NO_WIDTHS,
             media_type: MediaType::Anime,
             username: Some("nkaet"),
             counts: [1, 0, 0, 0, 0, 0],
@@ -1338,6 +1375,9 @@ fn narrow_tiling_widths_under_57_avoid_clipping_tabs_controls_and_footer() {
         let view = LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            columns: DEFAULT_LIB_COLS,
+            column_widths: DEFAULT_NO_WIDTHS,
             media_type: MediaType::Anime,
             username: Some("nkaet"),
             counts: [1, 0, 0, 0, 0, 0],
@@ -1426,6 +1466,9 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
         LibraryView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            columns: DEFAULT_LIB_COLS,
+            column_widths: DEFAULT_NO_WIDTHS,
             media_type: MediaType::Anime,
             username: Some("nkaet"),
             counts: [visible.len(), 0, 0, 0, 0, 0],
@@ -2039,6 +2082,9 @@ fn manga_mode_renders_manga_pill_reading_chapters_and_status_column() {
     let view = LibraryView {
         palette,
         spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        columns: DEFAULT_LIB_COLS,
+        column_widths: DEFAULT_NO_WIDTHS,
         media_type: MediaType::Manga,
         username: Some("alice"),
         counts: [1, 0, 0, 0, 0, 0],
@@ -2106,6 +2152,9 @@ fn notes_render_in_spotlight_and_notes_editor_modal() {
     let view = LibraryView {
         palette,
         spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        columns: DEFAULT_LIB_COLS,
+        column_widths: DEFAULT_NO_WIDTHS,
         media_type: MediaType::Anime,
         username: Some("alice"),
         counts: [1, 0, 0, 0, 0, 0],
@@ -2276,6 +2325,8 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             let view = SeasonalsView {
                 palette,
                 spotlight_accent: palette.accent,
+                layout_cfg: LayoutConfig::default(),
+                browse_columns: DEFAULT_BROWSE_COLS,
                 username: Some("alice"),
                 media_type: MediaType::Anime,
                 section: BrowseSection::ThisSeason,
@@ -2383,6 +2434,8 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
         let manga_view = SeasonalsView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            browse_columns: DEFAULT_BROWSE_COLS,
             username: Some("alice"),
             media_type: MediaType::Manga,
             section: BrowseSection::Trending,
@@ -2432,6 +2485,8 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
     let loading_view = SeasonalsView {
         palette,
         spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        browse_columns: DEFAULT_BROWSE_COLS,
         username: Some("alice"),
         media_type: MediaType::Anime,
         section: BrowseSection::ThisSeason,
@@ -2563,6 +2618,9 @@ fn top_bar_unicode_username_aligns_hitboxes_and_filter_field() {
     let view = LibraryView {
         palette,
         spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        columns: DEFAULT_LIB_COLS,
+        column_widths: DEFAULT_NO_WIDTHS,
         media_type: MediaType::Anime,
         username: Some("日本太郎"),
         counts: [1, 0, 0, 0, 0, 0],
@@ -2673,6 +2731,8 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
         let view = SeasonalsView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            browse_columns: DEFAULT_BROWSE_COLS,
             username: Some("nk2t"),
             media_type: MediaType::Anime,
             section: BrowseSection::Trending,
@@ -2782,6 +2842,8 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
         let view = SeasonalsView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            browse_columns: DEFAULT_BROWSE_COLS,
             username: Some("nk2t"),
             media_type: MediaType::Anime,
             section: BrowseSection::Trending,
@@ -2860,6 +2922,8 @@ fn browse_list_view_renders_spotlight_cover_target_across_viewports() {
         let view = SeasonalsView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            browse_columns: DEFAULT_BROWSE_COLS,
             username: Some("nk2t"),
             media_type: MediaType::Anime,
             section: BrowseSection::Trending,
@@ -2951,6 +3015,8 @@ fn browse_true_grid_renders_centered_covers_and_two_line_titles() {
         let view = SeasonalsView {
             palette,
             spotlight_accent: palette.accent,
+            layout_cfg: LayoutConfig::default(),
+            browse_columns: DEFAULT_BROWSE_COLS,
             username: Some("nk2t"),
             media_type: MediaType::Anime,
             section: BrowseSection::Trending,
@@ -3222,6 +3288,8 @@ fn browse_layouts_adapt_across_font_aspect_ratios_and_viewports() {
                 let view = SeasonalsView {
                     palette,
                     spotlight_accent: palette.accent,
+                    layout_cfg: LayoutConfig::default(),
+                    browse_columns: DEFAULT_BROWSE_COLS,
                     username: Some("nk2t"),
                     media_type: MediaType::Anime,
                     section: BrowseSection::Trending,
@@ -3441,4 +3509,168 @@ fn media_detail_modal_long_title_renders_full_width_header_badges_and_aligned_co
         inner_top + 4,
         "cover should sit flush below the 3-row header + 1-row divider"
     );
+}
+
+#[test]
+fn declarative_layout_and_custom_columns_render_and_adapt() {
+    use crate::config::{AppConfig, AuthSession, DetailsPlacement, SidebarPlacement};
+    use crate::{AppCommand, AppEvent};
+
+    let mut cfg = AppConfig::default();
+    cfg.layout.sidebar = SidebarPlacement::Left;
+    cfg.layout.details_position = DetailsPlacement::Bottom;
+    cfg.library.columns = vec![
+        LibraryColumn::Title,
+        LibraryColumn::Score,
+        LibraryColumn::Progress,
+        LibraryColumn::Notes,
+    ];
+
+    let mut item = make_item(
+        1,
+        "Frieren",
+        None,
+        LibraryStatus::Watching,
+        12,
+        Some(28),
+        ScoreRaw::new(95),
+    );
+    item.notes = Some("Peak fantasy roadtrip".to_owned());
+
+    let lib =
+        LibraryCollection::from_array([vec![item], vec![], vec![], vec![], vec![], vec![]], None);
+    let auth = AuthSession {
+        access_token: Some("tok".to_owned()),
+        client_id: None,
+        username: Some("nkaet".to_owned()),
+    };
+    let mut state = AppState::from_config(cfg, auth.clone());
+    let epoch = state.session_epoch();
+    state.apply_event(AppEvent::LibraryLoaded {
+        epoch,
+        media_type: MediaType::Anime,
+        library: lib,
+        rate_limit: RateLimitInfo::default(),
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal.draw(|f| super::render(f, &mut state)).unwrap();
+    let rendered = buffer_to_string(terminal.backend());
+
+    // Left sidebar sits to the left of table; bottom details sits below table.
+    assert!(state.layout.sidebar_pane.x < state.layout.table_pane.x);
+    assert!(state.layout.details_pane.y >= state.layout.table_pane.bottom());
+
+    // Custom column order puts Rate before Progress and includes Notes content.
+    let rate_pos = rendered.find("Rate").expect("Rate column header");
+    let prog_pos = rendered.find("Progress").expect("Progress column header");
+    let notes_pos = rendered.find("Notes").expect("Notes column header");
+    assert!(rate_pos < prog_pos);
+    assert!(prog_pos < notes_pos);
+    assert!(rendered.contains("Peak fantasy roadtrip"));
+
+    // Narrow width drops Notes column header while keeping Title/Rate/Progress.
+    let mut narrow_terminal = Terminal::new(TestBackend::new(68, 28)).unwrap();
+    narrow_terminal
+        .draw(|f| super::render(f, &mut state))
+        .unwrap();
+    let narrow_buf = buffer_to_string(narrow_terminal.backend());
+    assert!(narrow_buf.contains("Frieren"));
+    assert!(narrow_buf.contains("Rate"));
+    assert!(!narrow_buf.contains("Notes"));
+
+    // Hidden sidebar + hidden details collapses sidebar to top tabs and omits details pane.
+    let mut hidden_cfg = AppConfig::default();
+    hidden_cfg.layout.sidebar = SidebarPlacement::Hidden;
+    hidden_cfg.layout.details_position = DetailsPlacement::Hidden;
+    let mut hidden_state = AppState::from_config(hidden_cfg, auth);
+    terminal
+        .draw(|f| super::render(f, &mut hidden_state))
+        .unwrap();
+    assert_eq!(hidden_state.layout.sidebar_pane, Rect::default());
+    assert_eq!(hidden_state.layout.details_pane, Rect::default());
+    assert!(hidden_state.layout.compact_tabs[0].is_some());
+
+    // Help modal records clickable reload row.
+    hidden_state.modal = ActiveModal::Help;
+    terminal
+        .draw(|f| super::render(f, &mut hidden_state))
+        .unwrap();
+    let reload_row = hidden_state.layout.help_reload_row;
+    let reload_click = hidden_state.handle_mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column: reload_row.x + 1,
+        row: reload_row.y,
+        modifiers: crossterm::event::KeyModifiers::NONE,
+    });
+    assert_eq!(reload_click.commands, vec![AppCommand::ReloadConfig]);
+}
+
+#[test]
+fn browse_list_table_renders_custom_popularity_and_year_columns() {
+    let palette = ThemePalette::from_name("anilist");
+    let mut media =
+        crate::test_support::sample_catalog_media(55, "Dungeon Meshi", MediaType::Anime);
+    media.popularity = Some(142_300);
+    media.season_year = Some(2024);
+    media.average_score = Some(86);
+
+    let items = [media];
+    let visible = [0usize];
+    let cols = [
+        BrowseColumn::Title,
+        BrowseColumn::Popularity,
+        BrowseColumn::Year,
+        BrowseColumn::AvgScore,
+    ];
+    let view = SeasonalsView {
+        palette,
+        spotlight_accent: palette.accent,
+        layout_cfg: LayoutConfig::default(),
+        browse_columns: &cols,
+        username: Some("nkaet"),
+        media_type: MediaType::Anime,
+        section: BrowseSection::Trending,
+        focus: FocusPane::Table,
+        section_counts: [Some(1), None, None, None, None],
+        hide_in_library: false,
+        sort: BrowseSort::Default,
+        view_mode: BrowseViewMode::List,
+        season: AnimeSeason::Winter,
+        year: 2024,
+        loading: false,
+        error: None,
+        sync_tick: 0,
+        rate_limit: RateLimitInfo::default(),
+        filter_query: "",
+        filter_active: false,
+        description_scroll: 0,
+        selected: 0,
+        items: &items,
+        visible_indices: &visible,
+        highlights: &[],
+        selected_media: items.first(),
+        selected_library_status: None,
+        library_lookup: &|_| None,
+        cover_size: &|_, _| None,
+        toast: None,
+        now_unix: 1_796_428_800,
+    };
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 32)).unwrap();
+    let mut offset = 0usize;
+    let mut layout = LayoutRegions::default();
+    terminal
+        .draw(|f| {
+            let area = f.area();
+            fill_background(f, area, palette);
+            render_seasonals_base(f, area, &view, &mut offset, &mut layout);
+        })
+        .unwrap();
+
+    let rendered = buffer_to_string(terminal.backend());
+    assert!(rendered.contains("Pop"));
+    assert!(rendered.contains("Year"));
+    assert!(rendered.contains("142k"));
+    assert!(rendered.contains("2024"));
 }

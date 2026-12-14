@@ -1356,7 +1356,7 @@ fn render_help_modal(
     } else {
         root.width.saturating_sub(2)
     };
-    let modal_height = if modal_width >= 84 { 22 } else { 30 };
+    let modal_height = if modal_width >= 84 { 23 } else { 31 };
     let Some(inner) = render_modal_frame(
         frame,
         root,
@@ -1421,6 +1421,11 @@ fn render_help_modal(
             Span::styled("Adaptive Cover Accent: ", desc_style),
             Span::styled(accent_label, val_style),
         ]),
+        Line::from(vec![
+            Span::styled(format!("  {:<18}", "r"), key_style),
+            Span::styled("Reload config: ", desc_style),
+            Span::styled("config.toml", val_style),
+        ]),
     ];
 
     let nav_lines = vec![
@@ -1484,12 +1489,20 @@ fn render_help_modal(
             1,
         );
     }
+    if body_area.height > 4 {
+        layout.help_reload_row = Rect::new(
+            body_area.x,
+            body_area.y.saturating_add(4),
+            body_area.width,
+            1,
+        );
+    }
 
     let two_col = inner.width >= 80;
     if two_col {
-        let [settings_area, rule_area, keys_area] = if body_area.height >= 6 {
+        let [settings_area, rule_area, keys_area] = if body_area.height >= 7 {
             let [s, r, k] = Layout::vertical([
-                Constraint::Length(4),
+                Constraint::Length(5),
                 Constraint::Length(1),
                 Constraint::Min(1),
             ])
@@ -1519,9 +1532,9 @@ fn render_help_modal(
             right_lines.extend(action_lines);
             frame.render_widget(Paragraph::new(right_lines), right_col);
         }
-    } else if body_area.height >= 28 {
+    } else if body_area.height >= 29 {
         let [settings_area, rule_area, keys_area] = Layout::vertical([
-            Constraint::Length(4),
+            Constraint::Length(5),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -1558,7 +1571,7 @@ fn render_help_modal(
     if hint_area.height > 0 {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "t Theme   s Rating   Esc / ? Close",
+                "t Theme   s Rating   c Accent   r Reload   Esc / ? Close",
                 Style::default().fg(palette.muted),
             ))
             .alignment(Alignment::Center),

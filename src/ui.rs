@@ -17,7 +17,10 @@ use crate::app::{
     ToastLevel,
 };
 use crate::cache::COVER_RESIZE;
-use crate::config::{ANILIST_OAUTH_PIN, DEFAULT_CLIENT_ID, ThemePalette};
+use crate::config::{
+    ANILIST_OAUTH_PIN, BorderStyleConfig, BrowseColumn, DEFAULT_CLIENT_ID, LayoutConfig,
+    LibraryColumn, ThemePalette,
+};
 use crate::domain::{
     AnimeItem, AnimeSeason, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia,
     LibraryCollection, LibraryOverview, LibraryStatus, MediaId, MediaType, ScoreFormat,
@@ -98,6 +101,8 @@ impl<'a> VisibleItems<'a> {
 struct SeasonalsView<'a> {
     palette: ThemePalette,
     spotlight_accent: Color,
+    layout_cfg: LayoutConfig,
+    browse_columns: &'a [BrowseColumn],
     username: Option<&'a str>,
     media_type: MediaType,
     section: BrowseSection,
@@ -173,6 +178,9 @@ struct TopBarView<'a> {
 struct LibraryView<'a> {
     palette: ThemePalette,
     spotlight_accent: Color,
+    layout_cfg: LayoutConfig,
+    columns: &'a [LibraryColumn],
+    column_widths: &'a [Option<u16>; LibraryColumn::COUNT],
     media_type: MediaType,
     username: Option<&'a str>,
     counts: [usize; 6],
@@ -248,9 +256,13 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                         let selected_score = selected_item.and_then(|item| item.entry.score);
                         let toast = state.active_toast().map(|t| (t.message.as_str(), &t.level));
 
+                        let cfg = state.config();
                         let view = LibraryView {
                             palette,
                             spotlight_accent,
+                            layout_cfg: cfg.layout,
+                            columns: &cfg.library.columns,
+                            column_widths: &cfg.library.column_widths,
                             media_type: state.media_type,
                             username: state.username.as_deref(),
                             counts,
@@ -310,9 +322,12 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                     {
                         section_counts[idx] = state.seasonals.section_count(sec);
                     }
+                    let cfg = state.config();
                     let view = SeasonalsView {
                         palette,
                         spotlight_accent,
+                        layout_cfg: cfg.layout,
+                        browse_columns: &cfg.browse.columns,
                         username: state.username.as_deref(),
                         media_type: browse_media_type,
                         section: state.seasonals.section,
@@ -1539,6 +1554,13 @@ fn build_highlighted_title_cell<'a>(
     Cell::from(Line::from(spans))
 }
 
+pub(super) fn styled_block(border: BorderStyleConfig) -> Block<'static> {
+    match border.to_border_type() {
+        Some(bt) => Block::bordered().border_type(bt),
+        None => Block::new().borders(Borders::NONE),
+    }
+}
+
 fn render_details_base(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1555,8 +1577,7 @@ fn render_details_base(
     let is_focused = matches!(view.focus, FocusPane::Details);
     let title = " Spotlight ";
 
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+    let block = styled_block(view.layout_cfg.border_style)
         .padding(Padding::horizontal(1))
         .title(Line::styled(
             title,
