@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Color;
 use ratatui::widgets::BorderType;
 use serde::{Deserialize, Serialize};
@@ -433,6 +434,278 @@ impl ScoreFormatPreference {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyBinding {
+    pub code: KeyCode,
+    pub modifiers: KeyModifiers,
+}
+
+impl KeyBinding {
+    #[must_use]
+    pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
+        Self { code, modifiers }
+    }
+
+    #[must_use]
+    pub const fn char(c: char) -> Self {
+        Self {
+            code: KeyCode::Char(c),
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[must_use]
+    pub const fn ctrl(c: char) -> Self {
+        Self {
+            code: KeyCode::Char(c),
+            modifiers: KeyModifiers::CONTROL,
+        }
+    }
+
+    #[must_use]
+    pub const fn key(code: KeyCode) -> Self {
+        Self {
+            code,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    /// Parses a key string such as `"q"`, `"R"`, `"ctrl+d"`, `"shift+tab"`, `"enter"`, `"pagedown"`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let mut rest = raw.trim();
+        if rest.is_empty() {
+            return None;
+        }
+        if rest == "+" {
+            return Some(Self::char('+'));
+        }
+
+        let mut modifiers = KeyModifiers::NONE;
+        loop {
+            let lower = rest.to_ascii_lowercase();
+            if let Some(after) = lower
+                .strip_prefix("ctrl+")
+                .or_else(|| lower.strip_prefix("control+"))
+                && !after.is_empty()
+            {
+                modifiers |= KeyModifiers::CONTROL;
+                rest = &rest[rest.len() - after.len()..];
+            } else if let Some(after) = lower.strip_prefix("alt+")
+                && !after.is_empty()
+            {
+                modifiers |= KeyModifiers::ALT;
+                rest = &rest[rest.len() - after.len()..];
+            } else if let Some(after) = lower.strip_prefix("shift+")
+                && !after.is_empty()
+            {
+                modifiers |= KeyModifiers::SHIFT;
+                rest = &rest[rest.len() - after.len()..];
+            } else {
+                break;
+            }
+        }
+
+        if rest.chars().count() == 1 {
+            let mut ch = rest.chars().next()?;
+            if modifiers.contains(KeyModifiers::SHIFT) && ch.is_ascii_alphabetic() {
+                ch = ch.to_ascii_uppercase();
+                modifiers.remove(KeyModifiers::SHIFT);
+            } else if modifiers.contains(KeyModifiers::CONTROL) && ch.is_ascii_uppercase() {
+                ch = ch.to_ascii_lowercase();
+            }
+            if matches!(modifiers, m if m.contains(KeyModifiers::SHIFT)) {
+                modifiers.remove(KeyModifiers::SHIFT);
+            }
+            return Some(Self::new(KeyCode::Char(ch), modifiers));
+        }
+
+        let code = match rest.to_ascii_lowercase().as_str() {
+            "enter" | "return" => KeyCode::Enter,
+            "esc" | "escape" => KeyCode::Esc,
+            "tab" => {
+                if modifiers.contains(KeyModifiers::SHIFT) {
+                    modifiers.remove(KeyModifiers::SHIFT);
+                    KeyCode::BackTab
+                } else {
+                    KeyCode::Tab
+                }
+            }
+            "backtab" => {
+                modifiers.remove(KeyModifiers::SHIFT);
+                KeyCode::BackTab
+            }
+            "space" => KeyCode::Char(' '),
+            "backspace" => KeyCode::Backspace,
+            "up" => KeyCode::Up,
+            "down" => KeyCode::Down,
+            "left" => KeyCode::Left,
+            "right" => KeyCode::Right,
+            "home" => KeyCode::Home,
+            "end" => KeyCode::End,
+            "pageup" | "pgup" => KeyCode::PageUp,
+            "pagedown" | "pgdn" => KeyCode::PageDown,
+            "delete" | "del" => KeyCode::Delete,
+            _ => return None,
+        };
+        Some(Self::new(code, modifiers))
+    }
+
+    #[must_use]
+    pub fn matches(self, event: KeyEvent) -> bool {
+        let normalize = |code: KeyCode, mods: KeyModifiers| -> KeyModifiers {
+            let mut out = mods & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
+            if matches!(code, KeyCode::Char(_) | KeyCode::BackTab) {
+                out.remove(KeyModifiers::SHIFT);
+            }
+            out
+        };
+        self.code == event.code
+            && normalize(self.code, self.modifiers) == normalize(event.code, event.modifiers)
+    }
+
+    #[must_use]
+    pub fn format_key(self) -> String {
+        let mut prefix = String::new();
+        if self.modifiers.contains(KeyModifiers::CONTROL) {
+            prefix.push_str("ctrl+");
+        }
+        if self.modifiers.contains(KeyModifiers::ALT) {
+            prefix.push_str("alt+");
+        }
+        if self.modifiers.contains(KeyModifiers::SHIFT)
+            && !matches!(self.code, KeyCode::Char(_) | KeyCode::BackTab)
+        {
+            prefix.push_str("shift+");
+        }
+        match self.code {
+            KeyCode::Char(' ') => format!("{prefix}space"),
+            KeyCode::Char(c) => format!("{prefix}{c}"),
+            KeyCode::Enter => format!("{prefix}enter"),
+            KeyCode::Esc => format!("{prefix}esc"),
+            KeyCode::Tab => format!("{prefix}tab"),
+            KeyCode::BackTab => format!("{prefix}backtab"),
+            KeyCode::Backspace => format!("{prefix}backspace"),
+            KeyCode::Up => format!("{prefix}up"),
+            KeyCode::Down => format!("{prefix}down"),
+            KeyCode::Left => format!("{prefix}left"),
+            KeyCode::Right => format!("{prefix}right"),
+            KeyCode::Home => format!("{prefix}home"),
+            KeyCode::End => format!("{prefix}end"),
+            KeyCode::PageUp => format!("{prefix}pageup"),
+            KeyCode::PageDown => format!("{prefix}pagedown"),
+            KeyCode::Delete => format!("{prefix}delete"),
+            _ => prefix,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeymapConfig {
+    pub quit: Vec<KeyBinding>,
+    pub help: Vec<KeyBinding>,
+    pub move_down: Vec<KeyBinding>,
+    pub move_up: Vec<KeyBinding>,
+    pub top: Vec<KeyBinding>,
+    pub bottom: Vec<KeyBinding>,
+    pub half_page_down: Vec<KeyBinding>,
+    pub half_page_up: Vec<KeyBinding>,
+    pub focus_next: Vec<KeyBinding>,
+    pub focus_prev: Vec<KeyBinding>,
+    pub scroll_details_down: Vec<KeyBinding>,
+    pub scroll_details_up: Vec<KeyBinding>,
+    pub toggle_media: Vec<KeyBinding>,
+    pub toggle_browse: Vec<KeyBinding>,
+    pub search: Vec<KeyBinding>,
+    pub open_url: Vec<KeyBinding>,
+    pub copy_url: Vec<KeyBinding>,
+    pub refresh: Vec<KeyBinding>,
+    pub sort: Vec<KeyBinding>,
+    pub sort_reverse: Vec<KeyBinding>,
+    pub toggle_all_lists: Vec<KeyBinding>,
+    pub search_add: Vec<KeyBinding>,
+    pub progress_inc: Vec<KeyBinding>,
+    pub progress_dec: Vec<KeyBinding>,
+    pub status_picker: Vec<KeyBinding>,
+    pub rate: Vec<KeyBinding>,
+    pub notes: Vec<KeyBinding>,
+    pub browse_view: Vec<KeyBinding>,
+    pub browse_sort: Vec<KeyBinding>,
+    pub browse_discover: Vec<KeyBinding>,
+    pub browse_refresh: Vec<KeyBinding>,
+    pub browse_quick_add: Vec<KeyBinding>,
+    pub browse_status_picker: Vec<KeyBinding>,
+    pub browse_detail: Vec<KeyBinding>,
+    pub browse_season_prev: Vec<KeyBinding>,
+    pub browse_season_next: Vec<KeyBinding>,
+    pub browse_season_current: Vec<KeyBinding>,
+}
+
+impl Default for KeymapConfig {
+    fn default() -> Self {
+        Self {
+            quit: vec![KeyBinding::char('q')],
+            help: vec![KeyBinding::char('?'), KeyBinding::char(',')],
+            move_down: vec![KeyBinding::char('j'), KeyBinding::key(KeyCode::Down)],
+            move_up: vec![KeyBinding::char('k'), KeyBinding::key(KeyCode::Up)],
+            top: vec![KeyBinding::char('g'), KeyBinding::key(KeyCode::Home)],
+            bottom: vec![KeyBinding::char('G'), KeyBinding::key(KeyCode::End)],
+            half_page_down: vec![KeyBinding::ctrl('d')],
+            half_page_up: vec![KeyBinding::ctrl('u')],
+            focus_next: vec![
+                KeyBinding::key(KeyCode::Tab),
+                KeyBinding::char('h'),
+                KeyBinding::key(KeyCode::Left),
+                KeyBinding::ctrl('n'),
+            ],
+            focus_prev: vec![
+                KeyBinding::key(KeyCode::BackTab),
+                KeyBinding::char('l'),
+                KeyBinding::key(KeyCode::Right),
+                KeyBinding::ctrl('p'),
+            ],
+            scroll_details_down: vec![KeyBinding::char('J'), KeyBinding::key(KeyCode::PageDown)],
+            scroll_details_up: vec![KeyBinding::char('K'), KeyBinding::key(KeyCode::PageUp)],
+            toggle_media: vec![KeyBinding::char('m')],
+            toggle_browse: vec![KeyBinding::char('b')],
+            search: vec![KeyBinding::char('/')],
+            open_url: vec![KeyBinding::char('o')],
+            copy_url: vec![KeyBinding::char('y')],
+            refresh: vec![KeyBinding::char('R')],
+            sort: vec![KeyBinding::char('s')],
+            sort_reverse: vec![KeyBinding::char('S')],
+            toggle_all_lists: vec![KeyBinding::ctrl('a')],
+            search_add: vec![KeyBinding::char('A')],
+            progress_inc: vec![
+                KeyBinding::char('+'),
+                KeyBinding::char('='),
+                KeyBinding::char('i'),
+            ],
+            progress_dec: vec![KeyBinding::char('-'), KeyBinding::char('d')],
+            status_picker: vec![KeyBinding::char('a')],
+            rate: vec![KeyBinding::char('r')],
+            notes: vec![KeyBinding::char('n')],
+            browse_view: vec![KeyBinding::char('t')],
+            browse_sort: vec![KeyBinding::char('s')],
+            browse_discover: vec![KeyBinding::char('d')],
+            browse_refresh: vec![KeyBinding::char('r'), KeyBinding::char('R')],
+            browse_quick_add: vec![KeyBinding::char('p')],
+            browse_status_picker: vec![KeyBinding::char('a')],
+            browse_detail: vec![KeyBinding::char('i'), KeyBinding::ctrl('i')],
+            browse_season_prev: vec![KeyBinding::char('[')],
+            browse_season_next: vec![KeyBinding::char(']')],
+            browse_season_current: vec![KeyBinding::char('0')],
+        }
+    }
+}
+
+impl KeymapConfig {
+    #[must_use]
+    pub fn matches(bindings: &[KeyBinding], key: KeyEvent) -> bool {
+        bindings.iter().any(|b| b.matches(key))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub theme: String,
@@ -445,6 +718,7 @@ pub struct AppConfig {
     pub layout: LayoutConfig,
     pub library: LibraryConfig,
     pub browse: BrowseConfig,
+    pub keys: Box<KeymapConfig>,
 }
 
 impl Default for AppConfig {
@@ -460,6 +734,7 @@ impl Default for AppConfig {
             layout: LayoutConfig::default(),
             library: LibraryConfig::default(),
             browse: BrowseConfig::default(),
+            keys: Box::default(),
         }
     }
 }
@@ -512,6 +787,14 @@ default_section = "trending"    # trending | this_season | next_season | popular
 hide_in_library = false
 columns = ["rank", "title", "format", "episodes", "avg_score"]
 # Available columns (in List view): "rank", "title", "format", "episodes", "avg_score", "popularity", "year"
+
+# [keys]
+# Override any keybinding with a single key string or an array of keys (Ctrl+C always quits).
+# Examples:
+# quit = "q"
+# help = ["?", ","]
+# progress_inc = ["+", "=", "i"]
+# half_page_down = "ctrl+d"
 "##;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -649,7 +932,7 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
     warn_unknown_keys(
         &root,
         "",
-        &["ui", "layout", "library", "browse"],
+        &["ui", "layout", "library", "browse", "keys"],
         &mut warnings,
     );
 
@@ -900,6 +1183,10 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         }
     }
 
+    if let Some(keys_tbl) = table_section(&root, "keys", &mut warnings) {
+        parse_keymap(keys_tbl, &mut cfg.keys, &mut warnings);
+    }
+
     (cfg, warnings)
 }
 
@@ -1050,6 +1337,135 @@ fn parse_columns<T: Copy + PartialEq>(
     Some(cols)
 }
 
+fn parse_key_list(
+    tbl: &toml::Table,
+    key: &str,
+    warnings: &mut Vec<String>,
+) -> Option<Vec<KeyBinding>> {
+    let val = tbl.get(key)?;
+    let mut parsed = Vec::new();
+    match val {
+        toml::Value::String(raw) => match KeyBinding::parse(raw) {
+            Some(kb) => parsed.push(kb),
+            None => warnings.push(format!("keys.{key}: invalid key '{raw}'")),
+        },
+        toml::Value::Array(arr) => {
+            for entry in arr {
+                let Some(raw) = entry.as_str() else {
+                    warnings.push(format!("keys.{key}: non-string key entry ignored"));
+                    continue;
+                };
+                match KeyBinding::parse(raw) {
+                    Some(kb) => {
+                        if !parsed.contains(&kb) {
+                            parsed.push(kb);
+                        }
+                    }
+                    None => warnings.push(format!("keys.{key}: invalid key '{raw}'")),
+                }
+            }
+        }
+        _ => {
+            warnings.push(format!("keys.{key}: expected string or array of strings"));
+            return None;
+        }
+    }
+    if parsed.is_empty() {
+        warnings.push(format!(
+            "keys.{key}: no valid keys specified, using default"
+        ));
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
+fn parse_keymap(tbl: &toml::Table, keys: &mut KeymapConfig, warnings: &mut Vec<String>) {
+    const ALLOWED: &[&str] = &[
+        "quit",
+        "help",
+        "move_down",
+        "move_up",
+        "top",
+        "bottom",
+        "half_page_down",
+        "half_page_up",
+        "focus_next",
+        "focus_prev",
+        "scroll_details_down",
+        "scroll_details_up",
+        "toggle_media",
+        "toggle_browse",
+        "search",
+        "open_url",
+        "copy_url",
+        "refresh",
+        "sort",
+        "sort_reverse",
+        "toggle_all_lists",
+        "search_add",
+        "progress_inc",
+        "progress_dec",
+        "status_picker",
+        "rate",
+        "notes",
+        "browse_view",
+        "browse_sort",
+        "browse_discover",
+        "browse_refresh",
+        "browse_quick_add",
+        "browse_status_picker",
+        "browse_detail",
+        "browse_season_prev",
+        "browse_season_next",
+        "browse_season_current",
+    ];
+    warn_unknown_keys(tbl, "keys", ALLOWED, warnings);
+
+    let mut apply = |name: &str, target: &mut Vec<KeyBinding>| {
+        if let Some(list) = parse_key_list(tbl, name, warnings) {
+            *target = list;
+        }
+    };
+    apply("quit", &mut keys.quit);
+    apply("help", &mut keys.help);
+    apply("move_down", &mut keys.move_down);
+    apply("move_up", &mut keys.move_up);
+    apply("top", &mut keys.top);
+    apply("bottom", &mut keys.bottom);
+    apply("half_page_down", &mut keys.half_page_down);
+    apply("half_page_up", &mut keys.half_page_up);
+    apply("focus_next", &mut keys.focus_next);
+    apply("focus_prev", &mut keys.focus_prev);
+    apply("scroll_details_down", &mut keys.scroll_details_down);
+    apply("scroll_details_up", &mut keys.scroll_details_up);
+    apply("toggle_media", &mut keys.toggle_media);
+    apply("toggle_browse", &mut keys.toggle_browse);
+    apply("search", &mut keys.search);
+    apply("open_url", &mut keys.open_url);
+    apply("copy_url", &mut keys.copy_url);
+    apply("refresh", &mut keys.refresh);
+    apply("sort", &mut keys.sort);
+    apply("sort_reverse", &mut keys.sort_reverse);
+    apply("toggle_all_lists", &mut keys.toggle_all_lists);
+    apply("search_add", &mut keys.search_add);
+    apply("progress_inc", &mut keys.progress_inc);
+    apply("progress_dec", &mut keys.progress_dec);
+    apply("status_picker", &mut keys.status_picker);
+    apply("rate", &mut keys.rate);
+    apply("notes", &mut keys.notes);
+    apply("browse_view", &mut keys.browse_view);
+    apply("browse_sort", &mut keys.browse_sort);
+    apply("browse_discover", &mut keys.browse_discover);
+    apply("browse_refresh", &mut keys.browse_refresh);
+    apply("browse_quick_add", &mut keys.browse_quick_add);
+    apply("browse_status_picker", &mut keys.browse_status_picker);
+    apply("browse_detail", &mut keys.browse_detail);
+    apply("browse_season_prev", &mut keys.browse_season_prev);
+    apply("browse_season_next", &mut keys.browse_season_next);
+    apply("browse_season_current", &mut keys.browse_season_current);
+}
+
 fn parse_color_overrides(
     tbl: &toml::Table,
     overrides: &mut ColorOverrides,
@@ -1198,6 +1614,143 @@ fn build_fresh_config_document(cfg: &AppConfig) -> DocumentMut {
             cols_arr.push(col.config_key());
         }
         browse["columns"] = Item::Value(cols_arr.into());
+    }
+
+    let default_keys = KeymapConfig::default();
+    if *cfg.keys != default_keys {
+        let keys_tbl = ensure_table(root, "keys");
+        let pairs: [(&str, &[KeyBinding], &[KeyBinding]); 37] = [
+            ("quit", &cfg.keys.quit, &default_keys.quit),
+            ("help", &cfg.keys.help, &default_keys.help),
+            ("move_down", &cfg.keys.move_down, &default_keys.move_down),
+            ("move_up", &cfg.keys.move_up, &default_keys.move_up),
+            ("top", &cfg.keys.top, &default_keys.top),
+            ("bottom", &cfg.keys.bottom, &default_keys.bottom),
+            (
+                "half_page_down",
+                &cfg.keys.half_page_down,
+                &default_keys.half_page_down,
+            ),
+            (
+                "half_page_up",
+                &cfg.keys.half_page_up,
+                &default_keys.half_page_up,
+            ),
+            ("focus_next", &cfg.keys.focus_next, &default_keys.focus_next),
+            ("focus_prev", &cfg.keys.focus_prev, &default_keys.focus_prev),
+            (
+                "scroll_details_down",
+                &cfg.keys.scroll_details_down,
+                &default_keys.scroll_details_down,
+            ),
+            (
+                "scroll_details_up",
+                &cfg.keys.scroll_details_up,
+                &default_keys.scroll_details_up,
+            ),
+            (
+                "toggle_media",
+                &cfg.keys.toggle_media,
+                &default_keys.toggle_media,
+            ),
+            (
+                "toggle_browse",
+                &cfg.keys.toggle_browse,
+                &default_keys.toggle_browse,
+            ),
+            ("search", &cfg.keys.search, &default_keys.search),
+            ("open_url", &cfg.keys.open_url, &default_keys.open_url),
+            ("copy_url", &cfg.keys.copy_url, &default_keys.copy_url),
+            ("refresh", &cfg.keys.refresh, &default_keys.refresh),
+            ("sort", &cfg.keys.sort, &default_keys.sort),
+            (
+                "sort_reverse",
+                &cfg.keys.sort_reverse,
+                &default_keys.sort_reverse,
+            ),
+            (
+                "toggle_all_lists",
+                &cfg.keys.toggle_all_lists,
+                &default_keys.toggle_all_lists,
+            ),
+            ("search_add", &cfg.keys.search_add, &default_keys.search_add),
+            (
+                "progress_inc",
+                &cfg.keys.progress_inc,
+                &default_keys.progress_inc,
+            ),
+            (
+                "progress_dec",
+                &cfg.keys.progress_dec,
+                &default_keys.progress_dec,
+            ),
+            (
+                "status_picker",
+                &cfg.keys.status_picker,
+                &default_keys.status_picker,
+            ),
+            ("rate", &cfg.keys.rate, &default_keys.rate),
+            ("notes", &cfg.keys.notes, &default_keys.notes),
+            (
+                "browse_view",
+                &cfg.keys.browse_view,
+                &default_keys.browse_view,
+            ),
+            (
+                "browse_sort",
+                &cfg.keys.browse_sort,
+                &default_keys.browse_sort,
+            ),
+            (
+                "browse_discover",
+                &cfg.keys.browse_discover,
+                &default_keys.browse_discover,
+            ),
+            (
+                "browse_refresh",
+                &cfg.keys.browse_refresh,
+                &default_keys.browse_refresh,
+            ),
+            (
+                "browse_quick_add",
+                &cfg.keys.browse_quick_add,
+                &default_keys.browse_quick_add,
+            ),
+            (
+                "browse_status_picker",
+                &cfg.keys.browse_status_picker,
+                &default_keys.browse_status_picker,
+            ),
+            (
+                "browse_detail",
+                &cfg.keys.browse_detail,
+                &default_keys.browse_detail,
+            ),
+            (
+                "browse_season_prev",
+                &cfg.keys.browse_season_prev,
+                &default_keys.browse_season_prev,
+            ),
+            (
+                "browse_season_next",
+                &cfg.keys.browse_season_next,
+                &default_keys.browse_season_next,
+            ),
+            (
+                "browse_season_current",
+                &cfg.keys.browse_season_current,
+                &default_keys.browse_season_current,
+            ),
+        ];
+        for (name, cur, def) in pairs {
+            if cur != def {
+                let mut arr = Array::new();
+                for kb in cur {
+                    arr.push(kb.format_key());
+                }
+                keys_tbl[name] = Item::Value(arr.into());
+            }
+        }
     }
 
     doc
@@ -2077,6 +2630,132 @@ badcol = 12
 
         let palette = ThemePalette::from_config(&cfg);
         assert_eq!(palette.accent, Color::Rgb(0xaa, 0xbb, 0xcc));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keybinding_parse_and_match_cases() {
+        let parse_cases = [
+            ("q", Some(KeyBinding::char('q'))),
+            ("  + ", Some(KeyBinding::char('+'))),
+            ("R", Some(KeyBinding::char('R'))),
+            ("shift+r", Some(KeyBinding::char('R'))),
+            ("ctrl+D", Some(KeyBinding::ctrl('d'))),
+            ("control+a", Some(KeyBinding::ctrl('a'))),
+            (
+                "alt+x",
+                Some(KeyBinding::new(KeyCode::Char('x'), KeyModifiers::ALT)),
+            ),
+            ("shift+tab", Some(KeyBinding::key(KeyCode::BackTab))),
+            ("backtab", Some(KeyBinding::key(KeyCode::BackTab))),
+            ("pgdn", Some(KeyBinding::key(KeyCode::PageDown))),
+            ("pgup", Some(KeyBinding::key(KeyCode::PageUp))),
+            ("space", Some(KeyBinding::char(' '))),
+            ("enter", Some(KeyBinding::key(KeyCode::Enter))),
+            ("esc", Some(KeyBinding::key(KeyCode::Esc))),
+            ("", None),
+            ("   ", None),
+            ("ctrl+", None),
+            ("bogus_key", None),
+        ];
+        for (input, expected) in parse_cases {
+            assert_eq!(KeyBinding::parse(input), expected, "input: {input:?}");
+        }
+
+        // Shift modifier on Char/BackTab is normalized, while Ctrl/Alt must match exactly.
+        let match_cases = [
+            (
+                KeyBinding::char('R'),
+                KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT),
+                true,
+            ),
+            (
+                KeyBinding::char('R'),
+                KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE),
+                true,
+            ),
+            (
+                KeyBinding::char('q'),
+                KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL),
+                false,
+            ),
+            (
+                KeyBinding::ctrl('d'),
+                KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+                true,
+            ),
+            (
+                KeyBinding::ctrl('d'),
+                KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+                false,
+            ),
+            (
+                KeyBinding::key(KeyCode::BackTab),
+                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+                true,
+            ),
+        ];
+        for (binding, event, expected) in match_cases {
+            assert_eq!(
+                binding.matches(event),
+                expected,
+                "binding={binding:?} event={event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn keymap_toml_warnings_preservation_and_roundtrip() {
+        let dir = unique_temp_dir("keymap_cfg");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            r##"# Keep this keymap comment
+[ui]
+theme = "anilist"
+
+[keys]
+quit = "x"
+help = ["?", "ctrl+h", "?"]
+progress_inc = ["p", "invalid_key"]
+rate = ["not_a_key"]
+unknown_action = "z"
+"##,
+        )
+        .unwrap();
+
+        let (mut cfg, warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(cfg.keys.quit, vec![KeyBinding::char('x')]);
+        // Duplicate "?" is deduplicated while preserving order.
+        assert_eq!(
+            cfg.keys.help,
+            vec![KeyBinding::char('?'), KeyBinding::ctrl('h')]
+        );
+        assert_eq!(cfg.keys.progress_inc, vec![KeyBinding::char('p')]);
+        // All-invalid list falls back to default binding.
+        assert_eq!(cfg.keys.rate, KeymapConfig::default().rate);
+        assert!(warnings.iter().any(|w| w.contains("invalid_key")));
+        assert!(warnings.iter().any(|w| w.contains("not_a_key")));
+        assert!(warnings.iter().any(|w| w.contains("unknown_action")));
+
+        // In-place save preserves [keys] and comments untouched.
+        cfg.theme = "nord".to_owned();
+        save_app_config_to(&path, &cfg).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# Keep this keymap comment"));
+        assert!(saved.contains("quit = \"x\""));
+
+        // Fresh-file save roundtrips custom [keys] cleanly with zero warnings.
+        let fresh_path = dir.join("fresh.toml");
+        save_app_config_to(&fresh_path, &cfg).unwrap();
+        let (reloaded, reload_warnings) = load_app_config_with_warnings_from(&fresh_path);
+        assert!(
+            reload_warnings.is_empty(),
+            "unexpected warnings: {reload_warnings:?}"
+        );
+        assert_eq!(reloaded.keys, cfg.keys);
 
         let _ = fs::remove_dir_all(dir);
     }
