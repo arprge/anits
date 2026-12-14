@@ -2664,3 +2664,48 @@ fn custom_keymap_overrides_library_and_browse_bindings() {
     state.handle_key(key(KeyCode::Char('B')));
     assert_eq!(state.page, AppPage::Library);
 }
+
+#[test]
+fn non_latin_layout_shortcuts_and_raw_text_input() {
+    use crate::config::AppConfig;
+
+    let auth = AuthSession {
+        access_token: Some("tok".to_owned()),
+        client_id: None,
+        username: Some("nkaet".to_owned()),
+    };
+    let mut state = AppState::from_config(AppConfig::default(), auth);
+    let epoch = state.session_epoch();
+    state.apply_event(AppEvent::LibraryLoaded {
+        epoch,
+        media_type: MediaType::Anime,
+        library: sample_library(),
+        rate_limit: RateLimitInfo::default(),
+    });
+
+    // Cyrillic ЙЦУКЕН physical keys for j ('о'), k ('л'), h ('р'), l ('д').
+    assert_eq!(state.focus, FocusPane::Table);
+    assert_eq!(state.table_selected, 0);
+    state.handle_key(key(KeyCode::Char('о'))); // j
+    assert_eq!(state.table_selected, 1);
+    state.handle_key(key(KeyCode::Char('л'))); // k
+    assert_eq!(state.table_selected, 0);
+    state.handle_key(key(KeyCode::Char('р'))); // h -> previous pane (Details)
+    assert_eq!(state.focus, FocusPane::Details);
+    state.handle_key(key(KeyCode::Char('д'))); // l -> next pane (Table)
+    assert_eq!(state.focus, FocusPane::Table);
+
+    // Cyrillic 'й' (q) quits, and Ctrl+'с' (Ctrl+c) quits.
+    assert_eq!(
+        state.handle_key(key(KeyCode::Char('й'))),
+        vec![AppCommand::Quit]
+    );
+    assert_eq!(state.handle_key(ctrl('с')), vec![AppCommand::Quit]);
+
+    // Typing in filter mode preserves raw Cyrillic text instead of remapping to QWERTY.
+    state.handle_key(key(KeyCode::Char('/')));
+    assert!(state.filter_active);
+    state.handle_key(key(KeyCode::Char('п')));
+    state.handle_key(key(KeyCode::Char('р')));
+    assert_eq!(state.filter_query, "пр");
+}

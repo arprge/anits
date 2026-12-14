@@ -1,16 +1,18 @@
 //! Entrypoint for the `anits` binary.
 
 use std::io::{self, Stdout};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
     EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
-    enable_raw_mode,
+    enable_raw_mode, supports_keyboard_enhancement,
 };
 use ratatui::Terminal;
 use ratatui_image::picker::Picker;
@@ -20,8 +22,13 @@ use anits::{
     run_app_with_warnings,
 };
 
+static KEYBOARD_ENHANCEMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 fn restore_terminal() {
     let mut stdout = io::stdout();
+    if KEYBOARD_ENHANCEMENT_ACTIVE.swap(false, Ordering::AcqRel) {
+        let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+    }
     let _ = execute!(
         stdout,
         EndSynchronizedUpdate,
@@ -63,9 +70,21 @@ async fn main() -> Result<()> {
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
-    // Query terminal graphics capabilities after entering alternate screen and
+    // Query terminal capabilities after entering alternate screen and
     // before enabling mouse capture, bracketed paste, or spawning crossterm's EventStream.
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+    if supports_keyboard_enhancement().unwrap_or(false)
+        && execute!(
+            terminal.backend_mut(),
+            PushKeyboardEnhancementFlags(
+                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                    | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
+            )
+        )
+        .is_ok()
+    {
+        KEYBOARD_ENHANCEMENT_ACTIVE.store(true, Ordering::Release);
+    }
     execute!(
         terminal.backend_mut(),
         EnableMouseCapture,

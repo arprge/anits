@@ -23,18 +23,196 @@ use super::{
     MouseOutcome, PasteOutcome, PendingRollback, SEARCH_DEBOUNCE, Screen, SidebarItem, ToastLevel,
 };
 
+/// Maps non-ASCII characters from common non-Latin keyboard layouts (Cyrillic
+/// ЙЦУКЕН, Greek, Hebrew) to their physical QWERTY equivalents for shortcut
+/// dispatch. ASCII characters are never remapped.
+pub(crate) fn non_latin_to_qwerty(ch: char) -> Option<char> {
+    if ch.is_ascii() {
+        return None;
+    }
+    match ch {
+        // Cyrillic (Russian / Kazakh / Ukrainian ЙЦУКЕН) — lowercase
+        'й' => Some('q'),
+        'ц' => Some('w'),
+        'у' => Some('e'),
+        'к' => Some('r'),
+        'е' => Some('t'),
+        'н' => Some('y'),
+        'г' => Some('u'),
+        'ш' => Some('i'),
+        'щ' => Some('o'),
+        'з' => Some('p'),
+        'х' => Some('['),
+        'ъ' => Some(']'),
+        'ф' => Some('a'),
+        'ы' | 'і' => Some('s'),
+        'в' => Some('d'),
+        'а' => Some('f'),
+        'п' => Some('g'),
+        'р' => Some('h'),
+        'о' => Some('j'),
+        'л' => Some('k'),
+        'д' => Some('l'),
+        'ж' => Some(';'),
+        'э' | 'є' => Some('\''),
+        'я' => Some('z'),
+        'ч' => Some('x'),
+        'с' => Some('c'),
+        'м' => Some('v'),
+        'и' => Some('b'),
+        'т' => Some('n'),
+        'ь' => Some('m'),
+        'б' => Some(','),
+        'ю' => Some('.'),
+        'ё' => Some('`'),
+        // Cyrillic — uppercase
+        'Й' => Some('Q'),
+        'Ц' => Some('W'),
+        'У' => Some('E'),
+        'К' => Some('R'),
+        'Е' => Some('T'),
+        'Н' => Some('Y'),
+        'Г' => Some('U'),
+        'Ш' => Some('I'),
+        'Щ' => Some('O'),
+        'З' => Some('P'),
+        'Х' => Some('{'),
+        'Ъ' => Some('}'),
+        'Ф' => Some('A'),
+        'Ы' | 'І' => Some('S'),
+        'В' => Some('D'),
+        'А' => Some('F'),
+        'П' => Some('G'),
+        'Р' => Some('H'),
+        'О' => Some('J'),
+        'Л' => Some('K'),
+        'Д' => Some('L'),
+        'Ж' => Some(':'),
+        'Э' | 'Є' => Some('"'),
+        'Я' => Some('Z'),
+        'Ч' => Some('X'),
+        'С' => Some('C'),
+        'М' => Some('V'),
+        'И' => Some('B'),
+        'Т' => Some('N'),
+        'Ь' => Some('M'),
+        'Б' => Some('<'),
+        'Ю' => Some('>'),
+        'Ё' => Some('~'),
+        // Greek — lowercase
+        'α' => Some('a'),
+        'β' => Some('b'),
+        'ψ' => Some('c'),
+        'δ' => Some('d'),
+        'ε' => Some('e'),
+        'φ' => Some('f'),
+        'γ' => Some('g'),
+        'η' => Some('h'),
+        'ι' => Some('i'),
+        'ξ' => Some('j'),
+        'κ' => Some('k'),
+        'λ' => Some('l'),
+        'μ' => Some('m'),
+        'ν' => Some('n'),
+        'ο' => Some('o'),
+        'π' => Some('p'),
+        'ρ' => Some('r'),
+        'σ' => Some('s'),
+        'τ' => Some('t'),
+        'θ' => Some('u'),
+        'ω' => Some('v'),
+        'ς' => Some('w'),
+        'χ' => Some('x'),
+        'υ' => Some('y'),
+        'ζ' => Some('z'),
+        // Greek — uppercase
+        'Α' => Some('A'),
+        'Β' => Some('B'),
+        'Ψ' => Some('C'),
+        'Δ' => Some('D'),
+        'Ε' => Some('E'),
+        'Φ' => Some('F'),
+        'Γ' => Some('G'),
+        'Η' => Some('H'),
+        'Ι' => Some('I'),
+        'Ξ' => Some('J'),
+        'Κ' => Some('K'),
+        'Λ' => Some('L'),
+        'Μ' => Some('M'),
+        'Ν' => Some('N'),
+        'Ο' => Some('O'),
+        'Π' => Some('P'),
+        'Ρ' => Some('R'),
+        'Σ' => Some('S'),
+        'Τ' => Some('T'),
+        'Θ' => Some('U'),
+        'Ω' => Some('V'),
+        'Χ' => Some('X'),
+        'Υ' => Some('Y'),
+        'Ζ' => Some('Z'),
+        // Hebrew (SI-1452)
+        'ק' => Some('e'),
+        'ר' => Some('r'),
+        'א' => Some('t'),
+        'ט' => Some('y'),
+        'ו' => Some('u'),
+        'ן' => Some('i'),
+        'ם' => Some('o'),
+        'פ' => Some('p'),
+        'ש' => Some('a'),
+        'ד' => Some('s'),
+        'ג' => Some('d'),
+        'כ' => Some('f'),
+        'ע' => Some('g'),
+        'י' => Some('h'),
+        'ח' => Some('j'),
+        'ל' => Some('k'),
+        'ך' => Some('l'),
+        'ז' => Some('z'),
+        'ס' => Some('x'),
+        'ב' => Some('c'),
+        'ה' => Some('v'),
+        'נ' => Some('b'),
+        'מ' => Some('n'),
+        'צ' => Some('m'),
+        _ => None,
+    }
+}
+
+fn normalize_shortcut_key(mut key: KeyEvent) -> KeyEvent {
+    if let KeyCode::Char(ch) = key.code
+        && let Some(mapped) = non_latin_to_qwerty(ch)
+    {
+        key.code = KeyCode::Char(mapped);
+    }
+    key
+}
+
+fn normalize_modifier_chord(key: KeyEvent) -> KeyEvent {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        normalize_shortcut_key(key)
+    } else {
+        key
+    }
+}
+
 impl AppState {
     pub fn handle_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
         if key.kind != KeyEventKind::Press {
             return Vec::new();
         }
 
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        let ctrl_key = normalize_modifier_chord(key);
+        if ctrl_key.code == KeyCode::Char('c') && ctrl_key.modifiers.contains(KeyModifiers::CONTROL)
+        {
             return vec![AppCommand::Quit];
         }
 
         match self.screen {
-            Screen::Auth(_) => self.handle_auth_key(key),
+            Screen::Auth(_) => self.handle_auth_key(ctrl_key),
             Screen::Library => self.handle_library_key(key),
         }
     }
@@ -686,15 +864,16 @@ impl AppState {
 
         if self.page == AppPage::Seasonals {
             if self.seasonals.filter_active {
-                return self.handle_seasonals_filter_key(key);
+                return self.handle_seasonals_filter_key(normalize_modifier_chord(key));
             }
-            return self.handle_seasonals_key(key);
+            return self.handle_seasonals_key(normalize_shortcut_key(key));
         }
 
         if self.filter_active {
-            return self.handle_filter_key(key);
+            return self.handle_filter_key(normalize_modifier_chord(key));
         }
 
+        let key = normalize_shortcut_key(key);
         let keys = &self.app_config.keys;
 
         if KeymapConfig::matches(&keys.quit, key) {
@@ -1067,12 +1246,13 @@ impl AppState {
 
     fn handle_modal_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
         if self.modal == ActiveModal::NotesEditor {
-            return self.handle_notes_modal_key(key);
+            return self.handle_notes_modal_key(normalize_modifier_chord(key));
         }
         if self.modal == ActiveModal::SearchAdd {
-            return self.handle_search_add_modal_key(key);
+            return self.handle_search_add_modal_key(normalize_modifier_chord(key));
         }
 
+        let key = normalize_shortcut_key(key);
         let has_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let has_alt = key.modifiers.contains(KeyModifiers::ALT);
         if has_ctrl || has_alt {
