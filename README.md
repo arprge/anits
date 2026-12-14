@@ -78,7 +78,7 @@ cargo install --path . --locked
 | `n`                          | Edit personal note                                                               |
 | `o` / `y`                    | Open AniList page in browser / copy link to clipboard                            |
 | `R`                          | Refresh library from AniList                                                     |
-| `?` / `,`                    | Open "Help & Settings" (`t` theme, `s` rating system, `c` adaptive cover accent) |
+| `?` / `,`                    | Open "Help & Settings" (`t` theme, `s` rating, `c` cover accent, `r` reload)   |
 | `q` / `Ctrl+C`               | Quit                                                                             |
 
 ### Browse (`b`)
@@ -97,7 +97,7 @@ cargo install --path . --locked
 
 ## Configuration
 
-Settings changed in `?` are saved to `~/.config/anits/config.toml`:
+`anits` uses a declarative `~/.config/anits/config.toml` (created with defaults on first run). In-app toggles in `?` / `s` update their settings in-place while preserving your comments and custom layout; press `r` inside `?` to live-reload edits from disk:
 
 ```toml
 [ui]
@@ -107,12 +107,38 @@ theme = "anilist"
 # background = "transparent"
 # Rating format: "auto", "point-10-decimal", "point-100", "point-10", "point-5", "point-3"
 score_format = "auto"
-# Sort field: "updated", "title", "score", "average-score", "progress", "unwatched"
-sort_by = "updated"
-# Sort order: "asc", "desc"
-sort_order = "desc"
 # Extract accent color from the selected cover image
 adaptive_cover_accent = true
+
+[ui.colors]
+# Optional per-role hex ("#RRGGBB") or "transparent" overrides on top of the active theme
+# accent = "#89b4fa"
+
+[layout]
+sidebar = "right"               # right | left | hidden
+sidebar_width = 27              # 18..=40
+details_position = "top"        # top | bottom | hidden
+details_ratio = 44              # 25..=65 (%)
+compact_width = 76              # 40..=160
+border_style = "rounded"        # rounded | plain | thick | double | none
+
+[library]
+default_media = "anime"         # anime | manga
+default_status = "watching"     # watching | planning | completed | dropped | paused | repeating
+sort_by = "updated"             # updated | title | score | average-score | progress | unwatched
+sort_order = "desc"             # asc | desc
+columns = ["title", "progress", "score", "avg_score", "airing"]
+# Available: "title", "list", "progress", "score", "avg_score", "airing", "notes"
+
+# [library.column_widths]
+# notes = 20
+
+[browse]
+default_view = "carousel"       # carousel | grid | list
+default_section = "trending"    # trending | this_season | next_season | popular | top_rated
+hide_in_library = false
+columns = ["rank", "title", "format", "episodes", "avg_score"]
+# Available (List view): "rank", "title", "format", "episodes", "avg_score", "popularity", "year"
 ```
 
 - Auth session: `~/.config/anits/auth.json` (`0o600` on Unix)
