@@ -628,6 +628,10 @@ pub struct KeymapConfig {
     pub progress_dec: Vec<KeyBinding>,
     pub status_picker: Vec<KeyBinding>,
     pub rate: Vec<KeyBinding>,
+    pub rate_step_up: Vec<KeyBinding>,
+    pub rate_step_down: Vec<KeyBinding>,
+    pub rate_page_up: Vec<KeyBinding>,
+    pub rate_page_down: Vec<KeyBinding>,
     pub notes: Vec<KeyBinding>,
     pub browse_view: Vec<KeyBinding>,
     pub browse_sort: Vec<KeyBinding>,
@@ -684,6 +688,10 @@ impl Default for KeymapConfig {
             progress_dec: vec![KeyBinding::char('-'), KeyBinding::char('d')],
             status_picker: vec![KeyBinding::char('a')],
             rate: vec![KeyBinding::char('r')],
+            rate_step_up: Vec::new(),
+            rate_step_down: Vec::new(),
+            rate_page_up: Vec::new(),
+            rate_page_down: Vec::new(),
             notes: vec![KeyBinding::char('n')],
             browse_view: vec![KeyBinding::char('t')],
             browse_sort: vec![KeyBinding::char('s')],
@@ -936,9 +944,6 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         &mut warnings,
     );
 
-    let mut legacy_sort_by = None;
-    let mut legacy_sort_order = None;
-
     if let Some(ui) = table_section(&root, "ui", &mut warnings) {
         warn_unknown_keys(
             ui,
@@ -948,8 +953,6 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
                 "background",
                 "score_format",
                 "adaptive_cover_accent",
-                "sort_by",
-                "sort_order",
                 "colors",
             ],
             &mut warnings,
@@ -976,20 +979,6 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         if let Some(adaptive) = parse_bool(ui, "ui", "adaptive_cover_accent", &mut warnings) {
             cfg.adaptive_cover_accent = adaptive;
         }
-        legacy_sort_by = parse_enum_key(
-            ui,
-            "ui",
-            "sort_by",
-            SortField::from_config_key,
-            &mut warnings,
-        );
-        legacy_sort_order = parse_enum_key(
-            ui,
-            "ui",
-            "sort_order",
-            SortDirection::from_config_key,
-            &mut warnings,
-        );
         if let Some(colors_tbl) = table_section(ui, "colors", &mut warnings) {
             parse_color_overrides(colors_tbl, &mut cfg.colors, &mut warnings);
         }
@@ -1129,12 +1118,10 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         }
     }
 
-    if let Some(field) = lib_sort_by.or(legacy_sort_by) {
+    if let Some(field) = lib_sort_by {
         cfg.sort_by = field;
-        cfg.sort_order = lib_sort_order
-            .or(legacy_sort_order)
-            .unwrap_or_else(|| field.default_direction());
-    } else if let Some(order) = lib_sort_order.or(legacy_sort_order) {
+        cfg.sort_order = lib_sort_order.unwrap_or_else(|| field.default_direction());
+    } else if let Some(order) = lib_sort_order {
         cfg.sort_order = order;
     }
 
@@ -1408,6 +1395,10 @@ fn parse_keymap(tbl: &toml::Table, keys: &mut KeymapConfig, warnings: &mut Vec<S
         "progress_dec",
         "status_picker",
         "rate",
+        "rate_step_up",
+        "rate_step_down",
+        "rate_page_up",
+        "rate_page_down",
         "notes",
         "browse_view",
         "browse_sort",
@@ -1453,6 +1444,10 @@ fn parse_keymap(tbl: &toml::Table, keys: &mut KeymapConfig, warnings: &mut Vec<S
     apply("progress_dec", &mut keys.progress_dec);
     apply("status_picker", &mut keys.status_picker);
     apply("rate", &mut keys.rate);
+    apply("rate_step_up", &mut keys.rate_step_up);
+    apply("rate_step_down", &mut keys.rate_step_down);
+    apply("rate_page_up", &mut keys.rate_page_up);
+    apply("rate_page_down", &mut keys.rate_page_down);
     apply("notes", &mut keys.notes);
     apply("browse_view", &mut keys.browse_view);
     apply("browse_sort", &mut keys.browse_sort);
@@ -1619,7 +1614,7 @@ fn build_fresh_config_document(cfg: &AppConfig) -> DocumentMut {
     let default_keys = KeymapConfig::default();
     if *cfg.keys != default_keys {
         let keys_tbl = ensure_table(root, "keys");
-        let pairs: [(&str, &[KeyBinding], &[KeyBinding]); 37] = [
+        let pairs: [(&str, &[KeyBinding], &[KeyBinding]); 41] = [
             ("quit", &cfg.keys.quit, &default_keys.quit),
             ("help", &cfg.keys.help, &default_keys.help),
             ("move_down", &cfg.keys.move_down, &default_keys.move_down),
@@ -1690,6 +1685,26 @@ fn build_fresh_config_document(cfg: &AppConfig) -> DocumentMut {
                 &default_keys.status_picker,
             ),
             ("rate", &cfg.keys.rate, &default_keys.rate),
+            (
+                "rate_step_up",
+                &cfg.keys.rate_step_up,
+                &default_keys.rate_step_up,
+            ),
+            (
+                "rate_step_down",
+                &cfg.keys.rate_step_down,
+                &default_keys.rate_step_down,
+            ),
+            (
+                "rate_page_up",
+                &cfg.keys.rate_page_up,
+                &default_keys.rate_page_up,
+            ),
+            (
+                "rate_page_down",
+                &cfg.keys.rate_page_down,
+                &default_keys.rate_page_down,
+            ),
             ("notes", &cfg.keys.notes, &default_keys.notes),
             (
                 "browse_view",
@@ -2256,7 +2271,7 @@ mod tests {
         assert_eq!(loaded, cfg);
 
         // Specifying sort_by without sort_order uses the field's natural default direction.
-        fs::write(&path, "[ui]\nsort_by = \"title\"\n").unwrap();
+        fs::write(&path, "[library]\nsort_by = \"title\"\n").unwrap();
         let title_default = load_app_config_from(&path);
         assert_eq!(title_default.sort_by, SortField::Title);
         assert_eq!(title_default.sort_order, SortDirection::Asc);
@@ -2506,7 +2521,6 @@ theme = "anilist"
 # keep this comment!
 score_format = "auto"
 adaptive_cover_accent = true
-sort_by = "title" # legacy key should migrate to [library]
 
 [ui.colors]
 accent = "#89b4fa" # custom accent stays intact
@@ -2522,6 +2536,7 @@ border_style = "thick"
 [library]
 default_media = "manga"
 default_status = "planning"
+sort_by = "title"
 columns = ["title", "score", "progress", "notes"]
 
 [library.column_widths]

@@ -1239,7 +1239,7 @@ fn render_numeric_rating_modal(
     if hint_area.height > 0 {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "Type / ↑↓ Step   Enter Save   c Clear   Esc",
+                "Type   Enter Save   c Clear   Esc",
                 Style::default().fg(palette.muted),
             ))
             .alignment(Alignment::Center),

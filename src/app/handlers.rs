@@ -1403,6 +1403,26 @@ impl AppState {
             };
         }
 
+        let keys = &self.app_config.keys;
+        if KeymapConfig::matches(&keys.rate_step_up, key) {
+            self.step_rating_input(format, 1);
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.rate_step_down, key) {
+            self.step_rating_input(format, -1);
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.rate_page_up, key) {
+            let step = if format == ScoreFormat::Point10 { 2 } else { 10 };
+            self.step_rating_input(format, step);
+            return Vec::new();
+        }
+        if KeymapConfig::matches(&keys.rate_page_down, key) {
+            let step = if format == ScoreFormat::Point10 { -2 } else { -10 };
+            self.step_rating_input(format, step);
+            return Vec::new();
+        }
+
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.modal = ActiveModal::None;
@@ -1416,32 +1436,6 @@ impl AppState {
                 self.rating_input.clear();
                 self.rating_input_error = None;
                 self.apply_score_update(ScoreUpdate::Clear)
-            }
-            KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('+') | KeyCode::Char('=') => {
-                self.step_rating_input(format, 1);
-                Vec::new()
-            }
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('-') => {
-                self.step_rating_input(format, -1);
-                Vec::new()
-            }
-            KeyCode::PageUp => {
-                let step = if format == ScoreFormat::Point10 {
-                    2
-                } else {
-                    10
-                };
-                self.step_rating_input(format, step);
-                Vec::new()
-            }
-            KeyCode::PageDown => {
-                let step = if format == ScoreFormat::Point10 {
-                    -2
-                } else {
-                    -10
-                };
-                self.step_rating_input(format, step);
-                Vec::new()
             }
             KeyCode::Backspace => {
                 self.rating_input.pop();
