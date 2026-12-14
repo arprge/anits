@@ -57,89 +57,30 @@ cargo install --path . --locked
 
 ## Keybindings
 
-### Library
-
-| Key                          | Action                                                                           |
-| ---------------------------- | -------------------------------------------------------------------------------- |
-| `1` – `6`                    | Switch collection (`Watching`..`Repeating` / `Reading`..`Rereading`)             |
-| `m`                          | Toggle between Anime and Manga                                                   |
-| `b`                          | Open Browse / Seasonals                                                          |
-| `A`                          | Search AniList and add to library                                                |
-| `Tab` / `h` / `l`            | Switch focus between panes                                                       |
-| `j` / `k` or `↑` / `↓`       | Move selection or scroll                                                         |
-| `Ctrl+D` / `Ctrl+U`          | Scroll half-page down / up                                                       |
-| `J` / `K` or `PgDn` / `PgUp` | Scroll synopsis                                                                  |
-| `g` / `G`                    | Jump to top / bottom                                                             |
-| `/`                          | Filter library (`Ctrl+A` toggles `Current List` / `All Lists`)                   |
-| `s` / `S`                    | Open "Sort By" picker / reverse sort order                                       |
-| `+` / `=` / `i`, `-` / `d`   | Increment / decrement progress (debounced)                                       |
-| `a`                          | Move entry to another collection or remove from library                          |
-| `r`                          | Rate entry or clear rating                                                       |
-| `n`                          | Edit personal note                                                               |
-| `o` / `y`                    | Open AniList page in browser / copy link to clipboard                            |
-| `R`                          | Refresh library from AniList                                                     |
-| `?` / `,`                    | Open "Help & Settings" (`t` theme, `s` rating, `c` cover accent, `r` reload)   |
-| `q` / `Ctrl+C`               | Quit                                                                             |
-
-### Browse (`b`)
-
-| Key               | Action                                             |
-| ----------------- | -------------------------------------------------- |
-| `t`               | Toggle view mode (Grid / Carousel / List)          |
-| `1` – `5` / `Tab` | Switch section (Trending, Season, Popular, Top, …) |
-| `[` / `]` / `0`   | Previous / next / current anime season             |
-| `m`               | Toggle between Anime and Manga                     |
-| `d`               | Toggle hiding titles already in your library       |
-| `s`               | Cycle browse sort order                            |
-| `p` / `a`         | Add to Planning / open collection picker           |
-| `i` / `Enter`     | Open details modal (in Grid) or add to Planning    |
-| `b` / `Esc`       | Return to library                                  |
+Navigation follows Vim motions — `j`/`k` or arrows to move, `h`/`l` or `Tab` between panes, `Ctrl+D`/`Ctrl+U` to scroll half a page, `g`/`G` for top/bottom. Everything else is shown where you need it: hints in the footer and modal footers, and `?` (or `,`) opens Help & Settings.
 
 ## Configuration
 
-`anits` uses a declarative `~/.config/anits/config.toml` (created with defaults on first run). In-app toggles in `?` / `s` update their settings in-place while preserving your comments and custom layout; press `r` inside `?` to live-reload edits from disk:
+Settings live in `~/.config/anits/config.toml`, created with defaults on first run. Omit any key to use its default; invalid values are ignored with a startup warning. Press `r` in Help & Settings (`?`) to live-reload edits — toggles there also write back in place, preserving your comments and layout.
+
+Only set what you change:
 
 ```toml
 [ui]
-# Curated themes: "anilist", "terminal", "catppuccin-mocha", "tokyo-night", "nord", "gruvbox", "dracula"
-theme = "anilist"
-# Optional background override: "#0b1622" or "transparent"
-# background = "transparent"
-# Rating format: "auto", "point-10-decimal", "point-100", "point-10", "point-5", "point-3"
-score_format = "auto"
-# Extract accent color from the selected cover image
-adaptive_cover_accent = true
-
-[ui.colors]
-# Optional per-role hex ("#RRGGBB") or "transparent" overrides on top of the active theme
-# accent = "#89b4fa"
+theme = "tokyo-night"
 
 [layout]
-sidebar = "right"               # right | left | hidden
-sidebar_width = 27              # 18..=40
-details_position = "top"        # top | bottom | hidden
-details_ratio = 44              # 25..=65 (%)
-compact_width = 76              # 40..=160
-border_style = "rounded"        # rounded | plain | thick | double | none
+sidebar = "left"
+border_style = "plain"
 
 [library]
-default_media = "anime"         # anime | manga
-default_status = "watching"     # watching | planning | completed | dropped | paused | repeating
-sort_by = "updated"             # updated | title | score | average-score | progress | unwatched
-sort_order = "desc"             # asc | desc
-columns = ["title", "progress", "score", "avg_score", "airing"]
-# Available: "title", "list", "progress", "score", "avg_score", "airing", "notes"
-
-# [library.column_widths]
-# notes = 20
+columns = ["title", "progress", "score", "notes"]
 
 [browse]
-default_view = "carousel"       # carousel | grid | list
-default_section = "trending"    # trending | this_season | next_season | popular | top_rated
-hide_in_library = false
-columns = ["rank", "title", "format", "episodes", "avg_score"]
-# Available (List view): "rank", "title", "format", "episodes", "avg_score", "popularity", "year"
+default_view = "grid"
 ```
+
+Themes: `anilist`, `terminal`, `catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox`, `dracula`. The generated file documents every other key inline; [`DEFAULT_CONFIG_TEMPLATE`](src/config.rs) is the full schema.
 
 - Auth session: `~/.config/anits/auth.json` (`0o600` on Unix)
 - Cache: `~/.cache/anits/`
