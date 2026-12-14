@@ -9,10 +9,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 use ratatui::style::Color;
+use ratatui::widgets::BorderType;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use toml_edit::{Array, DocumentMut, Item, Table, value};
 
-use crate::domain::{ScoreFormat, SortDirection, SortField};
+use crate::domain::{
+    BrowseSection, BrowseViewMode, LibraryStatus, MediaType, ScoreFormat, SortDirection, SortField,
+};
 
 pub const DEFAULT_THEME: &str = "anilist";
 
@@ -43,14 +47,355 @@ pub enum ConfigError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("failed to serialize TOML for {path}: {source}")]
-    Toml {
-        path: PathBuf,
-        #[source]
-        source: toml::ser::Error,
-    },
     #[error("client ID is required to construct an OAuth URL")]
     MissingClientId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BorderStyleConfig {
+    #[default]
+    Rounded,
+    Plain,
+    Thick,
+    Double,
+    None,
+}
+
+impl BorderStyleConfig {
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Rounded => "rounded",
+            Self::Plain => "plain",
+            Self::Thick => "thick",
+            Self::Double => "double",
+            Self::None => "none",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rounded" => Some(Self::Rounded),
+            "plain" | "single" => Some(Self::Plain),
+            "thick" => Some(Self::Thick),
+            "double" => Some(Self::Double),
+            "none" | "hidden" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn to_border_type(self) -> Option<BorderType> {
+        match self {
+            Self::Rounded => Some(BorderType::Rounded),
+            Self::Plain => Some(BorderType::Plain),
+            Self::Thick => Some(BorderType::Thick),
+            Self::Double => Some(BorderType::Double),
+            Self::None => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ColorOverrides {
+    pub background: Option<Color>,
+    pub surface: Option<Color>,
+    pub text: Option<Color>,
+    pub muted: Option<Color>,
+    pub accent: Option<Color>,
+    pub secondary: Option<Color>,
+    pub success: Option<Color>,
+    pub warning: Option<Color>,
+    pub error: Option<Color>,
+    pub border: Option<Color>,
+}
+
+impl ColorOverrides {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.background.is_none()
+            && self.surface.is_none()
+            && self.text.is_none()
+            && self.muted.is_none()
+            && self.accent.is_none()
+            && self.secondary.is_none()
+            && self.success.is_none()
+            && self.warning.is_none()
+            && self.error.is_none()
+            && self.border.is_none()
+    }
+
+    pub fn apply_to(&self, palette: &mut ThemePalette) {
+        if let Some(c) = self.background {
+            palette.background = c;
+        }
+        if let Some(c) = self.surface {
+            palette.surface = c;
+        }
+        if let Some(c) = self.text {
+            palette.text = c;
+        }
+        if let Some(c) = self.muted {
+            palette.muted = c;
+        }
+        if let Some(c) = self.accent {
+            palette.accent = c;
+        }
+        if let Some(c) = self.secondary {
+            palette.secondary = c;
+        }
+        if let Some(c) = self.success {
+            palette.success = c;
+        }
+        if let Some(c) = self.warning {
+            palette.warning = c;
+        }
+        if let Some(c) = self.error {
+            palette.error = c;
+        }
+        if let Some(c) = self.border {
+            palette.border = c;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarPlacement {
+    #[default]
+    Right,
+    Left,
+    Hidden,
+}
+
+impl SidebarPlacement {
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "right" => Some(Self::Right),
+            "left" => Some(Self::Left),
+            "hidden" | "none" | "off" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DetailsPlacement {
+    #[default]
+    Top,
+    Bottom,
+    Hidden,
+}
+
+impl DetailsPlacement {
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            "hidden" | "none" | "off" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayoutConfig {
+    pub sidebar: SidebarPlacement,
+    pub sidebar_width: u16,
+    pub details_position: DetailsPlacement,
+    pub details_ratio: u16,
+    pub compact_width: u16,
+    pub border_style: BorderStyleConfig,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        Self {
+            sidebar: SidebarPlacement::Right,
+            sidebar_width: 27,
+            details_position: DetailsPlacement::Top,
+            details_ratio: 44,
+            compact_width: 76,
+            border_style: BorderStyleConfig::Rounded,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LibraryColumn {
+    Title,
+    List,
+    Progress,
+    Score,
+    AvgScore,
+    Airing,
+    Notes,
+}
+
+impl LibraryColumn {
+    pub const COUNT: usize = 7;
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Title => 0,
+            Self::List => 1,
+            Self::Progress => 2,
+            Self::Score => 3,
+            Self::AvgScore => 4,
+            Self::Airing => 5,
+            Self::Notes => 6,
+        }
+    }
+
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::List => "list",
+            Self::Progress => "progress",
+            Self::Score => "score",
+            Self::AvgScore => "avg_score",
+            Self::Airing => "airing",
+            Self::Notes => "notes",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "title" => Some(Self::Title),
+            "list" => Some(Self::List),
+            "progress" | "ep" | "eps" | "chapters" => Some(Self::Progress),
+            "score" | "rate" | "rating" => Some(Self::Score),
+            "avg_score" | "avg-score" | "avg" => Some(Self::AvgScore),
+            "airing" | "status" | "release" | "release_status" | "release-status" => {
+                Some(Self::Airing)
+            }
+            "notes" | "note" => Some(Self::Notes),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn default_columns() -> Vec<Self> {
+        vec![
+            Self::Title,
+            Self::Progress,
+            Self::Score,
+            Self::AvgScore,
+            Self::Airing,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryConfig {
+    pub default_media: MediaType,
+    pub default_status: LibraryStatus,
+    pub columns: Vec<LibraryColumn>,
+    pub column_widths: [Option<u16>; LibraryColumn::COUNT],
+}
+
+impl Default for LibraryConfig {
+    fn default() -> Self {
+        Self {
+            default_media: MediaType::Anime,
+            default_status: LibraryStatus::Watching,
+            columns: LibraryColumn::default_columns(),
+            column_widths: [None; LibraryColumn::COUNT],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BrowseColumn {
+    Rank,
+    Title,
+    Format,
+    Episodes,
+    AvgScore,
+    Popularity,
+    Year,
+}
+
+impl BrowseColumn {
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Rank => "rank",
+            Self::Title => "title",
+            Self::Format => "format",
+            Self::Episodes => "episodes",
+            Self::AvgScore => "avg_score",
+            Self::Popularity => "popularity",
+            Self::Year => "year",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rank" | "#" => Some(Self::Rank),
+            "title" => Some(Self::Title),
+            "format" => Some(Self::Format),
+            "episodes" | "eps" | "ep" | "chapters" | "ch" => Some(Self::Episodes),
+            "avg_score" | "avg-score" | "avg" => Some(Self::AvgScore),
+            "popularity" | "pop" => Some(Self::Popularity),
+            "year" | "season" => Some(Self::Year),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn default_columns() -> Vec<Self> {
+        vec![
+            Self::Rank,
+            Self::Title,
+            Self::Format,
+            Self::Episodes,
+            Self::AvgScore,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowseConfig {
+    pub default_view: BrowseViewMode,
+    pub default_section: BrowseSection,
+    pub hide_in_library: bool,
+    pub columns: Vec<BrowseColumn>,
+}
+
+impl Default for BrowseConfig {
+    fn default() -> Self {
+        Self {
+            default_view: BrowseViewMode::Carousel,
+            default_section: BrowseSection::Trending,
+            hide_in_library: false,
+            columns: BrowseColumn::default_columns(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -96,6 +441,10 @@ pub struct AppConfig {
     pub sort_by: SortField,
     pub sort_order: SortDirection,
     pub adaptive_cover_accent: bool,
+    pub colors: ColorOverrides,
+    pub layout: LayoutConfig,
+    pub library: LibraryConfig,
+    pub browse: BrowseConfig,
 }
 
 impl Default for AppConfig {
@@ -107,32 +456,63 @@ impl Default for AppConfig {
             sort_by: SortField::Updated,
             sort_order: SortField::Updated.default_direction(),
             adaptive_cover_accent: true,
+            colors: ColorOverrides::default(),
+            layout: LayoutConfig::default(),
+            library: LibraryConfig::default(),
+            browse: BrowseConfig::default(),
         }
     }
 }
 
-const fn default_true() -> bool {
-    true
-}
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r##"# anits configuration — changes take effect on startup or via Help (?) -> r (Reload)
 
-#[derive(Debug, Serialize, Deserialize)]
-struct RawConfigFile {
-    ui: Option<RawUiConfig>,
-}
+[ui]
+theme = "anilist"
+# background = "transparent"
+score_format = "auto"
+adaptive_cover_accent = true
 
-#[derive(Debug, Serialize, Deserialize)]
-struct RawUiConfig {
-    theme: Option<String>,
-    background: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    score_format: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sort_by: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sort_order: Option<String>,
-    #[serde(default = "default_true")]
-    adaptive_cover_accent: bool,
-}
+[ui.colors]
+# Optional per-role hex ("#RRGGBB") or "transparent" overrides on top of the active theme:
+# background = "#0f161e"
+# surface = "#18202b"
+# text = "#edf1f5"
+# muted = "#8ba0b2"
+# accent = "#69a6c6"
+# secondary = "#92adc8"
+# success = "#73ba55"
+# warning = "#d2a488"
+# error = "#cc7987"
+# border = "#303c4c"
+
+[layout]
+sidebar = "right"               # right | left | hidden
+sidebar_width = 27              # 18..=40
+details_position = "top"        # top | bottom | hidden
+details_ratio = 44              # % height (25..=65)
+compact_width = 76              # terminal cols below which sidebar collapses to top tabs (40..=160)
+border_style = "rounded"        # rounded | plain | thick | double | none
+
+[library]
+default_media = "anime"         # anime | manga
+default_status = "watching"     # watching | planning | completed | dropped | paused | repeating
+sort_by = "updated"             # updated | title | score | average-score | progress | unwatched
+sort_order = "desc"             # asc | desc
+columns = ["title", "progress", "score", "avg_score", "airing"]
+# Available columns: "title", "list", "progress", "score", "avg_score", "airing", "notes"
+
+# [library.column_widths]
+# progress = 12
+# airing = 16
+# notes = 20
+
+[browse]
+default_view = "carousel"       # carousel | grid | list
+default_section = "trending"    # trending | this_season | next_season | popular | top_rated
+hide_in_library = false
+columns = ["rank", "title", "format", "episodes", "avg_score"]
+# Available columns (in List view): "rank", "title", "format", "episodes", "avg_score", "popularity", "year"
+"##;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthSession {
@@ -223,64 +603,484 @@ pub fn cache_dir() -> Result<PathBuf, ConfigError> {
 }
 
 pub fn load_app_config() -> AppConfig {
+    load_app_config_with_warnings().0
+}
+
+pub fn load_app_config_with_warnings() -> (AppConfig, Vec<String>) {
     let Ok(dir) = config_dir() else {
-        return AppConfig::default();
+        return (AppConfig::default(), Vec::new());
     };
-    load_app_config_from(&dir.join("config.toml"))
+    load_app_config_with_warnings_from(&dir.join("config.toml"))
 }
 
 pub fn load_app_config_from(path: &Path) -> AppConfig {
+    load_app_config_with_warnings_from(path).0
+}
+
+pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String>) {
     if !path.exists() {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let default_toml = format!("[ui]\ntheme = \"{DEFAULT_THEME}\"\n");
-        let _ = fs::write(path, default_toml);
-        return AppConfig::default();
+        let _ = fs::write(path, DEFAULT_CONFIG_TEMPLATE);
+        return (AppConfig::default(), Vec::new());
     }
 
     let Ok(contents) = fs::read_to_string(path) else {
-        return AppConfig::default();
-    };
-    let Ok(parsed) = toml::from_str::<RawConfigFile>(&contents) else {
-        return AppConfig::default();
-    };
-    let Some(ui) = parsed.ui else {
-        return AppConfig::default();
+        return (
+            AppConfig::default(),
+            vec![format!("Could not read config file {}", path.display())],
+        );
     };
 
-    let theme = ui
-        .theme
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| DEFAULT_THEME.to_owned());
-    let background = ui
-        .background
-        .map(|b| b.trim().to_owned())
-        .filter(|b| !b.is_empty());
-    let score_format = ui
-        .score_format
-        .as_deref()
-        .and_then(ScoreFormatPreference::from_config_value)
-        .unwrap_or_default();
-    let sort_by = ui
-        .sort_by
-        .as_deref()
-        .and_then(SortField::from_config_key)
-        .unwrap_or_default();
-    let sort_order = ui
-        .sort_order
-        .as_deref()
-        .and_then(SortDirection::from_config_key)
-        .unwrap_or_else(|| sort_by.default_direction());
+    let root = match toml::from_str::<toml::Table>(&contents) {
+        Ok(tbl) => tbl,
+        Err(err) => {
+            return (
+                AppConfig::default(),
+                vec![format!("Invalid TOML in config.toml: {err}")],
+            );
+        }
+    };
 
-    AppConfig {
-        theme,
-        background,
-        score_format,
-        sort_by,
-        sort_order,
-        adaptive_cover_accent: ui.adaptive_cover_accent,
+    let mut cfg = AppConfig::default();
+    let mut warnings = Vec::new();
+
+    warn_unknown_keys(
+        &root,
+        "",
+        &["ui", "layout", "library", "browse"],
+        &mut warnings,
+    );
+
+    let mut legacy_sort_by = None;
+    let mut legacy_sort_order = None;
+
+    if let Some(ui) = table_section(&root, "ui", &mut warnings) {
+        warn_unknown_keys(
+            ui,
+            "ui",
+            &[
+                "theme",
+                "background",
+                "score_format",
+                "adaptive_cover_accent",
+                "sort_by",
+                "sort_order",
+                "colors",
+            ],
+            &mut warnings,
+        );
+        if let Some(theme) = parse_nonempty_string(ui, "ui", "theme", &mut warnings) {
+            cfg.theme = theme;
+        }
+        if let Some(bg) = parse_nonempty_string(ui, "ui", "background", &mut warnings) {
+            if parse_color(&bg).is_some() {
+                cfg.background = Some(bg);
+            } else {
+                warnings.push(format!("ui.background: invalid color '{bg}'"));
+            }
+        }
+        if let Some(fmt) = parse_enum_key(
+            ui,
+            "ui",
+            "score_format",
+            ScoreFormatPreference::from_config_value,
+            &mut warnings,
+        ) {
+            cfg.score_format = fmt;
+        }
+        if let Some(adaptive) = parse_bool(ui, "ui", "adaptive_cover_accent", &mut warnings) {
+            cfg.adaptive_cover_accent = adaptive;
+        }
+        legacy_sort_by = parse_enum_key(
+            ui,
+            "ui",
+            "sort_by",
+            SortField::from_config_key,
+            &mut warnings,
+        );
+        legacy_sort_order = parse_enum_key(
+            ui,
+            "ui",
+            "sort_order",
+            SortDirection::from_config_key,
+            &mut warnings,
+        );
+        if let Some(colors_tbl) = table_section(ui, "colors", &mut warnings) {
+            parse_color_overrides(colors_tbl, &mut cfg.colors, &mut warnings);
+        }
+    }
+
+    if let Some(layout) = table_section(&root, "layout", &mut warnings) {
+        warn_unknown_keys(
+            layout,
+            "layout",
+            &[
+                "sidebar",
+                "sidebar_width",
+                "details_position",
+                "details_ratio",
+                "compact_width",
+                "border_style",
+            ],
+            &mut warnings,
+        );
+        if let Some(sidebar) = parse_enum_key(
+            layout,
+            "layout",
+            "sidebar",
+            SidebarPlacement::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.layout.sidebar = sidebar;
+        }
+        if let Some(w) = parse_clamped_u16(layout, "layout", "sidebar_width", 18, 40, &mut warnings)
+        {
+            cfg.layout.sidebar_width = w;
+        }
+        if let Some(pos) = parse_enum_key(
+            layout,
+            "layout",
+            "details_position",
+            DetailsPlacement::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.layout.details_position = pos;
+        }
+        if let Some(r) = parse_clamped_u16(layout, "layout", "details_ratio", 25, 65, &mut warnings)
+        {
+            cfg.layout.details_ratio = r;
+        }
+        if let Some(c) =
+            parse_clamped_u16(layout, "layout", "compact_width", 40, 160, &mut warnings)
+        {
+            cfg.layout.compact_width = c;
+        }
+        if let Some(b) = parse_enum_key(
+            layout,
+            "layout",
+            "border_style",
+            BorderStyleConfig::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.layout.border_style = b;
+        }
+    }
+
+    let mut lib_sort_by = None;
+    let mut lib_sort_order = None;
+    if let Some(library) = table_section(&root, "library", &mut warnings) {
+        warn_unknown_keys(
+            library,
+            "library",
+            &[
+                "default_media",
+                "default_status",
+                "sort_by",
+                "sort_order",
+                "columns",
+                "column_widths",
+            ],
+            &mut warnings,
+        );
+        if let Some(mt) = parse_enum_key(
+            library,
+            "library",
+            "default_media",
+            MediaType::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.library.default_media = mt;
+        }
+        if let Some(st) = parse_enum_key(
+            library,
+            "library",
+            "default_status",
+            LibraryStatus::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.library.default_status = st;
+        }
+        lib_sort_by = parse_enum_key(
+            library,
+            "library",
+            "sort_by",
+            SortField::from_config_key,
+            &mut warnings,
+        );
+        lib_sort_order = parse_enum_key(
+            library,
+            "library",
+            "sort_order",
+            SortDirection::from_config_key,
+            &mut warnings,
+        );
+        if let Some(cols) = parse_columns(
+            library,
+            "library",
+            LibraryColumn::Title,
+            LibraryColumn::from_config_key,
+            LibraryColumn::default_columns,
+            &mut warnings,
+        ) {
+            cfg.library.columns = cols;
+        }
+        if let Some(widths_tbl) = table_section(library, "column_widths", &mut warnings) {
+            for (k, val) in widths_tbl {
+                let Some(col) = LibraryColumn::from_config_key(k) else {
+                    warnings.push(format!("library.column_widths: unknown column '{k}'"));
+                    continue;
+                };
+                match val.as_integer().and_then(|n| u16::try_from(n).ok()) {
+                    Some(w) if w > 0 => {
+                        cfg.library.column_widths[col.index()] = Some(w.clamp(3, 40));
+                    }
+                    _ => {
+                        warnings.push(format!(
+                            "library.column_widths.{k}: expected positive integer"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(field) = lib_sort_by.or(legacy_sort_by) {
+        cfg.sort_by = field;
+        cfg.sort_order = lib_sort_order
+            .or(legacy_sort_order)
+            .unwrap_or_else(|| field.default_direction());
+    } else if let Some(order) = lib_sort_order.or(legacy_sort_order) {
+        cfg.sort_order = order;
+    }
+
+    if let Some(browse) = table_section(&root, "browse", &mut warnings) {
+        warn_unknown_keys(
+            browse,
+            "browse",
+            &[
+                "default_view",
+                "default_section",
+                "hide_in_library",
+                "columns",
+            ],
+            &mut warnings,
+        );
+        if let Some(view) = parse_enum_key(
+            browse,
+            "browse",
+            "default_view",
+            BrowseViewMode::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.browse.default_view = view;
+        }
+        if let Some(section) = parse_enum_key(
+            browse,
+            "browse",
+            "default_section",
+            BrowseSection::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.browse.default_section = section;
+        }
+        if let Some(hide) = parse_bool(browse, "browse", "hide_in_library", &mut warnings) {
+            cfg.browse.hide_in_library = hide;
+        }
+        if let Some(cols) = parse_columns(
+            browse,
+            "browse",
+            BrowseColumn::Title,
+            BrowseColumn::from_config_key,
+            BrowseColumn::default_columns,
+            &mut warnings,
+        ) {
+            cfg.browse.columns = cols;
+        }
+    }
+
+    (cfg, warnings)
+}
+
+fn table_section<'a>(
+    parent: &'a toml::Table,
+    key: &str,
+    warnings: &mut Vec<String>,
+) -> Option<&'a toml::Table> {
+    let val = parent.get(key)?;
+    if let Some(tbl) = val.as_table() {
+        Some(tbl)
+    } else {
+        warnings.push(format!("{key}: expected a TOML table"));
+        None
+    }
+}
+
+fn warn_unknown_keys(
+    tbl: &toml::Table,
+    section: &str,
+    allowed: &[&str],
+    warnings: &mut Vec<String>,
+) {
+    for key in tbl.keys() {
+        if !allowed.contains(&key.as_str()) {
+            if section.is_empty() {
+                warnings.push(format!("unknown config section/key '{key}'"));
+            } else {
+                warnings.push(format!("{section}: unknown key '{key}'"));
+            }
+        }
+    }
+}
+
+fn parse_nonempty_string(
+    tbl: &toml::Table,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let val = tbl.get(key)?;
+    let Some(s) = val.as_str() else {
+        warnings.push(format!("{section}.{key}: expected string"));
+        return None;
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn parse_bool(
+    tbl: &toml::Table,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<String>,
+) -> Option<bool> {
+    let val = tbl.get(key)?;
+    match val.as_bool() {
+        Some(b) => Some(b),
+        None => {
+            warnings.push(format!("{section}.{key}: expected boolean"));
+            None
+        }
+    }
+}
+
+fn parse_clamped_u16(
+    tbl: &toml::Table,
+    section: &str,
+    key: &str,
+    min: u16,
+    max: u16,
+    warnings: &mut Vec<String>,
+) -> Option<u16> {
+    let val = tbl.get(key)?;
+    match val.as_integer().and_then(|n| u16::try_from(n).ok()) {
+        Some(v) => Some(v.clamp(min, max)),
+        None => {
+            warnings.push(format!("{section}.{key}: expected positive integer"));
+            None
+        }
+    }
+}
+
+fn parse_enum_key<T>(
+    tbl: &toml::Table,
+    section: &str,
+    key: &str,
+    parse: fn(&str) -> Option<T>,
+    warnings: &mut Vec<String>,
+) -> Option<T> {
+    let val = tbl.get(key)?;
+    let Some(s) = val.as_str() else {
+        warnings.push(format!("{section}.{key}: expected string"));
+        return None;
+    };
+    match parse(s) {
+        Some(parsed) => Some(parsed),
+        None => {
+            warnings.push(format!("{section}.{key}: invalid value '{s}'"));
+            None
+        }
+    }
+}
+
+fn parse_columns<T: Copy + PartialEq>(
+    tbl: &toml::Table,
+    section: &str,
+    title_col: T,
+    parse: fn(&str) -> Option<T>,
+    defaults: fn() -> Vec<T>,
+    warnings: &mut Vec<String>,
+) -> Option<Vec<T>> {
+    let val = tbl.get("columns")?;
+    let Some(arr) = val.as_array() else {
+        warnings.push(format!("{section}.columns: expected array of strings"));
+        return None;
+    };
+    let mut cols = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(raw) = entry.as_str() else {
+            warnings.push(format!("{section}.columns: non-string entry ignored"));
+            continue;
+        };
+        let Some(col) = parse(raw) else {
+            warnings.push(format!("{section}.columns: unknown column '{raw}'"));
+            continue;
+        };
+        if !cols.contains(&col) {
+            cols.push(col);
+        }
+    }
+    if cols.is_empty() {
+        warnings.push(format!(
+            "{section}.columns: empty or invalid list, using defaults"
+        ));
+        return Some(defaults());
+    }
+    if !cols.contains(&title_col) {
+        warnings.push(format!(
+            "{section}.columns: must include \"title\"; prepending it"
+        ));
+        cols.insert(0, title_col);
+    }
+    Some(cols)
+}
+
+fn parse_color_overrides(
+    tbl: &toml::Table,
+    overrides: &mut ColorOverrides,
+    warnings: &mut Vec<String>,
+) {
+    for (key, val) in tbl {
+        let Some(s) = val.as_str() else {
+            warnings.push(format!("ui.colors.{key}: expected color string"));
+            continue;
+        };
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(color) = parse_color(trimmed) else {
+            warnings.push(format!("ui.colors.{key}: invalid color '{trimmed}'"));
+            continue;
+        };
+        match key.as_str() {
+            "background" => overrides.background = Some(color),
+            "surface" => overrides.surface = Some(color),
+            "text" => overrides.text = Some(color),
+            "muted" => overrides.muted = Some(color),
+            "accent" => overrides.accent = Some(color),
+            "secondary" => overrides.secondary = Some(color),
+            "success" => overrides.success = Some(color),
+            "warning" => overrides.warning = Some(color),
+            "error" => overrides.error = Some(color),
+            "border" => overrides.border = Some(color),
+            _ => warnings.push(format!("ui.colors: unknown color role '{key}'")),
+        }
     }
 }
 
@@ -289,22 +1089,149 @@ pub fn save_app_config(cfg: &AppConfig) -> Result<(), ConfigError> {
     save_app_config_to(&dir.join("config.toml"), cfg)
 }
 
-pub fn save_app_config_to(path: &Path, cfg: &AppConfig) -> Result<(), ConfigError> {
-    let raw = RawConfigFile {
-        ui: Some(RawUiConfig {
-            theme: Some(cfg.theme.clone()),
-            background: cfg.background.clone(),
-            score_format: Some(cfg.score_format.config_value().to_owned()),
-            sort_by: Some(cfg.sort_by.config_key().to_owned()),
-            sort_order: Some(cfg.sort_order.config_key().to_owned()),
-            adaptive_cover_accent: cfg.adaptive_cover_accent,
-        }),
+fn ensure_table<'a>(parent: &'a mut Table, key: &str) -> &'a mut Table {
+    if !parent.get(key).is_some_and(Item::is_table) {
+        let mut tbl = Table::new();
+        tbl.set_implicit(false);
+        parent.insert(key, Item::Table(tbl));
+    }
+    let Item::Table(tbl) = &mut parent[key] else {
+        unreachable!("inserted table item above");
     };
-    let toml_text = toml::to_string_pretty(&raw).map_err(|source| ConfigError::Toml {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    atomic_write_file(path, toml_text.as_bytes(), false)
+    tbl.set_implicit(false);
+    tbl
+}
+
+fn format_color_value(color: Color) -> Option<String> {
+    match color {
+        Color::Reset => Some("transparent".to_owned()),
+        Color::Rgb(r, g, b) => Some(format!("#{r:02x}{g:02x}{b:02x}")),
+        _ => None,
+    }
+}
+
+fn build_fresh_config_document(cfg: &AppConfig) -> DocumentMut {
+    let mut doc = DocumentMut::new();
+    let root = doc.as_table_mut();
+
+    {
+        let ui = ensure_table(root, "ui");
+        ui["theme"] = value(cfg.theme.as_str());
+        if let Some(bg) = &cfg.background {
+            ui["background"] = value(bg.as_str());
+        }
+        ui["score_format"] = value(cfg.score_format.config_value());
+        ui["adaptive_cover_accent"] = value(cfg.adaptive_cover_accent);
+
+        if !cfg.colors.is_empty() {
+            let colors = ensure_table(ui, "colors");
+            let pairs = [
+                ("background", cfg.colors.background),
+                ("surface", cfg.colors.surface),
+                ("text", cfg.colors.text),
+                ("muted", cfg.colors.muted),
+                ("accent", cfg.colors.accent),
+                ("secondary", cfg.colors.secondary),
+                ("success", cfg.colors.success),
+                ("warning", cfg.colors.warning),
+                ("error", cfg.colors.error),
+                ("border", cfg.colors.border),
+            ];
+            for (name, opt_color) in pairs {
+                if let Some(c) = opt_color.and_then(format_color_value) {
+                    colors[name] = value(c);
+                }
+            }
+        }
+    }
+
+    {
+        let layout = ensure_table(root, "layout");
+        layout["sidebar"] = value(cfg.layout.sidebar.config_key());
+        layout["sidebar_width"] = value(i64::from(cfg.layout.sidebar_width));
+        layout["details_position"] = value(cfg.layout.details_position.config_key());
+        layout["details_ratio"] = value(i64::from(cfg.layout.details_ratio));
+        layout["compact_width"] = value(i64::from(cfg.layout.compact_width));
+        layout["border_style"] = value(cfg.layout.border_style.config_key());
+    }
+
+    {
+        let library = ensure_table(root, "library");
+        library["default_media"] = value(cfg.library.default_media.config_key());
+        library["default_status"] = value(cfg.library.default_status.config_key());
+        library["sort_by"] = value(cfg.sort_by.config_key());
+        library["sort_order"] = value(cfg.sort_order.config_key());
+
+        let mut cols_arr = Array::new();
+        for &col in &cfg.library.columns {
+            cols_arr.push(col.config_key());
+        }
+        library["columns"] = Item::Value(cols_arr.into());
+
+        let has_widths = cfg.library.column_widths.iter().any(Option::is_some);
+        if has_widths {
+            let widths = ensure_table(library, "column_widths");
+            for col in [
+                LibraryColumn::Title,
+                LibraryColumn::List,
+                LibraryColumn::Progress,
+                LibraryColumn::Score,
+                LibraryColumn::AvgScore,
+                LibraryColumn::Airing,
+                LibraryColumn::Notes,
+            ] {
+                if let Some(w) = cfg.library.column_widths[col.index()] {
+                    widths[col.config_key()] = value(i64::from(w));
+                }
+            }
+        }
+    }
+
+    {
+        let browse = ensure_table(root, "browse");
+        browse["default_view"] = value(cfg.browse.default_view.config_key());
+        browse["default_section"] = value(cfg.browse.default_section.config_key());
+        browse["hide_in_library"] = value(cfg.browse.hide_in_library);
+
+        let mut cols_arr = Array::new();
+        for &col in &cfg.browse.columns {
+            cols_arr.push(col.config_key());
+        }
+        browse["columns"] = Item::Value(cols_arr.into());
+    }
+
+    doc
+}
+
+pub fn save_app_config_to(path: &Path, cfg: &AppConfig) -> Result<(), ConfigError> {
+    let doc = if let Ok(contents) = fs::read_to_string(path)
+        && let Ok(mut existing) = contents.parse::<DocumentMut>()
+    {
+        let root = existing.as_table_mut();
+        {
+            let ui = ensure_table(root, "ui");
+            ui["theme"] = value(cfg.theme.as_str());
+            if let Some(bg) = &cfg.background {
+                ui["background"] = value(bg.as_str());
+            } else {
+                ui.remove("background");
+            }
+            ui["score_format"] = value(cfg.score_format.config_value());
+            ui["adaptive_cover_accent"] = value(cfg.adaptive_cover_accent);
+            ui.remove("sort_by");
+            ui.remove("sort_order");
+        }
+        {
+            let library = ensure_table(root, "library");
+            library["sort_by"] = value(cfg.sort_by.config_key());
+            library["sort_order"] = value(cfg.sort_order.config_key());
+        }
+        existing
+    } else {
+        build_fresh_config_document(cfg)
+    };
+
+    atomic_write_file(path, doc.to_string().as_bytes(), false)
 }
 
 pub fn load_auth_session() -> Result<AuthSession, ConfigError> {
@@ -447,6 +1374,7 @@ impl ThemePalette {
         if let Some(bg) = cfg.background.as_deref().and_then(parse_color) {
             palette.background = bg;
         }
+        cfg.colors.apply_to(&mut palette);
         palette
     }
 
@@ -767,6 +1695,7 @@ mod tests {
             sort_by: SortField::Title,
             sort_order: SortDirection::Asc,
             adaptive_cover_accent: false,
+            ..AppConfig::default()
         };
         save_app_config_to(&path, &cfg).unwrap();
 
@@ -997,5 +1926,158 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn default_config_template_parses_to_default_with_zero_warnings() {
+        let dir = unique_temp_dir("template_defaults");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, DEFAULT_CONFIG_TEMPLATE).unwrap();
+
+        let (cfg, warnings) = load_app_config_with_warnings_from(&path);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(cfg, AppConfig::default());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn comment_preserving_save_updates_mutable_keys_without_clobbering_declarative_sections() {
+        let dir = unique_temp_dir("comment_preserve");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let original = r##"# My personal anits config
+[ui]
+theme = "anilist"
+# keep this comment!
+score_format = "auto"
+adaptive_cover_accent = true
+sort_by = "title" # legacy key should migrate to [library]
+
+[ui.colors]
+accent = "#89b4fa" # custom accent stays intact
+
+[layout]
+sidebar = "left"
+sidebar_width = 30
+details_position = "bottom"
+details_ratio = 40
+compact_width = 80
+border_style = "thick"
+
+[library]
+default_media = "manga"
+default_status = "planning"
+columns = ["title", "score", "progress", "notes"]
+
+[library.column_widths]
+notes = 22
+
+[browse]
+default_view = "list"
+default_section = "popular"
+hide_in_library = true
+columns = ["title", "popularity", "year"]
+"##;
+        fs::write(&path, original).unwrap();
+
+        let (mut cfg, warnings) = load_app_config_with_warnings_from(&path);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(cfg.sort_by, SortField::Title);
+        assert_eq!(cfg.layout.sidebar, SidebarPlacement::Left);
+        assert_eq!(cfg.library.default_media, MediaType::Manga);
+
+        cfg.theme = "tokyo-night".to_owned();
+        cfg.score_format = ScoreFormatPreference::Override(ScoreFormat::Point100);
+        cfg.adaptive_cover_accent = false;
+        cfg.sort_by = SortField::Score;
+        cfg.sort_order = SortDirection::Desc;
+        save_app_config_to(&path, &cfg).unwrap();
+
+        let saved_text = fs::read_to_string(&path).unwrap();
+        assert!(saved_text.contains("# My personal anits config"));
+        assert!(saved_text.contains("# keep this comment!"));
+        assert!(saved_text.contains("# custom accent stays intact"));
+        assert!(saved_text.contains("sidebar = \"left\""));
+        assert!(saved_text.contains("columns = [\"title\", \"score\", \"progress\", \"notes\"]"));
+
+        let (reloaded, reload_warnings) = load_app_config_with_warnings_from(&path);
+        assert!(
+            reload_warnings.is_empty(),
+            "unexpected reload warnings: {reload_warnings:?}"
+        );
+        assert_eq!(reloaded, cfg);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tolerant_per_field_parsing_reports_warnings_and_preserves_valid_fields() {
+        let dir = unique_temp_dir("tolerant_parse");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(
+            &path,
+            r##"
+unknown_top = true
+
+[ui]
+theme = "nord"
+background = "not-a-color"
+adaptive_cover_accent = "yes"
+
+[ui.colors]
+accent = "#aabbcc"
+border = "badcolor"
+
+[layout]
+sidebar = "middle"
+sidebar_width = 999
+details_ratio = 5
+compact_width = 200
+border_style = "double"
+
+[library]
+columns = ["progress", "bogus_col", "notes"]
+
+[library.column_widths]
+notes = 100
+badcol = 12
+"##,
+        )
+        .unwrap();
+
+        let (cfg, warnings) = load_app_config_with_warnings_from(&path);
+        assert!(!warnings.is_empty());
+        // Valid fields survive despite invalid peers.
+        assert_eq!(cfg.theme, "nord");
+        assert!(cfg.background.is_none());
+        assert!(cfg.adaptive_cover_accent);
+        assert_eq!(cfg.colors.accent, Some(Color::Rgb(0xaa, 0xbb, 0xcc)));
+        assert!(cfg.colors.border.is_none());
+        assert_eq!(cfg.layout.sidebar, SidebarPlacement::Right);
+        assert_eq!(cfg.layout.sidebar_width, 40); // clamped
+        assert_eq!(cfg.layout.details_ratio, 25); // clamped
+        assert_eq!(cfg.layout.compact_width, 160); // clamped
+        assert_eq!(cfg.layout.border_style, BorderStyleConfig::Double);
+        // Title was auto-prepended and invalid column skipped.
+        assert_eq!(
+            cfg.library.columns,
+            vec![
+                LibraryColumn::Title,
+                LibraryColumn::Progress,
+                LibraryColumn::Notes
+            ]
+        );
+        assert_eq!(
+            cfg.library.column_widths[LibraryColumn::Notes.index()],
+            Some(40)
+        );
+
+        let palette = ThemePalette::from_config(&cfg);
+        assert_eq!(palette.accent, Color::Rgb(0xaa, 0xbb, 0xcc));
+
+        let _ = fs::remove_dir_all(dir);
     }
 }

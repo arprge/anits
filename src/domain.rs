@@ -151,6 +151,23 @@ impl MediaType {
             Self::Manga => "ch",
         }
     }
+
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Anime => "anime",
+            Self::Manga => "manga",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "anime" => Some(Self::Anime),
+            "manga" => Some(Self::Manga),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for MediaType {
@@ -238,6 +255,31 @@ impl LibraryStatus {
     #[must_use]
     pub const fn label(self) -> &'static str {
         self.label_for(MediaType::Anime)
+    }
+
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Watching => "watching",
+            Self::Planning => "planning",
+            Self::Completed => "completed",
+            Self::Dropped => "dropped",
+            Self::Paused => "paused",
+            Self::Repeating => "repeating",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "watching" | "current" | "reading" => Some(Self::Watching),
+            "planning" | "plan" => Some(Self::Planning),
+            "completed" | "complete" => Some(Self::Completed),
+            "dropped" => Some(Self::Dropped),
+            "paused" | "hold" | "on-hold" | "on_hold" => Some(Self::Paused),
+            "repeating" | "rewatching" | "rereading" => Some(Self::Repeating),
+            _ => None,
+        }
     }
 }
 
@@ -1437,6 +1479,29 @@ impl BrowseSection {
     pub const fn supports_season_step(self) -> bool {
         matches!(self, Self::ThisSeason | Self::NextSeason)
     }
+
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Trending => "trending",
+            Self::ThisSeason => "this_season",
+            Self::NextSeason => "next_season",
+            Self::Popular => "popular",
+            Self::TopRated => "top_rated",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "trending" => Some(Self::Trending),
+            "this_season" | "this-season" | "season" => Some(Self::ThisSeason),
+            "next_season" | "next-season" => Some(Self::NextSeason),
+            "popular" => Some(Self::Popular),
+            "top_rated" | "top-rated" | "top" => Some(Self::TopRated),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Archive, RkyvSerialize, RkyvDeserialize)]
@@ -1485,6 +1550,25 @@ impl BrowseViewMode {
             Self::Carousel => "Carousel",
             Self::Grid => "Grid",
             Self::List => "List",
+        }
+    }
+
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Carousel => "carousel",
+            Self::Grid => "grid",
+            Self::List => "list",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "carousel" => Some(Self::Carousel),
+            "grid" => Some(Self::Grid),
+            "list" => Some(Self::List),
+            _ => None,
         }
     }
 }
