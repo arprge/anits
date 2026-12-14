@@ -2548,3 +2548,71 @@ fn intuitive_shortcuts_and_nvim_half_page_scroll_work_across_library_browse_and_
     state.handle_key(key(KeyCode::Char('b')));
     assert_eq!(state.page, AppPage::Library);
 }
+
+#[test]
+fn declarative_config_startup_defaults_focus_skipping_and_live_reload() {
+    use crate::config::{AppConfig, DetailsPlacement, SidebarPlacement};
+
+    let mut cfg = AppConfig::default();
+    cfg.library.default_media = MediaType::Manga;
+    cfg.library.default_status = LibraryStatus::Planning;
+    cfg.browse.default_view = BrowseViewMode::List;
+    cfg.browse.default_section = BrowseSection::ThisSeason;
+    cfg.browse.hide_in_library = true;
+    cfg.layout.sidebar = SidebarPlacement::Hidden;
+    cfg.layout.details_position = DetailsPlacement::Hidden;
+
+    let auth = AuthSession {
+        access_token: Some("tok".to_owned()),
+        client_id: None,
+        username: Some("nkaet".to_owned()),
+    };
+    let mut state = AppState::from_config(cfg, auth);
+    assert_eq!(state.media_type, MediaType::Manga);
+    assert_eq!(state.active_status, LibraryStatus::Planning);
+    assert_eq!(state.sidebar_index, LibraryStatus::Planning.index());
+    assert_eq!(state.seasonals.media_type, MediaType::Manga);
+    assert_eq!(state.seasonals.view_mode, BrowseViewMode::List);
+    // Manga does not support seasonal sections, so ThisSeason normalizes to Trending.
+    assert_eq!(state.seasonals.section, BrowseSection::Trending);
+    assert!(state.seasonals.hide_in_library);
+
+    // Both Sidebar and Details are hidden -> Tab / h / l / Enter stay on Table.
+    assert_eq!(state.focus, FocusPane::Table);
+    state.handle_key(key(KeyCode::Tab));
+    assert_eq!(state.focus, FocusPane::Table);
+    state.handle_key(key(KeyCode::Char('h')));
+    assert_eq!(state.focus, FocusPane::Table);
+    state.handle_key(key(KeyCode::Enter));
+    assert_eq!(state.focus, FocusPane::Table);
+
+    // Help modal 'r' triggers ConfigReloaded command and updates palette + toast.
+    state.handle_key(key(KeyCode::Char('?')));
+    assert_eq!(state.modal, ActiveModal::Help);
+    let reload_cmds = state.handle_key(key(KeyCode::Char('r')));
+    assert_eq!(reload_cmds, vec![AppCommand::ReloadConfig]);
+
+    let reloaded_cfg = AppConfig {
+        theme: "nord".to_owned(),
+        ..AppConfig::default()
+    };
+    state.apply_event(AppEvent::ConfigReloaded {
+        config: reloaded_cfg,
+        warnings: Vec::new(),
+    });
+    assert_eq!(state.theme_name(), "nord");
+    assert_eq!(state.palette, ThemePalette::from_name("nord"));
+    assert_eq!(
+        state.active_toast().map(|t| (t.message.as_str(), t.level)),
+        Some(("Reloaded config.toml", ToastLevel::Success))
+    );
+
+    // Reloading with warnings shows a Warning toast.
+    state.apply_event(AppEvent::ConfigReloaded {
+        config: AppConfig::default(),
+        warnings: vec!["ui.background: invalid color 'nope'".to_owned()],
+    });
+    let toast = state.active_toast().expect("warning toast");
+    assert_eq!(toast.level, ToastLevel::Warning);
+    assert!(toast.message.contains("invalid color"));
+}

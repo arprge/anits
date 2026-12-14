@@ -522,6 +522,9 @@ impl AppState {
                                 self.toggle_adaptive_cover_accent(),
                             );
                         }
+                        if rect_contains(self.layout.help_reload_row, col, row) {
+                            return MouseOutcome::with_commands(vec![AppCommand::ReloadConfig]);
+                        }
                         MouseOutcome::ignored()
                     }
                     ActiveModal::StatusPicker { .. } => {
@@ -697,11 +700,11 @@ impl AppState {
         if has_ctrl {
             return match key.code {
                 KeyCode::Char('n') => {
-                    self.focus = self.focus.next();
+                    self.focus = self.next_visible_focus(true);
                     Vec::new()
                 }
                 KeyCode::Char('p') => {
-                    self.focus = self.focus.prev();
+                    self.focus = self.next_visible_focus(false);
                     Vec::new()
                 }
                 KeyCode::Char('a') => {
@@ -762,19 +765,19 @@ impl AppState {
                 return Vec::new();
             }
             KeyCode::Tab => {
-                self.focus = self.focus.next();
+                self.focus = self.next_visible_focus(true);
                 return Vec::new();
             }
             KeyCode::BackTab => {
-                self.focus = self.focus.prev();
+                self.focus = self.next_visible_focus(false);
                 return Vec::new();
             }
             KeyCode::Char('h') | KeyCode::Left => {
-                self.focus = self.focus.next();
+                self.focus = self.next_visible_focus(true);
                 return Vec::new();
             }
             KeyCode::Char('l') | KeyCode::Right => {
-                self.focus = self.focus.prev();
+                self.focus = self.next_visible_focus(false);
                 return Vec::new();
             }
             KeyCode::Char(c @ '1'..='6') => {
@@ -999,7 +1002,7 @@ impl AppState {
                     Vec::new()
                 }
                 KeyCode::Enter => {
-                    if self.selected_item().is_some() {
+                    if self.selected_item().is_some() && self.is_pane_visible(FocusPane::Details) {
                         self.focus = FocusPane::Details;
                     }
                     Vec::new()
@@ -1185,6 +1188,7 @@ impl AppState {
                 KeyCode::Char('t') => self.cycle_theme(),
                 KeyCode::Char('s') => self.cycle_score_format(),
                 KeyCode::Char('c') => self.toggle_adaptive_cover_accent(),
+                KeyCode::Char('r') => vec![AppCommand::ReloadConfig],
                 _ => Vec::new(),
             },
             ActiveModal::StatusPicker { selected } => match key.code {
@@ -1339,6 +1343,21 @@ impl AppState {
         };
         self.set_toast(msg, ToastLevel::Success);
         vec![AppCommand::SaveAppConfig(self.app_config.clone())]
+    }
+
+    fn next_visible_focus(&self, forward: bool) -> FocusPane {
+        let mut candidate = self.focus;
+        for _ in 0..3 {
+            candidate = if forward {
+                candidate.next()
+            } else {
+                candidate.prev()
+            };
+            if self.is_pane_visible(candidate) {
+                return candidate;
+            }
+        }
+        FocusPane::Table
     }
 
     fn toggle_adaptive_cover_accent(&mut self) -> Vec<AppCommand> {
@@ -1569,9 +1588,9 @@ impl AppState {
         self.visible_rows.clear();
         self.visible_title_highlights.clear();
         self.invalidate_overview();
-        self.active_status = LibraryStatus::Watching;
+        self.active_status = self.app_config.library.default_status;
         self.focus = FocusPane::Table;
-        self.sidebar_index = 0;
+        self.sidebar_index = self.active_status.index();
         self.table_selected = 0;
         self.table_offset = 0;
         self.filter_query.clear();
@@ -1581,8 +1600,9 @@ impl AppState {
         self.modal = ActiveModal::None;
         self.notes_input.clear();
         let (cur_season, cur_year) = AnimeSeason::current_from_unix(current_unix_secs());
-        self.seasonals.reset_for_session(cur_season, cur_year);
-        self.search_add.reset_for_session(MediaType::Anime);
+        self.seasonals
+            .reset_for_session(cur_season, cur_year, &self.app_config);
+        self.search_add.reset_for_session(self.media_type);
         self.api_score_format = None;
         self.syncing = false;
         self.toast = None;
@@ -1628,8 +1648,9 @@ impl AppState {
         self.modal = ActiveModal::None;
         self.notes_input.clear();
         let (cur_season, cur_year) = AnimeSeason::current_from_unix(current_unix_secs());
-        self.seasonals.reset_for_session(cur_season, cur_year);
-        self.search_add.reset_for_session(MediaType::Anime);
+        self.seasonals
+            .reset_for_session(cur_season, cur_year, &self.app_config);
+        self.search_add.reset_for_session(self.media_type);
         self.api_score_format = None;
         self.filter_query.clear();
         self.filter_active = false;

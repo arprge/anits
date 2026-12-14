@@ -10,7 +10,8 @@ use ratatui::layout::Rect;
 use crate::api::RateLimitInfo;
 use crate::cache::{CoverCache, CoverLoaded};
 use crate::config::{
-    AppConfig, AuthSession, DEFAULT_CLIENT_ID, ScoreFormatPreference, ThemePalette, oauth_url,
+    AppConfig, AuthSession, DEFAULT_CLIENT_ID, DetailsPlacement, ScoreFormatPreference,
+    SidebarPlacement, ThemePalette, oauth_url,
 };
 use crate::current_unix_secs;
 use crate::domain::{
@@ -27,7 +28,7 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 
-pub use runtime::{SyncCrosstermBackend, run_app};
+pub use runtime::{SyncCrosstermBackend, run_app, run_app_with_warnings};
 
 const PROGRESS_DEBOUNCE: Duration = Duration::from_millis(340);
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(450);
@@ -145,12 +146,27 @@ pub struct SeasonalsState {
     pub visible_title_highlights: Vec<Vec<u32>>,
 }
 
+fn normalize_browse_section(media_type: MediaType, section: BrowseSection) -> BrowseSection {
+    if media_type == MediaType::Manga && !BrowseSection::MANGA_SECTIONS.contains(&section) {
+        BrowseSection::Trending
+    } else {
+        section
+    }
+}
+
 impl SeasonalsState {
     #[must_use]
     pub fn new(season: AnimeSeason, year: i32) -> Self {
+        Self::from_config(season, year, &AppConfig::default())
+    }
+
+    #[must_use]
+    pub(crate) fn from_config(season: AnimeSeason, year: i32, cfg: &AppConfig) -> Self {
+        let media_type = cfg.library.default_media;
+        let section = normalize_browse_section(media_type, cfg.browse.default_section);
         Self {
-            media_type: MediaType::Anime,
-            section: BrowseSection::Trending,
+            media_type,
+            section,
             focus: FocusPane::Table,
             season,
             year,
@@ -166,9 +182,9 @@ impl SeasonalsState {
             description_scroll: 0,
             filter_query: String::new(),
             filter_active: false,
-            hide_in_library: false,
+            hide_in_library: cfg.browse.hide_in_library,
             sort: BrowseSort::Default,
-            view_mode: BrowseViewMode::Carousel,
+            view_mode: cfg.browse.default_view,
             grid_cols: 4,
             grid_visible_rows: 2,
             visible_indices: Vec::new(),
@@ -247,9 +263,9 @@ impl SeasonalsState {
         self.current_items().get(idx)
     }
 
-    fn reset_for_session(&mut self, season: AnimeSeason, year: i32) {
-        self.media_type = MediaType::Anime;
-        self.section = BrowseSection::Trending;
+    fn reset_for_session(&mut self, season: AnimeSeason, year: i32, cfg: &AppConfig) {
+        self.media_type = cfg.library.default_media;
+        self.section = normalize_browse_section(self.media_type, cfg.browse.default_section);
         self.focus = FocusPane::Table;
         self.season = season;
         self.year = year;
@@ -265,9 +281,9 @@ impl SeasonalsState {
         self.description_scroll = 0;
         self.filter_query.clear();
         self.filter_active = false;
-        self.hide_in_library = false;
+        self.hide_in_library = cfg.browse.hide_in_library;
         self.sort = BrowseSort::Default;
-        self.view_mode = BrowseViewMode::Carousel;
+        self.view_mode = cfg.browse.default_view;
         self.visible_indices.clear();
         self.visible_title_highlights.clear();
     }
@@ -555,6 +571,7 @@ pub enum AppCommand {
     RemoveSnapshot(String),
     SaveAuthSession(AuthSession),
     SaveAppConfig(AppConfig),
+    ReloadConfig,
     OpenUrl(String),
     CopyUrl(String),
     Quit,
@@ -661,6 +678,10 @@ pub enum AppEvent {
         message: String,
         level: ToastLevel,
     },
+    ConfigReloaded {
+        config: AppConfig,
+        warnings: Vec<String>,
+    },
     CoverLoaded(CoverLoaded),
     Tick,
 }
@@ -690,6 +711,7 @@ pub struct LayoutRegions {
     pub help_theme_row: Rect,
     pub help_rating_row: Rect,
     pub help_accent_row: Rect,
+    pub help_reload_row: Rect,
     pub auth_client_id: Rect,
     pub auth_open_url: Rect,
     pub auth_token: Rect,
@@ -827,18 +849,22 @@ impl AppState {
         let score_format_pref = app_config.score_format;
         let sort_field = app_config.sort_by;
         let sort_direction = app_config.sort_order;
+        let default_media = app_config.library.default_media;
+        let default_status = app_config.library.default_status;
         let (current_season, current_year) = AnimeSeason::current_from_unix(current_unix_secs());
+        let seasonals = SeasonalsState::from_config(current_season, current_year, &app_config);
+        let search_add = SearchAddState::new(default_media);
 
         Self {
             screen,
             page: AppPage::Library,
             palette,
-            media_type: MediaType::Anime,
+            media_type: default_media,
             username,
             library: LibraryCollection::default(),
-            active_status: LibraryStatus::Watching,
+            active_status: default_status,
             focus: FocusPane::Table,
-            sidebar_index: 0,
+            sidebar_index: default_status.index(),
             table_selected: 0,
             table_offset: 0,
             filter_query: String::new(),
@@ -848,8 +874,8 @@ impl AppState {
             sort_direction,
             description_scroll: 0,
             modal: ActiveModal::None,
-            seasonals: SeasonalsState::new(current_season, current_year),
-            search_add: SearchAddState::new(MediaType::Anime),
+            seasonals,
+            search_add,
             score_format_pref,
             api_score_format: None,
             rating_input: String::new(),
@@ -896,6 +922,28 @@ impl AppState {
     #[must_use]
     pub const fn config(&self) -> &AppConfig {
         &self.app_config
+    }
+
+    pub(crate) fn is_pane_visible(&self, pane: FocusPane) -> bool {
+        match pane {
+            FocusPane::Table => true,
+            FocusPane::Sidebar => self.app_config.layout.sidebar != SidebarPlacement::Hidden,
+            FocusPane::Details => {
+                self.app_config.layout.details_position != DetailsPlacement::Hidden
+            }
+        }
+    }
+
+    pub fn apply_startup_config_warnings(&mut self, warnings: &[String]) {
+        if warnings.is_empty() || matches!(self.screen, Screen::Auth(_)) {
+            return;
+        }
+        let msg = if warnings.len() == 1 {
+            format!("config.toml: {}", warnings[0])
+        } else {
+            format!("config.toml ({} warnings): {}", warnings.len(), warnings[0])
+        };
+        self.set_toast(msg, ToastLevel::Warning);
     }
 
     #[must_use]
@@ -1200,15 +1248,15 @@ impl AppState {
                 self.screen = Screen::Library;
                 self.page = AppPage::Library;
                 self.focus = FocusPane::Table;
-                self.active_status = LibraryStatus::Watching;
-                self.sidebar_index = 0;
+                self.active_status = self.app_config.library.default_status;
+                self.sidebar_index = self.active_status.index();
                 self.table_selected = 0;
                 self.table_offset = 0;
                 self.filter_query.clear();
                 self.filter_active = false;
                 self.filter_scope = FilterScope::CurrentList;
                 self.description_scroll = 0;
-                self.media_type = MediaType::Anime;
+                self.media_type = self.app_config.library.default_media;
                 self.inactive_library = None;
                 self.media_loaded = [false, false];
                 self.recently_added_unloaded.clear();
@@ -1216,15 +1264,16 @@ impl AppState {
                 self.modal = ActiveModal::None;
                 self.notes_input.clear();
                 let (cur_season, cur_year) = AnimeSeason::current_from_unix(current_unix_secs());
-                self.seasonals.reset_for_session(cur_season, cur_year);
-                self.search_add.reset_for_session(MediaType::Anime);
+                self.seasonals
+                    .reset_for_session(cur_season, cur_year, &self.app_config);
+                self.search_add.reset_for_session(self.media_type);
                 self.api_score_format = None;
                 self.syncing = true;
                 self.set_toast(format!("Signed in as {username}"), ToastLevel::Success);
 
                 vec![
                     AppCommand::SaveAuthSession(self.auth_session.clone()),
-                    AppCommand::FetchLibrary(MediaType::Anime),
+                    AppCommand::FetchLibrary(self.media_type),
                 ]
             }
             AppEvent::AuthFailed { error, rate_limit } => {
@@ -1726,6 +1775,44 @@ impl AppState {
                     self.set_toast(message, level);
                 }
                 Vec::new()
+            }
+            AppEvent::ConfigReloaded { config, warnings } => {
+                let prev_sort = (self.sort_field, self.sort_direction);
+                self.app_config = config;
+                self.palette = ThemePalette::from_config(&self.app_config);
+                self.score_format_pref = self.app_config.score_format;
+                self.sort_field = self.app_config.sort_by;
+                self.sort_direction = self.app_config.sort_order;
+                if !self.is_pane_visible(self.focus) {
+                    self.focus = FocusPane::Table;
+                }
+                if self.app_config.layout.sidebar == SidebarPlacement::Hidden
+                    && self.seasonals.focus == FocusPane::Sidebar
+                {
+                    self.seasonals.focus = FocusPane::Table;
+                }
+
+                let mut cmds = Vec::new();
+                if (self.sort_field, self.sort_direction) != prev_sort {
+                    let prev_selected_id = self.selected_item().map(|item| item.id);
+                    self.rebuild_visible_rows();
+                    if let Some(prev_id) = prev_selected_id {
+                        self.select_media_id_if_visible(prev_id);
+                    }
+                    cmds.extend(self.ensure_covers_commands());
+                }
+
+                if warnings.is_empty() {
+                    self.set_toast("Reloaded config.toml".to_owned(), ToastLevel::Success);
+                } else {
+                    let msg = if warnings.len() == 1 {
+                        format!("Reloaded with warning: {}", warnings[0])
+                    } else {
+                        format!("Reloaded ({} warnings): {}", warnings.len(), warnings[0])
+                    };
+                    self.set_toast(msg, ToastLevel::Warning);
+                }
+                cmds
             }
             AppEvent::CoverLoaded(loaded) => {
                 match loaded.result {

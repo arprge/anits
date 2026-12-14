@@ -20,7 +20,10 @@ use crate::cache::{
     peek_snapshot_freshness_for, prune_cover_cache, remove_library_snapshot,
     save_library_snapshot_for,
 };
-use crate::config::{AppConfig, AuthSession, cache_dir, save_app_config, save_auth_session};
+use crate::config::{
+    AppConfig, AuthSession, cache_dir, load_app_config_with_warnings, save_app_config,
+    save_auth_session,
+};
 use crate::current_unix_secs;
 use crate::domain::{LibraryCollection, LibraryStatus, MediaId, MediaType, ScoreUpdate};
 
@@ -237,7 +240,19 @@ pub async fn run_app<B: Backend>(
     client: AnilistClient,
     picker: Picker,
 ) -> anyhow::Result<()> {
+    run_app_with_warnings(terminal, app_config, Vec::new(), auth, client, picker).await
+}
+
+pub async fn run_app_with_warnings<B: Backend>(
+    terminal: &mut Terminal<B>,
+    app_config: AppConfig,
+    startup_warnings: Vec<String>,
+    auth: AuthSession,
+    client: AnilistClient,
+    picker: Picker,
+) -> anyhow::Result<()> {
     let mut state = AppState::from_config(app_config, auth.clone());
+    state.apply_startup_config_warnings(&startup_warnings);
 
     let resolved_cache_dir = cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("anits"));
     let cover_loader = CoverLoader::with_shared_http(
@@ -365,9 +380,10 @@ pub async fn run_app<B: Backend>(
     {
         let snap_dir = resolved_cache_dir;
         let snap_epoch = state.session_epoch;
+        let initial_media = state.media_type;
         let mut snapshot_is_fresh = false;
         if let Ok(Some(snapshot)) = tokio::task::spawn_blocking(move || {
-            load_library_snapshot_for(&snap_dir, &username, MediaType::Anime)
+            load_library_snapshot_for(&snap_dir, &username, initial_media)
         })
         .await
         {
@@ -375,7 +391,7 @@ pub async fn run_app<B: Backend>(
                 is_snapshot_fresh(snapshot.saved_at_unix, crate::current_unix_secs());
             let snap_cmds = state.apply_event(AppEvent::SnapshotLoaded {
                 epoch: snap_epoch,
-                media_type: MediaType::Anime,
+                media_type: initial_media,
                 library: snapshot.library,
             });
             execute_commands(&mut state, &mut ctx, snap_cmds);
@@ -385,7 +401,7 @@ pub async fn run_app<B: Backend>(
             execute_commands(
                 &mut state,
                 &mut ctx,
-                vec![AppCommand::FetchLibrary(MediaType::Anime)],
+                vec![AppCommand::FetchLibrary(initial_media)],
             );
         }
     }
@@ -1091,6 +1107,13 @@ fn execute_commands(
                 if let Some(tx) = ctx.persist_tx.as_ref() {
                     let _ = tx.send(PersistOp::SaveAppConfig(cfg));
                 }
+            }
+            AppCommand::ReloadConfig => {
+                let app_tx = ctx.app_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (config, warnings) = load_app_config_with_warnings();
+                    let _ = app_tx.send(AppEvent::ConfigReloaded { config, warnings });
+                });
             }
             AppCommand::OpenUrl(url) => {
                 let app_tx = ctx.app_tx.clone();

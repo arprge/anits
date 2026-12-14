@@ -16,9 +16,9 @@ pub mod ui;
 pub use api::AnilistClient;
 pub use app::{
     ActiveModal, AppCommand, AppEvent, AppPage, AppState, FilterScope, FocusPane, LayoutRegions,
-    PasteOutcome, Screen, SyncCrosstermBackend, run_app,
+    PasteOutcome, Screen, SyncCrosstermBackend, run_app, run_app_with_warnings,
 };
-pub use config::{load_app_config, load_auth_session};
+pub use config::{load_app_config, load_app_config_with_warnings, load_auth_session};
 pub use domain::{
     AnimeSeason, BrowseBundle, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia, MediaType,
 };

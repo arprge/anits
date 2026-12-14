@@ -15,7 +15,10 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui_image::picker::Picker;
 
-use anits::{AnilistClient, SyncCrosstermBackend, load_app_config, load_auth_session, run_app};
+use anits::{
+    AnilistClient, SyncCrosstermBackend, load_app_config_with_warnings, load_auth_session,
+    run_app_with_warnings,
+};
 
 fn restore_terminal() {
     let mut stdout = io::stdout();
@@ -40,7 +43,7 @@ impl Drop for TerminalGuard {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let app_config = load_app_config();
+    let (app_config, config_warnings) = load_app_config_with_warnings();
     let auth = load_auth_session()?;
     let client = AnilistClient::new()?;
 
@@ -69,7 +72,15 @@ async fn main() -> Result<()> {
         EnableBracketedPaste
     )?;
 
-    let run_result = run_app(&mut terminal, app_config, auth, client, picker).await;
+    let run_result = run_app_with_warnings(
+        &mut terminal,
+        app_config,
+        config_warnings,
+        auth,
+        client,
+        picker,
+    )
+    .await;
 
     drop(_guard);
     run_result
