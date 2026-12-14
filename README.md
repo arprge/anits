@@ -57,7 +57,7 @@ cargo install --path . --locked
 
 ## Keybindings
 
-Navigation follows Vim motions — `j`/`k` or arrows to move, `h`/`l` or `Tab` between panes, `Ctrl+D`/`Ctrl+U` to scroll half a page, `g`/`G` for top/bottom. Everything else is shown where you need it: hints in the footer and modal footers, and `?` (or `,`) opens Help & Settings.
+Navigation:  `j`/`k` or arrows to move, `h`/`l` or `Tab` between panes, `Ctrl+D`/`Ctrl+U` to scroll half a page, `g`/`G` for top/bottom. Everything else is shown where you need it: hints in the footer and modal footers, and `?` (or `,`) opens Help & Settings.
 
 ## Configuration
 
@@ -80,7 +80,7 @@ columns = ["title", "progress", "score", "notes"]
 default_view = "grid"
 ```
 
-Themes: `anilist`, `terminal`, `catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox`, `dracula`. The generated file documents every other key inline; [`DEFAULT_CONFIG_TEMPLATE`](src/config.rs) is the full schema.
+Themes: `anilist`, `terminal`, `catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox`, `dracula`. Full reference: [docs/configuration.md](docs/configuration.md).
 
 - Auth session: `~/.config/anits/auth.json` (`0o600` on Unix)
 - Cache: `~/.cache/anits/`
