@@ -116,15 +116,6 @@ pub fn sanitize_username(username: &str) -> String {
 }
 
 #[must_use]
-pub fn snapshot_path_for(cache_dir: &Path, username: &str, media_type: MediaType) -> PathBuf {
-    let user = sanitize_username(username);
-    match media_type {
-        MediaType::Anime => cache_dir.join(format!("library_{user}.json")),
-        MediaType::Manga => cache_dir.join(format!("library_{user}_manga.json")),
-    }
-}
-
-#[must_use]
 pub fn binary_snapshot_path_for(
     cache_dir: &Path,
     username: &str,
@@ -135,11 +126,6 @@ pub fn binary_snapshot_path_for(
         MediaType::Anime => cache_dir.join(format!("library_{user}.rkyv")),
         MediaType::Manga => cache_dir.join(format!("library_{user}_manga.rkyv")),
     }
-}
-
-#[must_use]
-pub fn snapshot_path(cache_dir: &Path, username: &str) -> PathBuf {
-    snapshot_path_for(cache_dir, username, MediaType::Anime)
 }
 
 #[must_use]
@@ -270,23 +256,6 @@ fn load_binary_snapshot_for(
     rkyv::deserialize::<LibrarySnapshot, rkyv::rancor::Error>(archived).ok()
 }
 
-fn load_json_snapshot_for(
-    cache_dir: &Path,
-    username: &str,
-    media_type: MediaType,
-) -> Option<LibrarySnapshot> {
-    let path = snapshot_path_for(cache_dir, username, media_type);
-    let bytes = std::fs::read(path).ok()?;
-    let mut snap: LibrarySnapshot = serde_json::from_slice(&bytes).ok()?;
-    if snap.version != SNAPSHOT_SCHEMA_VERSION
-        || !snap.username.eq_ignore_ascii_case(username.trim())
-    {
-        return None;
-    }
-    snap.library.rebuild_search_indexes();
-    Some(snap)
-}
-
 /// Validates `.rkyv` header + `archived.username` via `rkyv::access` without deserializing
 /// `LibraryCollection` or rebuilding search indexes, returning `Some(is_fresh)` when valid.
 #[must_use]
@@ -392,8 +361,7 @@ pub fn peek_snapshot_freshness(
 }
 
 /// Returns `None` if the snapshot is missing, unreadable, corrupt, has a mismatched schema
-/// version, or belongs to a different username. Prefers `.rkyv` (skipping index rebuild) and
-/// falls back seamlessly to legacy `.json` snapshots.
+/// version, or belongs to a different username.
 #[must_use]
 pub fn load_library_snapshot_for(
     cache_dir: &Path,
@@ -401,12 +369,10 @@ pub fn load_library_snapshot_for(
     media_type: MediaType,
 ) -> Option<LibrarySnapshot> {
     load_binary_snapshot_for(cache_dir, username, media_type)
-        .or_else(|| load_json_snapshot_for(cache_dir, username, media_type))
 }
 
 /// Returns `None` if the snapshot is missing, unreadable, corrupt, has a mismatched schema
-/// version, or belongs to a different username. Prefers `.rkyv` (skipping index rebuild) and
-/// falls back seamlessly to legacy `.json` snapshots.
+/// version, or belongs to a different username.
 #[must_use]
 pub fn load_library_snapshot(cache_dir: &Path, username: &str) -> Option<LibrarySnapshot> {
     load_library_snapshot_for(cache_dir, username, MediaType::Anime)
@@ -451,7 +417,6 @@ pub async fn save_library_snapshot_with_mode_for(
         })?;
 
     let dest = binary_snapshot_path_for(&cache_dir, &username, media_type);
-    let legacy_json = snapshot_path_for(&cache_dir, &username, media_type);
     let saved_at_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -469,7 +434,6 @@ pub async fn save_library_snapshot_with_mode_for(
     let bytes =
         tokio::task::spawn_blocking(move || encode_binary_snapshot(&snapshot, mode)).await??;
     write_file_atomic(&cache_dir, &dest, prefix, &bytes).await?;
-    let _ = tokio::fs::remove_file(legacy_json).await;
     Ok(())
 }
 
@@ -484,7 +448,6 @@ pub async fn save_library_snapshot_with_mode(
 
 pub fn remove_library_snapshot_for(cache_dir: &Path, username: &str, media_type: MediaType) {
     let _ = std::fs::remove_file(binary_snapshot_path_for(cache_dir, username, media_type));
-    let _ = std::fs::remove_file(snapshot_path_for(cache_dir, username, media_type));
 }
 
 pub fn remove_library_snapshot(cache_dir: &Path, username: &str) {
@@ -1092,10 +1055,7 @@ mod tests {
         let dir = unique_temp_dir("roundtrip");
         let library = sample_library();
 
-        // Seed a stale legacy JSON file to verify `save_library_snapshot` cleans it up.
         std::fs::create_dir_all(&dir).expect("create cache dir");
-        let legacy_path = snapshot_path(&dir, "Alice");
-        std::fs::write(&legacy_path, b"{}").expect("write stale json");
 
         save_library_snapshot(dir.clone(), "Alice".to_owned(), library.clone())
             .await
@@ -1103,7 +1063,6 @@ mod tests {
 
         let binary_path = binary_snapshot_path(&dir, "Alice");
         assert!(binary_path.exists());
-        assert!(!legacy_path.exists());
 
         let loaded = load_library_snapshot(&dir, "alice").expect("load .rkyv snapshot");
         assert_eq!(loaded.version, SNAPSHOT_SCHEMA_VERSION);
@@ -1148,43 +1107,8 @@ mod tests {
                 .matches_filter("sousou")
         );
 
-        // Verify legacy JSON fallback and deserialization of JSON snapshots lacking `next_airing`.
-        std::fs::remove_file(&binary_path).expect("remove .rkyv to exercise json fallback");
-        let json_snap = LibrarySnapshot {
-            version: SNAPSHOT_SCHEMA_VERSION,
-            username: "Alice".to_owned(),
-            saved_at_unix: loaded.saved_at_unix,
-            library: library.clone(),
-        };
-        let mut val: serde_json::Value =
-            serde_json::to_value(&json_snap).expect("serialize legacy json");
-        val["library"]["lists"][0][0]
-            .as_object_mut()
-            .expect("item object")
-            .remove("next_airing");
-        std::fs::write(
-            &legacy_path,
-            serde_json::to_vec(&val).expect("serialize legacy"),
-        )
-        .expect("write");
-        let legacy_loaded = load_library_snapshot(&dir, "Alice").expect("load legacy v2 snapshot");
-        assert_eq!(
-            legacy_loaded.library.get(media_id(42)).unwrap().next_airing,
-            None
-        );
-        assert!(
-            legacy_loaded
-                .library
-                .get(media_id(42))
-                .unwrap()
-                .matches_filter("frieren")
-        );
-
-        // Recreate .rkyv alongside .json and verify `remove_library_snapshot` removes both.
-        std::fs::write(&binary_path, &raw_bytes).expect("restore .rkyv");
         remove_library_snapshot(&dir, "Alice");
         assert!(!binary_path.exists());
-        assert!(!legacy_path.exists());
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         let _ = std::fs::remove_dir_all(dir);
@@ -1219,31 +1143,11 @@ mod tests {
         std::fs::write(&bin_path, wrong_ver_bytes).expect("write wrong ver .rkyv");
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
-        // Legacy JSON mismatch and invalid JSON rejection when .rkyv is absent
-        std::fs::remove_file(&bin_path).expect("remove .rkyv");
-        let json_path = snapshot_path(&dir, "Alice");
-        let mut snap = LibrarySnapshot {
-            version: SNAPSHOT_SCHEMA_VERSION,
-            username: "Charlie".to_owned(),
-            saved_at_unix: 1_700_000_000,
-            library,
-        };
-        std::fs::write(&json_path, serde_json::to_vec(&snap).expect("serialize")).expect("write");
-        assert!(load_library_snapshot(&dir, "Alice").is_none());
-
-        snap.username = "Alice".to_owned();
-        snap.version = SNAPSHOT_SCHEMA_VERSION + 1;
-        std::fs::write(&json_path, serde_json::to_vec(&snap).expect("serialize")).expect("write");
-        assert!(load_library_snapshot(&dir, "Alice").is_none());
-
-        std::fs::write(&json_path, b"{not valid json").expect("write invalid json");
-        assert!(load_library_snapshot(&dir, "Alice").is_none());
-
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn binary_snapshot_rejects_corruption_and_falls_back_to_json() {
+    async fn binary_snapshot_rejects_corruption() {
         let dir = unique_temp_dir("corrupt_rkyv");
         let library = sample_library();
         std::fs::create_dir_all(&dir).expect("create dir");
@@ -1252,41 +1156,34 @@ mod tests {
             version: SNAPSHOT_SCHEMA_VERSION,
             username: "Alice".to_owned(),
             saved_at_unix: 1_700_000_000,
-            library: library.clone(),
+            library,
         };
         let bin_path = binary_snapshot_path(&dir, "Alice");
-        let json_path = snapshot_path(&dir, "Alice");
-        std::fs::write(&json_path, serde_json::to_vec(&valid_snap).expect("json"))
-            .expect("write fallback json");
 
-        // 1. Bad magic falls back to JSON
+        // 1. Bad magic rejected
         let mut raw_bytes =
             encode_binary_snapshot(&valid_snap, SnapshotMode::Raw).expect("encode raw");
         let mut bad_magic = raw_bytes.clone();
         bad_magic[0..4].copy_from_slice(b"NOPE");
         std::fs::write(&bin_path, &bad_magic).expect("write bad magic");
         assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
-        assert_eq!(
-            load_library_snapshot(&dir, "Alice")
-                .expect("fallback json")
-                .library,
-            library
-        );
+        assert!(load_library_snapshot(&dir, "Alice").is_none());
 
-        // 2. Truncated header / payload returns None from binary and falls back to JSON
+        // 2. Truncated header / payload rejected
         std::fs::write(&bin_path, &raw_bytes[..16]).expect("write short header");
         assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
-        assert!(load_library_snapshot(&dir, "Alice").is_some());
+        assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         std::fs::write(&bin_path, &raw_bytes[..raw_bytes.len() - 8]).expect("write truncated body");
         assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
-        assert!(load_library_snapshot(&dir, "Alice").is_some());
+        assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         // 3. Unknown flags rejected
         let mut bad_flags = raw_bytes.clone();
         bad_flags[12..16].copy_from_slice(&99u32.to_le_bytes());
         std::fs::write(&bin_path, &bad_flags).expect("write bad flags");
         assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
+        assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         // 4. Oversized LZ4 length prefix (> 64 MiB) rejected without large allocation
         let mut oversized_lz4 =
@@ -1296,21 +1193,16 @@ mod tests {
             .copy_from_slice(&huge_len.to_le_bytes());
         std::fs::write(&bin_path, &oversized_lz4).expect("write oversized lz4");
         assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
-        assert!(load_library_snapshot(&dir, "Alice").is_some());
+        assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         // 5. Bytecheck corruption inside raw rkyv payload rejected safely
         let last = raw_bytes.len() - 1;
         raw_bytes[last] ^= 0xFF;
-        // Flip every byte of the payload region until bytecheck/archive fails (e.g. corrupt whole payload)
         for b in &mut raw_bytes[BINARY_SNAPSHOT_HEADER_LEN..] {
             *b = 0xFF;
         }
         std::fs::write(&bin_path, &raw_bytes).expect("write corrupt rkyv payload");
         assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
-        assert!(load_library_snapshot(&dir, "Alice").is_some());
-
-        // 6. Without fallback JSON, corrupt .rkyv yields None
-        std::fs::remove_file(&json_path).expect("remove json");
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         let _ = std::fs::remove_dir_all(dir);

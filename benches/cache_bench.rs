@@ -6,7 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anits::cache::{
     LibrarySnapshot, SNAPSHOT_SCHEMA_VERSION, SnapshotMode, binary_snapshot_path,
     encode_binary_snapshot, load_library_snapshot, pad_cover_vertical, peek_snapshot_freshness,
-    snapshot_path,
 };
 use anits::domain::{
     AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, NextAiringEpisode,
@@ -105,7 +104,7 @@ fn bench_cache_snapshots(c: &mut Criterion) {
         std::fs::create_dir_all(&raw_dir).expect("create raw dir");
         std::fs::create_dir_all(&lz4_dir).expect("create lz4 dir");
 
-        std::fs::write(snapshot_path(&json_dir, username), &json_bytes).expect("write json");
+        std::fs::write(json_dir.join("library.json"), &json_bytes).expect("write json");
         std::fs::write(binary_snapshot_path(&raw_dir, username), &raw_bytes).expect("write raw");
         std::fs::write(binary_snapshot_path(&lz4_dir, username), &lz4_bytes).expect("write lz4");
 
@@ -116,7 +115,11 @@ fn bench_cache_snapshots(c: &mut Criterion) {
             &json_dir,
             |b, dir| {
                 b.iter(|| {
-                    load_library_snapshot(std::hint::black_box(dir), username).expect("json")
+                    let bytes = std::fs::read(dir.join("library.json")).expect("read json");
+                    let mut snap: LibrarySnapshot =
+                        serde_json::from_slice(&bytes).expect("parse json");
+                    snap.library.rebuild_search_indexes();
+                    snap
                 });
             },
         );

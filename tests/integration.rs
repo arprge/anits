@@ -12,7 +12,7 @@ use anits::cache::{
     BINARY_SNAPSHOT_HEADER_LEN, BINARY_SNAPSHOT_MAGIC, LibrarySnapshot,
     MAX_UNCOMPRESSED_SNAPSHOT_BYTES, SNAPSHOT_FLAG_RAW, SNAPSHOT_SCHEMA_VERSION, SnapshotMode,
     binary_snapshot_path, encode_binary_snapshot, load_library_snapshot, peek_snapshot_freshness,
-    remove_library_snapshot, save_library_snapshot, save_library_snapshot_with_mode, snapshot_path,
+    remove_library_snapshot, save_library_snapshot, save_library_snapshot_with_mode,
 };
 use anits::color::{
     adaptive_accent, adaptive_accent_with_options, contrast_ratio_rgb, extract_cover_accent,
@@ -198,15 +198,11 @@ fn sync_crossterm_backend_balances_mode_2026_across_draw_and_clear() {
 // ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn binary_rkyv_lz4_cache_lifecycle_freshness_and_json_fallback() {
+async fn binary_rkyv_lz4_cache_lifecycle_and_freshness() {
     let dir = unique_temp_dir("exp2_cache");
     std::fs::create_dir_all(&dir).expect("create temp cache dir");
     let username = "Nkaet_Test";
     let library = sample_library();
-
-    // Seed stale legacy .json file to verify save_library_snapshot cleans it up.
-    let legacy_json_path = snapshot_path(&dir, username);
-    std::fs::write(&legacy_json_path, b"{\"stale\":true}").expect("seed stale json");
 
     save_library_snapshot(dir.clone(), username.to_owned(), library.clone())
         .await
@@ -214,10 +210,6 @@ async fn binary_rkyv_lz4_cache_lifecycle_freshness_and_json_fallback() {
 
     let rkyv_path = binary_snapshot_path(&dir, username);
     assert!(rkyv_path.exists(), ".rkyv snapshot should be created");
-    assert!(
-        !legacy_json_path.exists(),
-        "legacy .json should be cleaned up on .rkyv save"
-    );
 
     let raw_file_bytes = std::fs::read(&rkyv_path).expect("read .rkyv file");
     assert_eq!(&raw_file_bytes[0..8], BINARY_SNAPSHOT_MAGIC);
@@ -276,45 +268,28 @@ async fn binary_rkyv_lz4_cache_lifecycle_freshness_and_json_fallback() {
         Some(true)
     );
 
-    // Seed valid legacy JSON fallback, then corrupt .rkyv in multiple ways.
-    let fallback_snap = LibrarySnapshot {
+    let snap = LibrarySnapshot {
         version: SNAPSHOT_SCHEMA_VERSION,
         username: username.to_owned(),
         saved_at_unix: raw_loaded.saved_at_unix,
-        library: library.clone(),
+        library,
     };
-    std::fs::write(
-        &legacy_json_path,
-        serde_json::to_vec(&fallback_snap).expect("serialize fallback json"),
-    )
-    .expect("write fallback json");
 
     // 1. Corrupt magic
     let mut bad_magic = raw_mode_bytes.clone();
     bad_magic[0..4].copy_from_slice(b"JUNK");
     std::fs::write(&rkyv_path, &bad_magic).expect("write bad magic");
     assert!(peek_snapshot_freshness(&dir, username, raw_loaded.saved_at_unix + 1, 10).is_none());
-    assert_eq!(
-        load_library_snapshot(&dir, username)
-            .expect("json fallback on bad magic")
-            .library,
-        library
-    );
+    assert!(load_library_snapshot(&dir, username).is_none());
 
     // 2. Oversized LZ4 length prefix (> 64 MiB sanity cap)
-    let mut huge_lz4 =
-        encode_binary_snapshot(&fallback_snap, SnapshotMode::Lz4).expect("encode lz4");
+    let mut huge_lz4 = encode_binary_snapshot(&snap, SnapshotMode::Lz4).expect("encode lz4");
     let oversized_len = (MAX_UNCOMPRESSED_SNAPSHOT_BYTES as u32) + 4096;
     huge_lz4[BINARY_SNAPSHOT_HEADER_LEN..BINARY_SNAPSHOT_HEADER_LEN + 4]
         .copy_from_slice(&oversized_len.to_le_bytes());
     std::fs::write(&rkyv_path, &huge_lz4).expect("write oversized lz4");
     assert!(peek_snapshot_freshness(&dir, username, raw_loaded.saved_at_unix + 1, 10).is_none());
-    assert_eq!(
-        load_library_snapshot(&dir, username)
-            .expect("json fallback on oversized lz4")
-            .library,
-        library
-    );
+    assert!(load_library_snapshot(&dir, username).is_none());
 
     // 3. Corrupt rkyv archive payload (bytecheck rejection)
     let mut corrupt_payload = raw_mode_bytes;
@@ -323,20 +298,11 @@ async fn binary_rkyv_lz4_cache_lifecycle_freshness_and_json_fallback() {
     }
     std::fs::write(&rkyv_path, &corrupt_payload).expect("write corrupt payload");
     assert!(peek_snapshot_freshness(&dir, username, raw_loaded.saved_at_unix + 1, 10).is_none());
-    assert_eq!(
-        load_library_snapshot(&dir, username)
-            .expect("json fallback on corrupt payload")
-            .library,
-        library
-    );
-
-    // 4. Without JSON fallback, corrupt .rkyv returns None; remove_library_snapshot cleans both.
-    std::fs::remove_file(&legacy_json_path).expect("remove fallback json");
     assert!(load_library_snapshot(&dir, username).is_none());
-    std::fs::write(&legacy_json_path, b"{}").expect("re-seed json");
+
+    // 4. remove_library_snapshot cleans up .rkyv
     remove_library_snapshot(&dir, username);
     assert!(!rkyv_path.exists());
-    assert!(!legacy_json_path.exists());
 
     let _ = std::fs::remove_dir_all(dir);
 }
