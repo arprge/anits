@@ -1,0 +1,115 @@
+name: Release (PGO)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-pgo:
+    name: Build PGO (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-14
+            target: aarch64-apple-darwin
+          - os: macos-13
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Locate llvm-profdata
+        id: llvm
+        shell: bash
+        run: |
+          set -euo pipefail
+          sysroot=$(rustc --print sysroot)
+          profdata=$(find "$sysroot" -name llvm-profdata -type f | head -n 1)
+          if [ -z "$profdata" ]; then
+            echo "llvm-profdata not found in $sysroot" >&2
+            exit 1
+          fi
+          echo "profdata=$profdata" >> "$GITHUB_OUTPUT"
+
+      - name: Step 1 — Build PGO-instrumented benches
+        shell: bash
+        env:
+          RUSTFLAGS: "-Cprofile-generate=${{ runner.temp }}/pgo-data"
+        run: |
+          rm -rf "${{ runner.temp }}/pgo-data"
+          mkdir -p "${{ runner.temp }}/pgo-data"
+          cargo bench --no-run --locked --target "${{ matrix.target }}"
+
+      - name: Step 2 — Collect PGO training profiles
+        shell: bash
+        env:
+          RUSTFLAGS: "-Cprofile-generate=${{ runner.temp }}/pgo-data"
+          LLVM_PROFILE_FILE: "${{ runner.temp }}/pgo-data/anits-%p-%m.profraw"
+        run: |
+          cargo bench --bench cache_bench --locked --target "${{ matrix.target }}" -- --test
+          cargo bench --bench search_bench --locked --target "${{ matrix.target }}" -- --test
+          cargo bench --bench color_bench --locked --target "${{ matrix.target }}" -- --test
+          cargo bench --bench render_bench --locked --target "${{ matrix.target }}" -- --test
+
+      - name: Step 3 — Merge PGO profiles
+        shell: bash
+        run: |
+          "${{ steps.llvm.outputs.profdata }}" merge \
+            -o "${{ runner.temp }}/pgo-data/merged.profdata" \
+            "${{ runner.temp }}/pgo-data"/*.profraw
+
+      - name: Step 4 — Build PGO-optimized release binary
+        shell: bash
+        env:
+          RUSTFLAGS: "-Cprofile-use=${{ runner.temp }}/pgo-data/merged.profdata -Cllvm-args=-pgo-warn-missing-function"
+        run: |
+          cargo build --release --locked --target "${{ matrix.target }}"
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          archive="anits-v${version}-${{ matrix.target }}.tar.gz"
+          tar -czf "$archive" -C "target/${{ matrix.target }}/release" anits
+          shasum -a 256 "$archive" > "${archive}.sha256"
+          mkdir -p dist
+          mv "$archive" "${archive}.sha256" dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anits-${{ matrix.target }}
+          path: dist/*
+
+  publish-release:
+    needs: build-pgo
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --title "anits ${GITHUB_REF_NAME}" \
+            --generate-notes
