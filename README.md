@@ -57,7 +57,7 @@ cargo install --path . --locked
 
 ## Keybindings
 
-Navigation:  `j`/`k` or arrows to move, `h`/`l` or `Tab` between panes, `Ctrl+D`/`Ctrl+U` to scroll half a page, `g`/`G` for top/bottom. Everything else is shown where you need it: hints in the footer and modal footers, and `?` (or `,`) opens Help & Settings.
+Navigation:  `j`/`k` or arrows to move, `h`/`l` or `Tab` between panes, `Ctrl+D`/`Ctrl+U` to scroll half a page, `g`/`G` for top/bottom. Everything else is shown where you need it: hints in the footer and modal footers, and `?` (or `,`) opens Help & Settings. Any binding can be overridden under `[keys]` in `config.toml`.
 
 ## Configuration
 

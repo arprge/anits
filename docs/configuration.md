@@ -14,7 +14,7 @@ Parsing is tolerant per field. An unknown section or key, a wrong type, or an in
 
 Changes take effect on the next launch, or immediately: press `r` in Help & Settings (`?`) to live-reload edits from disk. Toggles in `?` (`t` theme, `s` rating format, `c` cover accent) and the sort picker write back to the file in place, preserving comments and layout.
 
-Keybindings are not configured here; they are built in. The footer and modal footers show the keys that apply in context, and `?` opens Help & Settings.
+Keybindings can be customized under [`[keys]`](#keys) (with `Ctrl+C` always reserved for quitting). The footer and modal footers show the default keys that apply in context, and `?` opens Help & Settings.
 
 Other files `anits` manages:
 
@@ -25,7 +25,7 @@ Other files `anits` manages:
 
 ## Structure and compatibility
 
-Settings are grouped into four top-level tables: [`ui`](#ui), [`layout`](#layout), [`library`](#library), and [`browse`](#browse). Tables can be written as explicit sections or with dotted keys, for example `layout.sidebar = "left"`.
+Settings are grouped into five top-level tables: [`ui`](#ui), [`layout`](#layout), [`library`](#library), [`browse`](#browse), and [`keys`](#keys). Tables can be written as explicit sections or with dotted keys, for example `layout.sidebar = "left"`.
 
 Enum values are matched case-insensitively and ignore surrounding whitespace. A few aliases are also accepted, such as `reading` for `watching`, `on-hold` for `paused`, `avg` for `average-score`/`avg_score`, and `smiley` for `point-3`.
 
@@ -37,7 +37,7 @@ Colors accept a `"#RRGGBB"` hex string or `"transparent"` (also `"none"`).
 
 ## `config.toml` reference
 
-`config.toml` accepts four top-level tables:
+`config.toml` accepts five top-level tables:
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -45,6 +45,7 @@ Colors accept a `"#RRGGBB"` hex string or `"transparent"` (also `"none"`).
 | `layout` | table | See below | Sidebar, details pane, and border placement. See [`[layout]`](#layout). |
 | `library` | table | See below | Library defaults, sorting, and table columns. See [`[library]`](#library). |
 | `browse` | table | See below | Browse defaults and List-view columns. See [`[browse]`](#browse). |
+| `keys` | table | See below | Custom keybindings for navigation, library, and browse actions. See [`[keys]`](#keys). |
 
 Example:
 
@@ -138,3 +139,38 @@ notes = 20
 | `default_section` | `"trending"`, `"this_season"`, `"next_season"`, `"popular"`, or `"top_rated"` | `"trending"` | Browse section opened by default. |
 | `hide_in_library` | boolean | `false` | Hide titles already in your library when browsing. |
 | `columns` | array of strings | `["rank", "title", "format", "episodes", "avg_score"]` | Browse columns in List view, in order. Available: `"rank"`, `"title"`, `"format"`, `"episodes"`, `"avg_score"`, `"popularity"`, `"year"`. `"title"` is prepended when missing. |
+
+### [`[keys]`](#keys)
+
+Each action accepts a single key string (for example `"q"`, `"R"`, `"ctrl+d"`, `"shift+tab"`, `"enter"`, `"pagedown"`) or an array of key strings. `Ctrl+C` always quits regardless of `[keys]`.
+
+| Key | Default | Action |
+| --- | --- | --- |
+| `quit` | `["q"]` | Quit `anits`. |
+| `help` | `["?", ","]` | Open Help & Settings. |
+| `move_down` / `move_up` | `["j", "down"]` / `["k", "up"]` | Move selection or scroll focused pane. |
+| `top` / `bottom` | `["g", "home"]` / `["G", "end"]` | Jump to top or bottom. |
+| `half_page_down` / `half_page_up` | `["ctrl+d"]` / `["ctrl+u"]` | Half-page scroll. |
+| `focus_next` / `focus_prev` | `["tab", "h", "left", "ctrl+n"]` / `["backtab", "l", "right", "ctrl+p"]` | Cycle focused pane in Library. |
+| `scroll_details_down` / `scroll_details_up` | `["J", "pagedown"]` / `["K", "pageup"]` | Scroll synopsis/details. |
+| `toggle_media` | `["m"]` | Toggle between Anime and Manga. |
+| `toggle_browse` | `["b"]` | Toggle Browse page. |
+| `search` | `["/"]` | Start local fuzzy search. |
+| `open_url` / `copy_url` | `["o"]` / `["y"]` | Open or copy AniList link. |
+| `refresh` | `["R"]` | Refresh library from AniList. |
+| `sort` / `sort_reverse` | `["s"]` / `["S"]` | Open sort picker / reverse sort direction. |
+| `toggle_all_lists` | `["ctrl+a"]` | Toggle Current List / All Lists scope. |
+| `search_add` | `["A"]` | Open Search & Add modal. |
+| `progress_inc` / `progress_dec` | `["+", "=", "i"]` / `["-", "d"]` | Increment / decrement progress. |
+| `status_picker` / `rate` / `notes` | `["a"]` / `["r"]` / `["n"]` | Edit status, rating, or notes. |
+| `browse_view` / `browse_sort` / `browse_discover` | `["t"]` / `["s"]` / `["d"]` | Cycle Browse view, sort, or Discover filter. |
+| `browse_refresh` | `["r", "R"]` | Refresh Browse catalog. |
+| `browse_quick_add` / `browse_status_picker` / `browse_detail` | `["p"]` / `["a"]` / `["i", "ctrl+i"]` | Quick-add to Planning, pick status, or open detail modal. |
+| `browse_season_prev` / `browse_season_next` / `browse_season_current` | `["["]` / `["]"]` / `["0"]` | Step to previous, next, or current season. |
+
+```toml
+[keys]
+quit = "x"
+progress_inc = ["+", "l"]
+half_page_down = "ctrl+d"
+```
