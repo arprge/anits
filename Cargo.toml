@@ -1,6 +1,6 @@
 [package]
 name = "anits"
-version = "1.5.2"
+version = "1.6.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Alzhan Alan <230161358+arprge@users.noreply.github.com>"]
