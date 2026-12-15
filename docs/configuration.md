@@ -58,8 +58,7 @@ score_format = "point-10-decimal"
 
 | Key | Type / accepted values | Default | Description |
 | --- | --- | --- | --- |
-| `theme` | string | `"anilist"` | Theme palette name: `"anilist"`, `"terminal"`, `"catppuccin-mocha"`, `"tokyo-night"`, `"nord"`, `"gruvbox"`, or `"dracula"`. Unknown names fall back to `"anilist"`. Cycle themes with `t` in Help & Settings. |
-| `background` | color string | unset | Background override on top of the active theme: `"#RRGGBB"` or `"transparent"`. |
+| `theme` | string | `"anilist"` | Theme palette name: `"anilist"`, `"terminal"`, `"catppuccin-mocha"`, `"tokyo-night"`, `"nord"`, `"gruvbox"`, or `"dracula"`. Unknown names warn and fall back to `"anilist"`. Cycle themes with `t` in Help & Settings. |
 | `score_format` | `"auto"`, `"point-10-decimal"`, `"point-100"`, `"point-10"`, `"point-5"`, or `"point-3"` | `"auto"` | Rating display format. `"auto"` follows your AniList `scoreFormat` setting, defaulting to `9.8/10` when none is set. Cycle formats with `s` in Help & Settings. |
 | `adaptive_cover_accent` | boolean | `true` | Extract the accent color from the selected cover image. Toggle with `c` in Help & Settings. |
 | `colors` | table | `{}` | Per-role color overrides on top of the active theme. See [`[ui.colors]`](#uicolors). |
@@ -119,17 +118,6 @@ columns = ["title", "progress", "score", "notes"]
 | `sort_by` | `"updated"`, `"title"`, `"score"`, `"average-score"`, `"progress"`, or `"unwatched"` | `"updated"` | Initial sort field: recently updated, title, your rating, average score, episode progress, or unwatched episodes. |
 | `sort_order` | `"asc"` or `"desc"` | `"asc"` for `title`, `"desc"` otherwise | Initial sort direction. When `sort_by` is set without `sort_order`, the field's default direction is used. |
 | `columns` | array of strings | `["title", "progress", "score", "avg_score", "airing"]` | Library table columns, in order. Available: `"title"`, `"list"`, `"progress"`, `"score"`, `"avg_score"`, `"airing"`, `"notes"`. `"title"` is prepended when missing. |
-| `column_widths` | table | `{}` | Per-column width overrides. See [`[library.column_widths]`](#librarycolumn_widths). |
-
-### [`[library.column_widths]`](#librarycolumn_widths)
-
-Keys are column names from [`[library]`](#library) `columns`; values are positive integers clamped to 3–40. Unset columns use automatic widths.
-
-```toml
-[library.column_widths]
-progress = 12
-notes = 20
-```
 
 ### [`[browse]`](#browse)
 

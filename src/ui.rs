@@ -180,7 +180,6 @@ struct LibraryView<'a> {
     spotlight_accent: Color,
     layout_cfg: LayoutConfig,
     columns: &'a [LibraryColumn],
-    column_widths: &'a [Option<u16>; LibraryColumn::COUNT],
     media_type: MediaType,
     username: Option<&'a str>,
     counts: [usize; 6],
@@ -262,7 +261,6 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                             spotlight_accent,
                             layout_cfg: cfg.layout,
                             columns: &cfg.library.columns,
-                            column_widths: &cfg.library.column_widths,
                             media_type: state.media_type,
                             username: state.username.as_deref(),
                             counts,
@@ -1451,6 +1449,7 @@ fn compute_table_window(
     (window_start, window_end)
 }
 
+#[derive(Clone, Copy)]
 struct TitleCellStyle {
     leading_dot: Option<Color>,
     status_suffix: Option<&'static str>,
@@ -2076,7 +2075,7 @@ fn render_toast_or_hint(
     area: Rect,
     palette: ThemePalette,
     toast: Option<(&str, &ToastLevel)>,
-    hint: Cow<'static, str>,
+    hint: &str,
 ) {
     let bar_bg = palette.background;
     if let Some((message, level)) = toast {
@@ -2123,8 +2122,13 @@ fn render_seasonals_footer(frame: &mut Frame<'_>, area: Rect, view: &SeasonalsVi
         return;
     }
     if view.toast.is_some() || view.filter_active {
-        let hint = Cow::Borrowed("Filter: Type query   Enter/Esc Done");
-        render_toast_or_hint(frame, area, view.palette, view.toast, hint);
+        render_toast_or_hint(
+            frame,
+            area,
+            view.palette,
+            view.toast,
+            "Filter: Type query   Enter/Esc Done",
+        );
         return;
     }
 
@@ -2162,7 +2166,7 @@ fn render_seasonals_footer(frame: &mut Frame<'_>, area: Rect, view: &SeasonalsVi
     };
 
     if !show_legend {
-        render_toast_or_hint(frame, area, palette, None, Cow::Owned(left_hint));
+        render_toast_or_hint(frame, area, palette, None, &left_hint);
         return;
     }
 
@@ -2266,7 +2270,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
             }
         }
     };
-    render_toast_or_hint(frame, area, view.palette, view.toast, hint);
+    render_toast_or_hint(frame, area, view.palette, view.toast, &hint);
 }
 
 fn render_horiz_rule(frame: &mut Frame<'_>, area: Rect, color: Color) {

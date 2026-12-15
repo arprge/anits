@@ -13,7 +13,7 @@ use ratatui::style::Color;
 use ratatui::widgets::BorderType;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use toml_edit::{Array, DocumentMut, Item, Table, value};
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, value};
 
 use crate::domain::{
     BrowseSection, BrowseViewMode, LibraryStatus, MediaType, ScoreFormat, SortDirection, SortField,
@@ -113,18 +113,40 @@ pub struct ColorOverrides {
 }
 
 impl ColorOverrides {
+    fn roles(&self) -> [(&'static str, Option<Color>); 10] {
+        [
+            ("background", self.background),
+            ("surface", self.surface),
+            ("text", self.text),
+            ("muted", self.muted),
+            ("accent", self.accent),
+            ("secondary", self.secondary),
+            ("success", self.success),
+            ("warning", self.warning),
+            ("error", self.error),
+            ("border", self.border),
+        ]
+    }
+
+    fn role_mut(&mut self, name: &str) -> Option<&mut Option<Color>> {
+        match name {
+            "background" => Some(&mut self.background),
+            "surface" => Some(&mut self.surface),
+            "text" => Some(&mut self.text),
+            "muted" => Some(&mut self.muted),
+            "accent" => Some(&mut self.accent),
+            "secondary" => Some(&mut self.secondary),
+            "success" => Some(&mut self.success),
+            "warning" => Some(&mut self.warning),
+            "error" => Some(&mut self.error),
+            "border" => Some(&mut self.border),
+            _ => None,
+        }
+    }
+
     #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.background.is_none()
-            && self.surface.is_none()
-            && self.text.is_none()
-            && self.muted.is_none()
-            && self.accent.is_none()
-            && self.secondary.is_none()
-            && self.success.is_none()
-            && self.warning.is_none()
-            && self.error.is_none()
-            && self.border.is_none()
+    pub fn is_empty(&self) -> bool {
+        self.roles().into_iter().all(|(_, c)| c.is_none())
     }
 
     pub fn apply_to(&self, palette: &mut ThemePalette) {
@@ -257,19 +279,6 @@ impl LibraryColumn {
     pub const COUNT: usize = 7;
 
     #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Title => 0,
-            Self::List => 1,
-            Self::Progress => 2,
-            Self::Score => 3,
-            Self::AvgScore => 4,
-            Self::Airing => 5,
-            Self::Notes => 6,
-        }
-    }
-
-    #[must_use]
     pub const fn config_key(self) -> &'static str {
         match self {
             Self::Title => "title",
@@ -315,7 +324,6 @@ pub struct LibraryConfig {
     pub default_media: MediaType,
     pub default_status: LibraryStatus,
     pub columns: Vec<LibraryColumn>,
-    pub column_widths: [Option<u16>; LibraryColumn::COUNT],
 }
 
 impl Default for LibraryConfig {
@@ -324,7 +332,6 @@ impl Default for LibraryConfig {
             default_media: MediaType::Anime,
             default_status: LibraryStatus::Watching,
             columns: LibraryColumn::default_columns(),
-            column_widths: [None; LibraryColumn::COUNT],
         }
     }
 }
@@ -717,7 +724,6 @@ impl KeymapConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub theme: String,
-    pub background: Option<String>,
     pub score_format: ScoreFormatPreference,
     pub sort_by: SortField,
     pub sort_order: SortDirection,
@@ -733,7 +739,6 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: DEFAULT_THEME.to_owned(),
-            background: None,
             score_format: ScoreFormatPreference::Auto,
             sort_by: SortField::Updated,
             sort_order: SortField::Updated.default_direction(),
@@ -751,7 +756,6 @@ pub const DEFAULT_CONFIG_TEMPLATE: &str = r##"# anits configuration — changes 
 
 [ui]
 theme = "anilist"
-# background = "transparent"
 score_format = "auto"
 adaptive_cover_accent = true
 
@@ -783,11 +787,6 @@ sort_by = "updated"             # updated | title | score | average-score | prog
 sort_order = "desc"             # asc | desc
 columns = ["title", "progress", "score", "avg_score", "airing"]
 # Available columns: "title", "list", "progress", "score", "avg_score", "airing", "notes"
-
-# [library.column_widths]
-# progress = 12
-# airing = 16
-# notes = 20
 
 [browse]
 default_view = "carousel"       # carousel | grid | list
@@ -924,8 +923,8 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         );
     };
 
-    let root = match toml::from_str::<toml::Table>(&contents) {
-        Ok(tbl) => tbl,
+    let doc = match contents.parse::<DocumentMut>() {
+        Ok(doc) => doc,
         Err(err) => {
             return (
                 AppConfig::default(),
@@ -933,39 +932,27 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
             );
         }
     };
+    let root: &dyn TableLike = doc.as_table();
 
     let mut cfg = AppConfig::default();
     let mut warnings = Vec::new();
 
     warn_unknown_keys(
-        &root,
+        root,
         "",
         &["ui", "layout", "library", "browse", "keys"],
         &mut warnings,
     );
 
-    if let Some(ui) = table_section(&root, "ui", &mut warnings) {
+    if let Some(ui) = table_section(root, "ui", &mut warnings) {
         warn_unknown_keys(
             ui,
             "ui",
-            &[
-                "theme",
-                "background",
-                "score_format",
-                "adaptive_cover_accent",
-                "colors",
-            ],
+            &["theme", "score_format", "adaptive_cover_accent", "colors"],
             &mut warnings,
         );
-        if let Some(theme) = parse_nonempty_string(ui, "ui", "theme", &mut warnings) {
-            cfg.theme = theme;
-        }
-        if let Some(bg) = parse_nonempty_string(ui, "ui", "background", &mut warnings) {
-            if parse_color(&bg).is_some() {
-                cfg.background = Some(bg);
-            } else {
-                warnings.push(format!("ui.background: invalid color '{bg}'"));
-            }
+        if let Some(theme) = parse_theme_name(ui, &mut warnings) {
+            cfg.theme = theme.to_owned();
         }
         if let Some(fmt) = parse_enum_key(
             ui,
@@ -984,7 +971,7 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         }
     }
 
-    if let Some(layout) = table_section(&root, "layout", &mut warnings) {
+    if let Some(layout) = table_section(root, "layout", &mut warnings) {
         warn_unknown_keys(
             layout,
             "layout",
@@ -1042,7 +1029,7 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
 
     let mut lib_sort_by = None;
     let mut lib_sort_order = None;
-    if let Some(library) = table_section(&root, "library", &mut warnings) {
+    if let Some(library) = table_section(root, "library", &mut warnings) {
         warn_unknown_keys(
             library,
             "library",
@@ -1052,7 +1039,6 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
                 "sort_by",
                 "sort_order",
                 "columns",
-                "column_widths",
             ],
             &mut warnings,
         );
@@ -1098,24 +1084,6 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         ) {
             cfg.library.columns = cols;
         }
-        if let Some(widths_tbl) = table_section(library, "column_widths", &mut warnings) {
-            for (k, val) in widths_tbl {
-                let Some(col) = LibraryColumn::from_config_key(k) else {
-                    warnings.push(format!("library.column_widths: unknown column '{k}'"));
-                    continue;
-                };
-                match val.as_integer().and_then(|n| u16::try_from(n).ok()) {
-                    Some(w) if w > 0 => {
-                        cfg.library.column_widths[col.index()] = Some(w.clamp(3, 40));
-                    }
-                    _ => {
-                        warnings.push(format!(
-                            "library.column_widths.{k}: expected positive integer"
-                        ));
-                    }
-                }
-            }
-        }
     }
 
     if let Some(field) = lib_sort_by {
@@ -1125,7 +1093,7 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         cfg.sort_order = order;
     }
 
-    if let Some(browse) = table_section(&root, "browse", &mut warnings) {
+    if let Some(browse) = table_section(root, "browse", &mut warnings) {
         warn_unknown_keys(
             browse,
             "browse",
@@ -1170,7 +1138,7 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         }
     }
 
-    if let Some(keys_tbl) = table_section(&root, "keys", &mut warnings) {
+    if let Some(keys_tbl) = table_section(root, "keys", &mut warnings) {
         parse_keymap(keys_tbl, &mut cfg.keys, &mut warnings);
     }
 
@@ -1178,12 +1146,12 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
 }
 
 fn table_section<'a>(
-    parent: &'a toml::Table,
+    parent: &'a dyn TableLike,
     key: &str,
     warnings: &mut Vec<String>,
-) -> Option<&'a toml::Table> {
+) -> Option<&'a dyn TableLike> {
     let val = parent.get(key)?;
-    if let Some(tbl) = val.as_table() {
+    if let Some(tbl) = val.as_table_like() {
         Some(tbl)
     } else {
         warnings.push(format!("{key}: expected a TOML table"));
@@ -1192,13 +1160,13 @@ fn table_section<'a>(
 }
 
 fn warn_unknown_keys(
-    tbl: &toml::Table,
+    tbl: &dyn TableLike,
     section: &str,
     allowed: &[&str],
     warnings: &mut Vec<String>,
 ) {
-    for key in tbl.keys() {
-        if !allowed.contains(&key.as_str()) {
+    for (key, _) in tbl.iter() {
+        if !allowed.contains(&key) {
             if section.is_empty() {
                 warnings.push(format!("unknown config section/key '{key}'"));
             } else {
@@ -1208,27 +1176,26 @@ fn warn_unknown_keys(
     }
 }
 
-fn parse_nonempty_string(
-    tbl: &toml::Table,
-    section: &str,
-    key: &str,
-    warnings: &mut Vec<String>,
-) -> Option<String> {
-    let val = tbl.get(key)?;
+fn parse_theme_name(tbl: &dyn TableLike, warnings: &mut Vec<String>) -> Option<&'static str> {
+    let val = tbl.get("theme")?;
     let Some(s) = val.as_str() else {
-        warnings.push(format!("{section}.{key}: expected string"));
+        warnings.push("ui.theme: expected string".to_owned());
         return None;
     };
-    let trimmed = s.trim();
-    if trimmed.is_empty() {
-        None
+    let normalized = s.trim().to_ascii_lowercase().replace('_', "-");
+    if normalized.is_empty() {
+        return None;
+    }
+    if let Some(&(canonical, _)) = CURATED_THEMES.iter().find(|(key, _)| *key == normalized) {
+        Some(canonical)
     } else {
-        Some(trimmed.to_owned())
+        warnings.push(format!("ui.theme: unknown theme '{}'", s.trim()));
+        None
     }
 }
 
 fn parse_bool(
-    tbl: &toml::Table,
+    tbl: &dyn TableLike,
     section: &str,
     key: &str,
     warnings: &mut Vec<String>,
@@ -1244,7 +1211,7 @@ fn parse_bool(
 }
 
 fn parse_clamped_u16(
-    tbl: &toml::Table,
+    tbl: &dyn TableLike,
     section: &str,
     key: &str,
     min: u16,
@@ -1262,7 +1229,7 @@ fn parse_clamped_u16(
 }
 
 fn parse_enum_key<T>(
-    tbl: &toml::Table,
+    tbl: &dyn TableLike,
     section: &str,
     key: &str,
     parse: fn(&str) -> Option<T>,
@@ -1283,7 +1250,7 @@ fn parse_enum_key<T>(
 }
 
 fn parse_columns<T: Copy + PartialEq>(
-    tbl: &toml::Table,
+    tbl: &dyn TableLike,
     section: &str,
     title_col: T,
     parse: fn(&str) -> Option<T>,
@@ -1325,37 +1292,35 @@ fn parse_columns<T: Copy + PartialEq>(
 }
 
 fn parse_key_list(
-    tbl: &toml::Table,
+    tbl: &dyn TableLike,
     key: &str,
     warnings: &mut Vec<String>,
 ) -> Option<Vec<KeyBinding>> {
     let val = tbl.get(key)?;
     let mut parsed = Vec::new();
-    match val {
-        toml::Value::String(raw) => match KeyBinding::parse(raw) {
+    if let Some(raw) = val.as_str() {
+        match KeyBinding::parse(raw) {
             Some(kb) => parsed.push(kb),
             None => warnings.push(format!("keys.{key}: invalid key '{raw}'")),
-        },
-        toml::Value::Array(arr) => {
-            for entry in arr {
-                let Some(raw) = entry.as_str() else {
-                    warnings.push(format!("keys.{key}: non-string key entry ignored"));
-                    continue;
-                };
-                match KeyBinding::parse(raw) {
-                    Some(kb) => {
-                        if !parsed.contains(&kb) {
-                            parsed.push(kb);
-                        }
+        }
+    } else if let Some(arr) = val.as_array() {
+        for entry in arr {
+            let Some(raw) = entry.as_str() else {
+                warnings.push(format!("keys.{key}: non-string key entry ignored"));
+                continue;
+            };
+            match KeyBinding::parse(raw) {
+                Some(kb) => {
+                    if !parsed.contains(&kb) {
+                        parsed.push(kb);
                     }
-                    None => warnings.push(format!("keys.{key}: invalid key '{raw}'")),
                 }
+                None => warnings.push(format!("keys.{key}: invalid key '{raw}'")),
             }
         }
-        _ => {
-            warnings.push(format!("keys.{key}: expected string or array of strings"));
-            return None;
-        }
+    } else {
+        warnings.push(format!("keys.{key}: expected string or array of strings"));
+        return None;
     }
     if parsed.is_empty() {
         warnings.push(format!(
@@ -1367,106 +1332,78 @@ fn parse_key_list(
     }
 }
 
-fn parse_keymap(tbl: &toml::Table, keys: &mut KeymapConfig, warnings: &mut Vec<String>) {
-    const ALLOWED: &[&str] = &[
-        "quit",
-        "help",
-        "move_down",
-        "move_up",
-        "top",
-        "bottom",
-        "half_page_down",
-        "half_page_up",
-        "focus_next",
-        "focus_prev",
-        "scroll_details_down",
-        "scroll_details_up",
-        "toggle_media",
-        "toggle_browse",
-        "search",
-        "open_url",
-        "copy_url",
-        "refresh",
-        "sort",
-        "sort_reverse",
-        "toggle_all_lists",
-        "search_add",
-        "progress_inc",
-        "progress_dec",
-        "status_picker",
-        "rate",
-        "rate_step_up",
-        "rate_step_down",
-        "rate_page_up",
-        "rate_page_down",
-        "notes",
-        "browse_view",
-        "browse_sort",
-        "browse_discover",
-        "browse_refresh",
-        "browse_quick_add",
-        "browse_status_picker",
-        "browse_detail",
-        "browse_season_prev",
-        "browse_season_next",
-        "browse_season_current",
-    ];
-    warn_unknown_keys(tbl, "keys", ALLOWED, warnings);
-
-    let mut apply = |name: &str, target: &mut Vec<KeyBinding>| {
-        if let Some(list) = parse_key_list(tbl, name, warnings) {
-            *target = list;
-        }
+macro_rules! for_each_keymap_field {
+    ($cb:ident) => {
+        $cb!(
+            quit,
+            help,
+            move_down,
+            move_up,
+            top,
+            bottom,
+            half_page_down,
+            half_page_up,
+            focus_next,
+            focus_prev,
+            scroll_details_down,
+            scroll_details_up,
+            toggle_media,
+            toggle_browse,
+            search,
+            open_url,
+            copy_url,
+            refresh,
+            sort,
+            sort_reverse,
+            toggle_all_lists,
+            search_add,
+            progress_inc,
+            progress_dec,
+            status_picker,
+            rate,
+            rate_step_up,
+            rate_step_down,
+            rate_page_up,
+            rate_page_down,
+            notes,
+            browse_view,
+            browse_sort,
+            browse_discover,
+            browse_refresh,
+            browse_quick_add,
+            browse_status_picker,
+            browse_detail,
+            browse_season_prev,
+            browse_season_next,
+            browse_season_current
+        )
     };
-    apply("quit", &mut keys.quit);
-    apply("help", &mut keys.help);
-    apply("move_down", &mut keys.move_down);
-    apply("move_up", &mut keys.move_up);
-    apply("top", &mut keys.top);
-    apply("bottom", &mut keys.bottom);
-    apply("half_page_down", &mut keys.half_page_down);
-    apply("half_page_up", &mut keys.half_page_up);
-    apply("focus_next", &mut keys.focus_next);
-    apply("focus_prev", &mut keys.focus_prev);
-    apply("scroll_details_down", &mut keys.scroll_details_down);
-    apply("scroll_details_up", &mut keys.scroll_details_up);
-    apply("toggle_media", &mut keys.toggle_media);
-    apply("toggle_browse", &mut keys.toggle_browse);
-    apply("search", &mut keys.search);
-    apply("open_url", &mut keys.open_url);
-    apply("copy_url", &mut keys.copy_url);
-    apply("refresh", &mut keys.refresh);
-    apply("sort", &mut keys.sort);
-    apply("sort_reverse", &mut keys.sort_reverse);
-    apply("toggle_all_lists", &mut keys.toggle_all_lists);
-    apply("search_add", &mut keys.search_add);
-    apply("progress_inc", &mut keys.progress_inc);
-    apply("progress_dec", &mut keys.progress_dec);
-    apply("status_picker", &mut keys.status_picker);
-    apply("rate", &mut keys.rate);
-    apply("rate_step_up", &mut keys.rate_step_up);
-    apply("rate_step_down", &mut keys.rate_step_down);
-    apply("rate_page_up", &mut keys.rate_page_up);
-    apply("rate_page_down", &mut keys.rate_page_down);
-    apply("notes", &mut keys.notes);
-    apply("browse_view", &mut keys.browse_view);
-    apply("browse_sort", &mut keys.browse_sort);
-    apply("browse_discover", &mut keys.browse_discover);
-    apply("browse_refresh", &mut keys.browse_refresh);
-    apply("browse_quick_add", &mut keys.browse_quick_add);
-    apply("browse_status_picker", &mut keys.browse_status_picker);
-    apply("browse_detail", &mut keys.browse_detail);
-    apply("browse_season_prev", &mut keys.browse_season_prev);
-    apply("browse_season_next", &mut keys.browse_season_next);
-    apply("browse_season_current", &mut keys.browse_season_current);
+}
+
+fn parse_keymap(tbl: &dyn TableLike, keys: &mut KeymapConfig, warnings: &mut Vec<String>) {
+    macro_rules! allowed_keys {
+        ($($field:ident),+ $(,)?) => { &[$(stringify!($field)),+] };
+    }
+    warn_unknown_keys(tbl, "keys", for_each_keymap_field!(allowed_keys), warnings);
+
+    macro_rules! apply_fields {
+        ($($field:ident),+ $(,)?) => {
+            $(
+                if let Some(list) = parse_key_list(tbl, stringify!($field), warnings) {
+                    keys.$field = list;
+                }
+            )+
+        };
+    }
+    for_each_keymap_field!(apply_fields);
 }
 
 fn parse_color_overrides(
-    tbl: &toml::Table,
+    tbl: &dyn TableLike,
     overrides: &mut ColorOverrides,
     warnings: &mut Vec<String>,
 ) {
-    for (key, val) in tbl {
+    for (key, val) in tbl.iter() {
         let Some(s) = val.as_str() else {
             warnings.push(format!("ui.colors.{key}: expected color string"));
             continue;
@@ -1479,18 +1416,10 @@ fn parse_color_overrides(
             warnings.push(format!("ui.colors.{key}: invalid color '{trimmed}'"));
             continue;
         };
-        match key.as_str() {
-            "background" => overrides.background = Some(color),
-            "surface" => overrides.surface = Some(color),
-            "text" => overrides.text = Some(color),
-            "muted" => overrides.muted = Some(color),
-            "accent" => overrides.accent = Some(color),
-            "secondary" => overrides.secondary = Some(color),
-            "success" => overrides.success = Some(color),
-            "warning" => overrides.warning = Some(color),
-            "error" => overrides.error = Some(color),
-            "border" => overrides.border = Some(color),
-            _ => warnings.push(format!("ui.colors: unknown color role '{key}'")),
+        if let Some(slot) = overrides.role_mut(key) {
+            *slot = Some(color);
+        } else {
+            warnings.push(format!("ui.colors: unknown color role '{key}'"));
         }
     }
 }
@@ -1521,37 +1450,39 @@ fn format_color_value(color: Color) -> Option<String> {
     }
 }
 
+fn string_array<S: AsRef<str>>(items: impl IntoIterator<Item = S>) -> Item {
+    let mut arr = Array::new();
+    for item in items {
+        arr.push(item.as_ref());
+    }
+    Item::Value(arr.into())
+}
+
+fn write_runtime_settings(root: &mut Table, cfg: &AppConfig) {
+    let ui = ensure_table(root, "ui");
+    ui["theme"] = value(cfg.theme.as_str());
+    ui["score_format"] = value(cfg.score_format.config_value());
+    ui["adaptive_cover_accent"] = value(cfg.adaptive_cover_accent);
+    ui.remove("sort_by");
+    ui.remove("sort_order");
+
+    let library = ensure_table(root, "library");
+    library["sort_by"] = value(cfg.sort_by.config_key());
+    library["sort_order"] = value(cfg.sort_order.config_key());
+}
+
 fn build_fresh_config_document(cfg: &AppConfig) -> DocumentMut {
     let mut doc = DocumentMut::new();
     let root = doc.as_table_mut();
 
-    {
-        let ui = ensure_table(root, "ui");
-        ui["theme"] = value(cfg.theme.as_str());
-        if let Some(bg) = &cfg.background {
-            ui["background"] = value(bg.as_str());
-        }
-        ui["score_format"] = value(cfg.score_format.config_value());
-        ui["adaptive_cover_accent"] = value(cfg.adaptive_cover_accent);
+    write_runtime_settings(root, cfg);
 
-        if !cfg.colors.is_empty() {
-            let colors = ensure_table(ui, "colors");
-            let pairs = [
-                ("background", cfg.colors.background),
-                ("surface", cfg.colors.surface),
-                ("text", cfg.colors.text),
-                ("muted", cfg.colors.muted),
-                ("accent", cfg.colors.accent),
-                ("secondary", cfg.colors.secondary),
-                ("success", cfg.colors.success),
-                ("warning", cfg.colors.warning),
-                ("error", cfg.colors.error),
-                ("border", cfg.colors.border),
-            ];
-            for (name, opt_color) in pairs {
-                if let Some(c) = opt_color.and_then(format_color_value) {
-                    colors[name] = value(c);
-                }
+    if !cfg.colors.is_empty() {
+        let ui = ensure_table(root, "ui");
+        let colors = ensure_table(ui, "colors");
+        for (name, opt_color) in cfg.colors.roles() {
+            if let Some(c) = opt_color.and_then(format_color_value) {
+                colors[name] = value(c);
             }
         }
     }
@@ -1570,32 +1501,7 @@ fn build_fresh_config_document(cfg: &AppConfig) -> DocumentMut {
         let library = ensure_table(root, "library");
         library["default_media"] = value(cfg.library.default_media.config_key());
         library["default_status"] = value(cfg.library.default_status.config_key());
-        library["sort_by"] = value(cfg.sort_by.config_key());
-        library["sort_order"] = value(cfg.sort_order.config_key());
-
-        let mut cols_arr = Array::new();
-        for &col in &cfg.library.columns {
-            cols_arr.push(col.config_key());
-        }
-        library["columns"] = Item::Value(cols_arr.into());
-
-        let has_widths = cfg.library.column_widths.iter().any(Option::is_some);
-        if has_widths {
-            let widths = ensure_table(library, "column_widths");
-            for col in [
-                LibraryColumn::Title,
-                LibraryColumn::List,
-                LibraryColumn::Progress,
-                LibraryColumn::Score,
-                LibraryColumn::AvgScore,
-                LibraryColumn::Airing,
-                LibraryColumn::Notes,
-            ] {
-                if let Some(w) = cfg.library.column_widths[col.index()] {
-                    widths[col.config_key()] = value(i64::from(w));
-                }
-            }
-        }
+        library["columns"] = string_array(cfg.library.columns.iter().map(|c| c.config_key()));
     }
 
     {
@@ -1603,169 +1509,24 @@ fn build_fresh_config_document(cfg: &AppConfig) -> DocumentMut {
         browse["default_view"] = value(cfg.browse.default_view.config_key());
         browse["default_section"] = value(cfg.browse.default_section.config_key());
         browse["hide_in_library"] = value(cfg.browse.hide_in_library);
-
-        let mut cols_arr = Array::new();
-        for &col in &cfg.browse.columns {
-            cols_arr.push(col.config_key());
-        }
-        browse["columns"] = Item::Value(cols_arr.into());
+        browse["columns"] = string_array(cfg.browse.columns.iter().map(|c| c.config_key()));
     }
 
     let default_keys = KeymapConfig::default();
     if *cfg.keys != default_keys {
         let keys_tbl = ensure_table(root, "keys");
-        let pairs: [(&str, &[KeyBinding], &[KeyBinding]); 41] = [
-            ("quit", &cfg.keys.quit, &default_keys.quit),
-            ("help", &cfg.keys.help, &default_keys.help),
-            ("move_down", &cfg.keys.move_down, &default_keys.move_down),
-            ("move_up", &cfg.keys.move_up, &default_keys.move_up),
-            ("top", &cfg.keys.top, &default_keys.top),
-            ("bottom", &cfg.keys.bottom, &default_keys.bottom),
-            (
-                "half_page_down",
-                &cfg.keys.half_page_down,
-                &default_keys.half_page_down,
-            ),
-            (
-                "half_page_up",
-                &cfg.keys.half_page_up,
-                &default_keys.half_page_up,
-            ),
-            ("focus_next", &cfg.keys.focus_next, &default_keys.focus_next),
-            ("focus_prev", &cfg.keys.focus_prev, &default_keys.focus_prev),
-            (
-                "scroll_details_down",
-                &cfg.keys.scroll_details_down,
-                &default_keys.scroll_details_down,
-            ),
-            (
-                "scroll_details_up",
-                &cfg.keys.scroll_details_up,
-                &default_keys.scroll_details_up,
-            ),
-            (
-                "toggle_media",
-                &cfg.keys.toggle_media,
-                &default_keys.toggle_media,
-            ),
-            (
-                "toggle_browse",
-                &cfg.keys.toggle_browse,
-                &default_keys.toggle_browse,
-            ),
-            ("search", &cfg.keys.search, &default_keys.search),
-            ("open_url", &cfg.keys.open_url, &default_keys.open_url),
-            ("copy_url", &cfg.keys.copy_url, &default_keys.copy_url),
-            ("refresh", &cfg.keys.refresh, &default_keys.refresh),
-            ("sort", &cfg.keys.sort, &default_keys.sort),
-            (
-                "sort_reverse",
-                &cfg.keys.sort_reverse,
-                &default_keys.sort_reverse,
-            ),
-            (
-                "toggle_all_lists",
-                &cfg.keys.toggle_all_lists,
-                &default_keys.toggle_all_lists,
-            ),
-            ("search_add", &cfg.keys.search_add, &default_keys.search_add),
-            (
-                "progress_inc",
-                &cfg.keys.progress_inc,
-                &default_keys.progress_inc,
-            ),
-            (
-                "progress_dec",
-                &cfg.keys.progress_dec,
-                &default_keys.progress_dec,
-            ),
-            (
-                "status_picker",
-                &cfg.keys.status_picker,
-                &default_keys.status_picker,
-            ),
-            ("rate", &cfg.keys.rate, &default_keys.rate),
-            (
-                "rate_step_up",
-                &cfg.keys.rate_step_up,
-                &default_keys.rate_step_up,
-            ),
-            (
-                "rate_step_down",
-                &cfg.keys.rate_step_down,
-                &default_keys.rate_step_down,
-            ),
-            (
-                "rate_page_up",
-                &cfg.keys.rate_page_up,
-                &default_keys.rate_page_up,
-            ),
-            (
-                "rate_page_down",
-                &cfg.keys.rate_page_down,
-                &default_keys.rate_page_down,
-            ),
-            ("notes", &cfg.keys.notes, &default_keys.notes),
-            (
-                "browse_view",
-                &cfg.keys.browse_view,
-                &default_keys.browse_view,
-            ),
-            (
-                "browse_sort",
-                &cfg.keys.browse_sort,
-                &default_keys.browse_sort,
-            ),
-            (
-                "browse_discover",
-                &cfg.keys.browse_discover,
-                &default_keys.browse_discover,
-            ),
-            (
-                "browse_refresh",
-                &cfg.keys.browse_refresh,
-                &default_keys.browse_refresh,
-            ),
-            (
-                "browse_quick_add",
-                &cfg.keys.browse_quick_add,
-                &default_keys.browse_quick_add,
-            ),
-            (
-                "browse_status_picker",
-                &cfg.keys.browse_status_picker,
-                &default_keys.browse_status_picker,
-            ),
-            (
-                "browse_detail",
-                &cfg.keys.browse_detail,
-                &default_keys.browse_detail,
-            ),
-            (
-                "browse_season_prev",
-                &cfg.keys.browse_season_prev,
-                &default_keys.browse_season_prev,
-            ),
-            (
-                "browse_season_next",
-                &cfg.keys.browse_season_next,
-                &default_keys.browse_season_next,
-            ),
-            (
-                "browse_season_current",
-                &cfg.keys.browse_season_current,
-                &default_keys.browse_season_current,
-            ),
-        ];
-        for (name, cur, def) in pairs {
-            if cur != def {
-                let mut arr = Array::new();
-                for kb in cur {
-                    arr.push(kb.format_key());
-                }
-                keys_tbl[name] = Item::Value(arr.into());
-            }
+        macro_rules! write_key_overrides {
+            ($($field:ident),+ $(,)?) => {
+                $(
+                    if cfg.keys.$field != default_keys.$field {
+                        keys_tbl[stringify!($field)] = string_array(
+                            cfg.keys.$field.iter().copied().map(KeyBinding::format_key),
+                        );
+                    }
+                )+
+            };
         }
+        for_each_keymap_field!(write_key_overrides);
     }
 
     doc
@@ -1775,25 +1536,7 @@ pub fn save_app_config_to(path: &Path, cfg: &AppConfig) -> Result<(), ConfigErro
     let doc = if let Ok(contents) = fs::read_to_string(path)
         && let Ok(mut existing) = contents.parse::<DocumentMut>()
     {
-        let root = existing.as_table_mut();
-        {
-            let ui = ensure_table(root, "ui");
-            ui["theme"] = value(cfg.theme.as_str());
-            if let Some(bg) = &cfg.background {
-                ui["background"] = value(bg.as_str());
-            } else {
-                ui.remove("background");
-            }
-            ui["score_format"] = value(cfg.score_format.config_value());
-            ui["adaptive_cover_accent"] = value(cfg.adaptive_cover_accent);
-            ui.remove("sort_by");
-            ui.remove("sort_order");
-        }
-        {
-            let library = ensure_table(root, "library");
-            library["sort_by"] = value(cfg.sort_by.config_key());
-            library["sort_order"] = value(cfg.sort_order.config_key());
-        }
+        write_runtime_settings(existing.as_table_mut(), cfg);
         existing
     } else {
         build_fresh_config_document(cfg)
@@ -1939,9 +1682,6 @@ impl ThemePalette {
     #[must_use]
     pub fn from_config(cfg: &AppConfig) -> Self {
         let mut palette = Self::from_name(&cfg.theme);
-        if let Some(bg) = cfg.background.as_deref().and_then(parse_color) {
-            palette.background = bg;
-        }
         cfg.colors.apply_to(&mut palette);
         palette
     }
@@ -2113,13 +1853,13 @@ mod tests {
         let path = dir.join("config.toml");
         fs::write(
             &path,
-            "[ui]\ntheme = \"  nord \"\nbackground = \" #11111b \"\n",
+            "[ui]\ntheme = \"  nord \"\n\n[ui.colors]\nbackground = \" #11111b \"\n",
         )
         .unwrap();
 
         let cfg = load_app_config_from(&path);
         assert_eq!(cfg.theme, "nord");
-        assert_eq!(cfg.background.as_deref(), Some("#11111b"));
+        assert_eq!(cfg.colors.background, Some(Color::Rgb(17, 17, 27)));
 
         let _ = fs::remove_dir_all(dir);
     }
@@ -2129,11 +1869,11 @@ mod tests {
         let dir = unique_temp_dir("bg_only_cfg");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
-        fs::write(&path, "[ui]\nbackground = \"transparent\"\n").unwrap();
+        fs::write(&path, "[ui.colors]\nbackground = \"transparent\"\n").unwrap();
 
         let cfg = load_app_config_from(&path);
         assert_eq!(cfg.theme, DEFAULT_THEME);
-        assert_eq!(cfg.background.as_deref(), Some("transparent"));
+        assert_eq!(cfg.colors.background, Some(Color::Reset));
 
         let palette = ThemePalette::from_config(&cfg);
         assert_eq!(palette.background, Color::Reset);
@@ -2152,7 +1892,10 @@ mod tests {
 
         let cfg = AppConfig {
             theme: "nord".to_owned(),
-            background: Some("#101218".to_owned()),
+            colors: ColorOverrides {
+                background: Some(Color::Rgb(16, 18, 24)),
+                ..ColorOverrides::default()
+            },
             score_format: ScoreFormatPreference::Auto,
             ..AppConfig::default()
         };
@@ -2258,7 +2001,10 @@ mod tests {
 
         let cfg = AppConfig {
             theme: "nord".to_owned(),
-            background: Some("#11111b".to_owned()),
+            colors: ColorOverrides {
+                background: Some(Color::Rgb(17, 17, 27)),
+                ..ColorOverrides::default()
+            },
             score_format: ScoreFormatPreference::Override(ScoreFormat::Point5),
             sort_by: SortField::Title,
             sort_order: SortDirection::Asc,
@@ -2539,9 +2285,6 @@ default_status = "planning"
 sort_by = "title"
 columns = ["title", "score", "progress", "notes"]
 
-[library.column_widths]
-notes = 22
-
 [browse]
 default_view = "list"
 default_section = "popular"
@@ -2591,8 +2334,7 @@ columns = ["title", "popularity", "year"]
 unknown_top = true
 
 [ui]
-theme = "nord"
-background = "not-a-color"
+theme = "not_a_real_theme"
 adaptive_cover_accent = "yes"
 
 [ui.colors]
@@ -2608,19 +2350,19 @@ border_style = "double"
 
 [library]
 columns = ["progress", "bogus_col", "notes"]
-
-[library.column_widths]
-notes = 100
-badcol = 12
 "##,
         )
         .unwrap();
 
         let (cfg, warnings) = load_app_config_with_warnings_from(&path);
-        assert!(!warnings.is_empty());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("ui.theme: unknown theme")),
+            "expected unknown theme warning, got {warnings:?}"
+        );
         // Valid fields survive despite invalid peers.
-        assert_eq!(cfg.theme, "nord");
-        assert!(cfg.background.is_none());
+        assert_eq!(cfg.theme, DEFAULT_THEME);
         assert!(cfg.adaptive_cover_accent);
         assert_eq!(cfg.colors.accent, Some(Color::Rgb(0xaa, 0xbb, 0xcc)));
         assert!(cfg.colors.border.is_none());
@@ -2637,10 +2379,6 @@ badcol = 12
                 LibraryColumn::Progress,
                 LibraryColumn::Notes
             ]
-        );
-        assert_eq!(
-            cfg.library.column_widths[LibraryColumn::Notes.index()],
-            Some(40)
         );
 
         let palette = ThemePalette::from_config(&cfg);

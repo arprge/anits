@@ -613,7 +613,6 @@ fn library_col_drop_priority(col: LibraryColumn, is_auto_list: bool) -> u8 {
 
 fn resolve_library_columns(
     configured: &[LibraryColumn],
-    custom_widths: &[Option<u16>; LibraryColumn::COUNT],
     inner_width: u16,
     show_all_lists: bool,
 ) -> ResolvedLibraryColumns {
@@ -668,8 +667,7 @@ fn resolve_library_columns(
                 if c == LibraryColumn::Title {
                     0
                 } else {
-                    custom_widths[c.index()]
-                        .unwrap_or_else(|| default_library_col_width(c, has_list, inner_width))
+                    default_library_col_width(c, has_list, inner_width)
                 }
             })
             .sum();
@@ -732,8 +730,7 @@ fn resolve_library_columns(
         widths[i] = if col == LibraryColumn::Title {
             title_min
         } else {
-            custom_widths[col.index()]
-                .unwrap_or_else(|| default_library_col_width(col, has_list, inner_width))
+            default_library_col_width(col, has_list, inner_width)
         };
     }
 
@@ -827,12 +824,7 @@ pub(super) fn render_anime_table(
         return;
     }
 
-    let resolved = resolve_library_columns(
-        view.columns,
-        view.column_widths,
-        inner.width,
-        show_all_lists,
-    );
+    let resolved = resolve_library_columns(view.columns, inner.width, show_all_lists);
     let active_cols = resolved.as_slice();
 
     let header_style = Style::default()
