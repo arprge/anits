@@ -9,14 +9,14 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Clear, Padding, Paragraph, Wrap};
-use ratatui_image::{ResizeEncodeRender, StatefulImage, protocol::StatefulProtocol};
+use ratatui_image::Image;
 
 use crate::api::RateLimitInfo;
 use crate::app::{
     ActiveModal, AppPage, AppState, AuthField, FilterScope, FocusPane, LayoutRegions, Screen,
     ToastLevel,
 };
-use crate::cache::COVER_RESIZE;
+use crate::cache::CoverProtocol;
 use crate::config::{
     ANILIST_OAUTH_PIN, BorderStyleConfig, BrowseColumn, DEFAULT_CLIENT_ID, LayoutConfig,
     LibraryColumn, ThemePalette,
@@ -2002,7 +2002,7 @@ struct CoverSlot<'a> {
     cover_area: Rect,
     media_id: MediaId,
     palette: ThemePalette,
-    proto: Option<&'a mut StatefulProtocol>,
+    proto: Option<&'a mut CoverProtocol>,
     is_loading: bool,
     is_failed: bool,
     last_cover_area: &'a mut Rect,
@@ -2018,19 +2018,14 @@ fn render_cover_slot(frame: &mut Frame<'_>, slot: CoverSlot<'_>) {
 
     match slot.proto {
         Some(proto) => {
-            if proto
-                .needs_resize(&COVER_RESIZE, slot.cover_area.into())
-                .is_some()
-            {
+            if proto.needs_resize(slot.cover_area.into()).is_some() {
                 slot.pending_reencodes
                     .push((slot.media_id, slot.cover_area));
                 render_cover_placeholder(frame, slot.cover_area, "Sizing...", slot.palette);
+            } else if let Some(encoded) = proto.protocol() {
+                frame.render_widget(Image::new(encoded), slot.cover_area);
             } else {
-                frame.render_stateful_widget(
-                    StatefulImage::default().resize(COVER_RESIZE),
-                    slot.cover_area,
-                    proto,
-                );
+                render_cover_placeholder(frame, slot.cover_area, "Sizing...", slot.palette);
             }
         }
         None => {

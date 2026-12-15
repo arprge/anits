@@ -5,7 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anits::cache::{
     LibrarySnapshot, SNAPSHOT_SCHEMA_VERSION, SnapshotMode, binary_snapshot_path,
-    encode_binary_snapshot, load_library_snapshot, pad_cover_vertical, peek_snapshot_freshness,
+    encode_binary_snapshot, fast_resize_rgba8, load_library_snapshot, pad_cover_vertical,
+    peek_snapshot_freshness,
 };
 use anits::domain::{
     AnimeItem, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId, NextAiringEpisode,
@@ -209,5 +210,38 @@ fn bench_pad_cover_vertical(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_cache_snapshots, bench_pad_cover_vertical);
+fn bench_cover_resize(c: &mut Criterion) {
+    let src = ImageBuffer::from_fn(460, 690, |x, y| {
+        Rgba([
+            (x % 256) as u8,
+            (y % 256) as u8,
+            ((x + y) % 256) as u8,
+            255,
+        ])
+    });
+
+    let mut group = c.benchmark_group("cover_resize_460x690_to_240x360");
+    group.throughput(Throughput::Bytes(460 * 690 * 4));
+    group.bench_function("before_image_triangle", |b| {
+        b.iter(|| {
+            image::imageops::resize(
+                std::hint::black_box(&src),
+                240,
+                360,
+                image::imageops::FilterType::Triangle,
+            )
+        });
+    });
+    group.bench_function("after_fast_image_resize_catmull_rom", |b| {
+        b.iter(|| fast_resize_rgba8(std::hint::black_box(&src), 240, 360));
+    });
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_cache_snapshots,
+    bench_pad_cover_vertical,
+    bench_cover_resize
+);
 criterion_main!(benches);

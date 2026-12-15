@@ -751,9 +751,9 @@ fn cover_slot_tracks_loading_missing_sizing_and_ready_states() {
         .unwrap();
     assert!(buffer_to_string(terminal.backend()).contains("No Cover"));
 
-    // 4. Unresized StatefulProtocol triggers pending_reencodes + Sizing placeholder
+    // 4. Unresized CoverProtocol triggers pending_reencodes + Sizing placeholder
     let picker = Picker::halfblocks();
-    let mut proto = picker.new_resize_protocol(DynamicImage::new_rgba8(64, 96));
+    let mut proto = CoverProtocol::new(DynamicImage::new_rgba8(64, 96), picker);
     terminal
         .draw(|f| {
             render_cover_slot(
@@ -774,9 +774,9 @@ fn cover_slot_tracks_loading_missing_sizing_and_ready_states() {
     assert_eq!(pending, vec![(media_id, cover_area)]);
     assert!(buffer_to_string(terminal.backend()).contains("Sizing..."));
 
-    // 5. After background resize_encode, renders StatefulImage without pending_reencodes
-    if let Some(target) = proto.needs_resize(&COVER_RESIZE, cover_area.into()) {
-        proto.resize_encode(&COVER_RESIZE, target);
+    // 5. After background resize_encode, renders Image without pending_reencodes
+    if let Some(target) = proto.needs_resize(cover_area.into()) {
+        proto.resize_encode(target);
     }
     pending.clear();
     terminal
@@ -1985,7 +1985,7 @@ fn adaptive_cover_accent_tints_spotlight_only_when_enabled() {
 
     let picker = Picker::halfblocks();
     let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(4, 4, Rgba([220, 40, 60, 255])));
-    let proto = picker.new_resize_protocol(img);
+    let proto = CoverProtocol::new(img, picker);
     let cover_rgb = [220, 40, 60];
     let expected_spotlight = crate::color::adaptive_accent(cover_rgb, palette);
     assert_ne!(expected_spotlight, palette.accent);
@@ -3226,9 +3226,9 @@ fn browse_media_detail_modal_renders_cover_metadata_and_avoids_reencode_ping_pon
             300,
             image::Rgba([40, 120, 220, 255]),
         ));
-        let mut proto = picker.new_resize_protocol(img);
-        if let Some(target) = proto.needs_resize(&COVER_RESIZE, modal_cover_area.into()) {
-            proto.resize_encode(&COVER_RESIZE, target);
+        let mut proto = CoverProtocol::new(img, picker);
+        if let Some(target) = proto.needs_resize(modal_cover_area.into()) {
+            proto.resize_encode(target);
         }
         state.cover_cache.insert(grid_items[0].id, proto);
         state.pending_reencodes.clear();

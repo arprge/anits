@@ -507,7 +507,7 @@ fn oklch_adaptive_cover_accent_and_overview_invalidation() {
     let mut state = authenticated_state(LibraryCollection::from_lists(lists));
     state.focus = FocusPane::Details;
 
-    let proto = Picker::halfblocks().new_resize_protocol(cover_img);
+    let proto = anits::cache::CoverProtocol::new(cover_img, Picker::halfblocks());
     state
         .cover_cache
         .insert_with_accent(media_id(42), proto, Some(extracted_rgb));

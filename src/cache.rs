@@ -1,5 +1,6 @@
 //! On-disk library snapshots and bounded async cover-image caching.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::Read;
 use std::num::NonZeroUsize;
@@ -8,11 +9,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fast_image_resize::images::{Image as FirImage, ImageRef as FirImageRef};
+use fast_image_resize::{
+    FilterType as FirFilterType, PixelType as FirPixelType, ResizeAlg, ResizeOptions, Resizer,
+    SrcCropping,
+};
 use lru::LruCache;
-use ratatui::layout::Rect;
+use ratatui::layout::{Rect, Size};
 use ratatui_image::picker::Picker;
-use ratatui_image::protocol::StatefulProtocol;
-use ratatui_image::{Resize, ResizeEncodeRender};
+use ratatui_image::protocol::Protocol;
+use ratatui_image::{FontSize, Resize};
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -29,7 +35,15 @@ pub const SNAPSHOT_FLAG_RAW: u32 = 0;
 pub const SNAPSHOT_FLAG_LZ4: u32 = 1;
 pub const MAX_UNCOMPRESSED_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 
-pub(crate) const COVER_RESIZE: Resize = Resize::Scale(Some(image::imageops::FilterType::Triangle));
+thread_local! {
+    static THREAD_RESIZER: RefCell<Resizer> = RefCell::new(Resizer::new());
+}
+
+const FAST_RESIZE_OPTIONS: ResizeOptions = ResizeOptions {
+    algorithm: ResizeAlg::Convolution(FirFilterType::CatmullRom),
+    cropping: SrcCropping::None,
+    mul_div_alpha: true,
+};
 
 const DEFAULT_COVER_CACHE_CAPACITY: usize = 48;
 const MAX_CONCURRENT_COVER_DOWNLOADS: usize = 6;
@@ -455,14 +469,158 @@ pub fn remove_library_snapshot(cache_dir: &Path, username: &str) {
     remove_library_snapshot_for(cache_dir, username, MediaType::Manga);
 }
 
+/// Stateful cover-image protocol backed by SIMD-accelerated `fast_image_resize`.
+///
+/// Retains the decoded RGBA8 cover bitmap and encodes a terminal-specific
+/// [`ratatui_image::protocol::Protocol`] for the requested cell dimensions using
+/// SIMD convolution with premultiplied alpha instead of `image`'s scalar resizer.
+pub struct CoverProtocol {
+    source: Arc<image::RgbaImage>,
+    picker: Picker,
+    encoded: Option<Protocol>,
+}
+
+impl CoverProtocol {
+    #[must_use]
+    pub fn new(image: image::DynamicImage, picker: Picker) -> Self {
+        Self {
+            source: Arc::new(image.into_rgba8()),
+            picker,
+            encoded: None,
+        }
+    }
+
+    #[must_use]
+    pub fn size_for(&self, max_area: Size) -> Size {
+        if max_area.width == 0 || max_area.height == 0 {
+            return Size::ZERO;
+        }
+        let (src_w, src_h) = (self.source.width(), self.source.height());
+        let font_size = self.picker.font_size();
+        if src_w == 0 || src_h == 0 || font_size.width == 0 || font_size.height == 0 {
+            return Size::ZERO;
+        }
+        let max_px_w = u32::from(max_area.width) * u32::from(font_size.width);
+        let max_px_h = u32::from(max_area.height) * u32::from(font_size.height);
+        let (fit_w, fit_h) = fit_area_proportionally(src_w, src_h, max_px_w, max_px_h);
+        round_pixel_size_to_cells(fit_w, fit_h, font_size)
+    }
+
+    #[must_use]
+    pub fn needs_resize(&self, target_area: Size) -> Option<Size> {
+        let fitted = self.size_for(target_area);
+        if fitted.width == 0 || fitted.height == 0 {
+            return None;
+        }
+        if self.encoded.as_ref().map(Protocol::size) == Some(fitted) {
+            None
+        } else {
+            Some(fitted)
+        }
+    }
+
+    pub fn resize_encode(&mut self, target_size: Size) {
+        if target_size.width == 0 || target_size.height == 0 {
+            return;
+        }
+        let font_size = self.picker.font_size();
+        if font_size.width == 0 || font_size.height == 0 {
+            return;
+        }
+        let resized = resize_and_pad_for_cells(&self.source, font_size, target_size);
+        let dyn_img = image::DynamicImage::ImageRgba8(resized);
+        if let Ok(proto) = self
+            .picker
+            .new_protocol(dyn_img, target_size, Resize::Fit(None))
+        {
+            self.encoded = Some(proto);
+        }
+    }
+
+    #[must_use]
+    pub fn protocol(&self) -> Option<&Protocol> {
+        self.encoded.as_ref()
+    }
+}
+
+/// Resizes an RGBA8 image to `(dst_w, dst_h)` using `fast_image_resize` SIMD convolution
+/// (AVX2 / SSE4.1 / NEON / WASM SIMD128) with premultiplied alpha and a thread-local
+/// scratch buffer.
+#[must_use]
+pub fn fast_resize_rgba8(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::RgbaImage {
+    if dst_w == 0 || dst_h == 0 || src.width() == 0 || src.height() == 0 {
+        return image::RgbaImage::new(dst_w, dst_h);
+    }
+    if src.width() == dst_w && src.height() == dst_h {
+        return src.clone();
+    }
+    let Ok(src_view) = FirImageRef::new(src.width(), src.height(), src.as_raw(), FirPixelType::U8x4)
+    else {
+        return image::RgbaImage::new(dst_w, dst_h);
+    };
+    let mut dst_image = FirImage::new(dst_w, dst_h, FirPixelType::U8x4);
+    THREAD_RESIZER.with_borrow_mut(|resizer| {
+        let _ = resizer.resize(&src_view, &mut dst_image, Some(&FAST_RESIZE_OPTIONS));
+    });
+    image::RgbaImage::from_raw(dst_w, dst_h, dst_image.into_vec())
+        .expect("fast_image_resize RGBA buffer matches target dimensions")
+}
+
+fn resize_and_pad_for_cells(
+    src: &image::RgbaImage,
+    font_size: FontSize,
+    target_size: Size,
+) -> image::RgbaImage {
+    let canvas_w = u32::from(target_size.width) * u32::from(font_size.width);
+    let canvas_h = u32::from(target_size.height) * u32::from(font_size.height);
+    let (fit_w, fit_h) = fit_area_proportionally(src.width(), src.height(), canvas_w, canvas_h);
+    let resized = fast_resize_rgba8(src, fit_w, fit_h);
+    if fit_w == canvas_w && fit_h == canvas_h {
+        return resized;
+    }
+    let mut canvas = vec![0u8; (canvas_w as usize) * (canvas_h as usize) * 4];
+    let src_row_bytes = (fit_w as usize) * 4;
+    let dst_row_bytes = (canvas_w as usize) * 4;
+    for (dst_row, src_row) in canvas
+        .chunks_exact_mut(dst_row_bytes)
+        .zip(resized.as_raw().chunks_exact(src_row_bytes))
+    {
+        dst_row[..src_row_bytes].copy_from_slice(src_row);
+    }
+    image::RgbaImage::from_raw(canvas_w, canvas_h, canvas)
+        .expect("allocated RGBA canvas matches dimensions")
+}
+
+fn fit_area_proportionally(width: u32, height: u32, nwidth: u32, nheight: u32) -> (u32, u32) {
+    if width == 0 || height == 0 || nwidth == 0 || nheight == 0 {
+        return (0, 0);
+    }
+    let wratio = f64::from(nwidth) / f64::from(width);
+    let hratio = f64::from(nheight) / f64::from(height);
+    let ratio = wratio.min(hratio);
+    let nw = (f64::from(width) * ratio)
+        .round()
+        .clamp(1.0, f64::from(nwidth)) as u32;
+    let nh = (f64::from(height) * ratio)
+        .round()
+        .clamp(1.0, f64::from(nheight)) as u32;
+    (nw, nh)
+}
+
+fn round_pixel_size_to_cells(img_width: u32, img_height: u32, font_size: FontSize) -> Size {
+    let width = (img_width as f32 / f32::from(font_size.width)).ceil() as u16;
+    let height = (img_height as f32 / f32::from(font_size.height)).ceil() as u16;
+    Size::new(width, height)
+}
+
 pub struct CoverLoaded {
     pub media_id: MediaId,
-    pub result: Result<StatefulProtocol, String>,
+    pub result: Result<CoverProtocol, String>,
     pub accent: Option<[u8; 3]>,
 }
 
 struct CoverCacheEntry {
-    proto: StatefulProtocol,
+    proto: CoverProtocol,
     accent: Option<[u8; 3]>,
 }
 
@@ -489,11 +647,11 @@ impl CoverCache {
         }
     }
 
-    pub fn get_mut(&mut self, id: MediaId) -> Option<&mut StatefulProtocol> {
+    pub fn get_mut(&mut self, id: MediaId) -> Option<&mut CoverProtocol> {
         self.entries.get_mut(&id).map(|entry| &mut entry.proto)
     }
 
-    /// Returns the exact cell dimensions that `COVER_RESIZE` will render this cover into
+    /// Returns the exact cell dimensions that this cover will render into
     /// inside `max_area`, accounting for both the image's aspect ratio and the terminal's
     /// actual font cell size. Returns `None` if the cover is not yet decoded in cache.
     #[must_use]
@@ -502,7 +660,7 @@ impl CoverCache {
             return None;
         }
         let entry = self.entries.peek(&id)?;
-        let size = entry.proto.size_for(COVER_RESIZE, max_area.into());
+        let size = entry.proto.size_for(max_area.into());
         (size.width > 0 && size.height > 0).then_some((size.width, size.height))
     }
 
@@ -511,18 +669,18 @@ impl CoverCache {
         self.entries.peek(&id).and_then(|entry| entry.accent)
     }
 
-    pub fn take(&mut self, id: MediaId) -> Option<StatefulProtocol> {
+    pub fn take(&mut self, id: MediaId) -> Option<CoverProtocol> {
         self.entries.pop(&id).map(|entry| entry.proto)
     }
 
-    pub fn insert(&mut self, id: MediaId, proto: StatefulProtocol) {
+    pub fn insert(&mut self, id: MediaId, proto: CoverProtocol) {
         self.insert_with_accent(id, proto, None);
     }
 
     pub fn insert_with_accent(
         &mut self,
         id: MediaId,
-        proto: StatefulProtocol,
+        proto: CoverProtocol,
         accent: Option<[u8; 3]>,
     ) {
         self.in_flight.remove(&id);
@@ -642,7 +800,7 @@ impl CoverLoader {
 
     pub fn reencode_cover(
         media_id: MediaId,
-        mut proto: StatefulProtocol,
+        mut proto: CoverProtocol,
         target_area: Rect,
         tx: mpsc::UnboundedSender<CoverLoaded>,
     ) {
@@ -776,7 +934,7 @@ async fn load_or_fetch_cover(
     decode_semaphore: Arc<Semaphore>,
     url: String,
     target_area: Rect,
-) -> (Result<StatefulProtocol, String>, Option<[u8; 3]>) {
+) -> (Result<CoverProtocol, String>, Option<[u8; 3]>) {
     {
         let Ok(decode_permit) = Arc::clone(&decode_semaphore).acquire_owned().await else {
             return (Err("cover decode semaphore closed".to_owned()), None);
@@ -828,7 +986,7 @@ async fn decode_and_encode<B>(
     bytes: B,
     picker: Picker,
     target_area: Rect,
-) -> Result<(StatefulProtocol, Option<[u8; 3]>), String>
+) -> Result<(CoverProtocol, Option<[u8; 3]>), String>
 where
     B: AsRef<[u8]> + Send + 'static,
 {
@@ -837,7 +995,7 @@ where
             .map_err(|e| format!("image decode failed: {e}"))?;
         let accent = crate::color::extract_cover_accent(&img);
         let img = pad_cover_vertical(normalize_cover_aspect(img));
-        let mut proto = picker.new_resize_protocol(img);
+        let mut proto = CoverProtocol::new(img, picker);
         pre_encode_protocol(&mut proto, target_area);
         Ok((proto, accent))
     })
@@ -918,12 +1076,12 @@ pub fn pad_cover_vertical(img: image::DynamicImage) -> image::DynamicImage {
     image::DynamicImage::ImageRgba8(canvas)
 }
 
-fn pre_encode_protocol(proto: &mut StatefulProtocol, target_area: Rect) {
+fn pre_encode_protocol(proto: &mut CoverProtocol, target_area: Rect) {
     if target_area.width > 0
         && target_area.height > 0
-        && let Some(rect) = proto.needs_resize(&COVER_RESIZE, target_area.into())
+        && let Some(rect) = proto.needs_resize(target_area.into())
     {
-        proto.resize_encode(&COVER_RESIZE, rect);
+        proto.resize_encode(rect);
     }
 }
 
@@ -1023,10 +1181,10 @@ mod tests {
         Picker::halfblocks()
     }
 
-    fn dummy_protocol() -> StatefulProtocol {
+    fn dummy_protocol() -> CoverProtocol {
         let img =
             DynamicImage::ImageRgba8(ImageBuffer::from_pixel(4, 4, Rgba([200, 100, 50, 255])));
-        test_picker().new_resize_protocol(img)
+        CoverProtocol::new(img, test_picker())
     }
 
     fn tiny_png_bytes() -> Vec<u8> {
@@ -1707,5 +1865,71 @@ mod tests {
             .expect("load manga");
         assert_eq!(loaded_manga.bundle.trending[0].title, "Cached Manga");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_resize_rgba8_handles_downscale_upscale_identity_and_alpha() {
+        let src = ImageBuffer::from_pixel(460, 690, Rgba([100, 150, 220, 255]));
+        let down = fast_resize_rgba8(&src, 180, 270);
+        assert_eq!(down.dimensions(), (180, 270));
+        assert_eq!(*down.get_pixel(90, 135), Rgba([100, 150, 220, 255]));
+
+        let up = fast_resize_rgba8(&down, 360, 540);
+        assert_eq!(up.dimensions(), (360, 540));
+        assert_eq!(*up.get_pixel(180, 270), Rgba([100, 150, 220, 255]));
+
+        let same = fast_resize_rgba8(&down, 180, 270);
+        assert_eq!(same.dimensions(), (180, 270));
+
+        let empty = fast_resize_rgba8(&src, 0, 100);
+        assert_eq!(empty.dimensions(), (0, 100));
+
+        // Premultiplied alpha: resizing a padded image keeps fully transparent border rows
+        // transparent and avoids darkening opaque interior pixels.
+        let padded = pad_cover_vertical(DynamicImage::ImageRgba8(src)).into_rgba8();
+        let resized_padded = fast_resize_rgba8(&padded, 180, 280);
+        assert_eq!(resized_padded.get_pixel(90, 0)[3], 0);
+        assert_eq!(*resized_padded.get_pixel(90, 140), Rgba([100, 150, 220, 255]));
+    }
+
+    #[test]
+    fn cover_protocol_size_for_matches_ratatui_scale_and_tracks_resize_state() {
+        let picker = Picker::halfblocks();
+        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
+            460,
+            690,
+            Rgba([80, 140, 220, 255]),
+        ));
+        let reference = picker.new_resize_protocol(img.clone());
+        let mut fast = CoverProtocol::new(img, picker);
+
+        for (w, h) in [(16, 12), (24, 18), (30, 15), (12, 20)] {
+            let max_area = Size::new(w, h);
+            assert_eq!(
+                fast.size_for(max_area),
+                reference.size_for(Resize::Scale(None), max_area),
+                "size_for mismatch at {w}x{h}"
+            );
+        }
+
+        let target = Size::new(24, 18);
+        let needed = fast
+            .needs_resize(target)
+            .expect("unencoded protocol needs resize");
+        assert!(fast.protocol().is_none());
+
+        fast.resize_encode(needed);
+        assert!(fast.protocol().is_some());
+        assert_eq!(fast.protocol().map(Protocol::size), Some(needed));
+        assert!(fast.needs_resize(target).is_none());
+
+        // Different area triggers a new resize request.
+        let larger = Size::new(36, 28);
+        let next = fast
+            .needs_resize(larger)
+            .expect("larger area should trigger resize");
+        assert_ne!(next, needed);
+        fast.resize_encode(next);
+        assert!(fast.needs_resize(larger).is_none());
     }
 }

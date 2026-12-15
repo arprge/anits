@@ -16,10 +16,12 @@ exclude = [".agents/", "skills-lock.json", "assets/"]
 anyhow = "1"
 crossterm = { version = "0.29", features = ["event-stream"] }
 dirs = "7"
+fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
 futures-core = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 lru = "0.19"
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+mimalloc = "0.1"
 nucleo-matcher = "0.3"
 open = "5"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }

@@ -1578,12 +1578,13 @@ fn help_modal_toggles_adaptive_accent_and_saves_config() {
 
 #[test]
 fn cover_loaded_stores_accent_via_insert_with_accent() {
+    use crate::cache::CoverProtocol;
     use image::{DynamicImage, ImageBuffer, Rgba};
     use ratatui_image::picker::Picker;
 
     let mut state = authenticated_state(sample_library());
     let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(4, 4, Rgba([220, 40, 60, 255])));
-    let proto = Picker::halfblocks().new_resize_protocol(img);
+    let proto = CoverProtocol::new(img, Picker::halfblocks());
 
     let _ = state.apply_event(AppEvent::CoverLoaded(CoverLoaded {
         media_id: media_id(1),
