@@ -1,9 +1,9 @@
 //! Entrypoint for the `anits` binary.
 
+use std::error::Error;
 use std::io::{self, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -51,8 +51,8 @@ impl Drop for TerminalGuard {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn Error>> {
     let (app_config, config_warnings) = load_app_config_with_warnings();
     let auth = load_auth_session()?;
     let client = AnilistClient::new()?;
@@ -105,5 +105,5 @@ async fn main() -> Result<()> {
     .await;
 
     drop(_guard);
-    run_result
+    run_result.map_err(Into::into)
 }

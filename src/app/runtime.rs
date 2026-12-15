@@ -1,6 +1,7 @@
 //! Async event loop, command executor, synchronized crossterm backend, and clipboard helpers.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -239,7 +240,7 @@ pub async fn run_app<B: Backend>(
     auth: AuthSession,
     client: AnilistClient,
     picker: Picker,
-) -> anyhow::Result<()> {
+) -> io::Result<()> {
     run_app_with_warnings(terminal, app_config, Vec::new(), auth, client, picker).await
 }
 
@@ -250,7 +251,7 @@ pub async fn run_app_with_warnings<B: Backend>(
     auth: AuthSession,
     client: AnilistClient,
     picker: Picker,
-) -> anyhow::Result<()> {
+) -> io::Result<()> {
     let mut state = AppState::from_config(app_config, auth.clone());
     state.apply_startup_config_warnings(&startup_warnings);
 
@@ -325,39 +326,11 @@ pub async fn run_app_with_warnings<B: Backend>(
                 PersistOp::SaveAuthSession(session) => {
                     let res =
                         tokio::task::spawn_blocking(move || save_auth_session(&session)).await;
-                    match res {
-                        Ok(Ok(())) => {}
-                        Ok(Err(err)) => {
-                            let _ = persist_app_tx.send(AppEvent::Notice {
-                                message: format!("Failed to save auth session: {err}"),
-                                level: ToastLevel::Warning,
-                            });
-                        }
-                        Err(err) => {
-                            let _ = persist_app_tx.send(AppEvent::Notice {
-                                message: format!("Auth persistence task failed: {err}"),
-                                level: ToastLevel::Warning,
-                            });
-                        }
-                    }
+                    report_persist_result(&persist_app_tx, "auth session", "Auth", res);
                 }
                 PersistOp::SaveAppConfig(cfg) => {
                     let res = tokio::task::spawn_blocking(move || save_app_config(&cfg)).await;
-                    match res {
-                        Ok(Ok(())) => {}
-                        Ok(Err(err)) => {
-                            let _ = persist_app_tx.send(AppEvent::Notice {
-                                message: format!("Failed to save config: {err}"),
-                                level: ToastLevel::Warning,
-                            });
-                        }
-                        Err(err) => {
-                            let _ = persist_app_tx.send(AppEvent::Notice {
-                                message: format!("Config persistence task failed: {err}"),
-                                level: ToastLevel::Warning,
-                            });
-                        }
-                    }
+                    report_persist_result(&persist_app_tx, "config", "Config", res);
                 }
             }
         }
@@ -515,13 +488,13 @@ fn draw_and_schedule_reencode<B: Backend>(
     terminal: &mut Terminal<B>,
     state: &mut AppState,
     ctx: &mut RuntimeContext,
-) -> anyhow::Result<()> {
+) -> io::Result<()> {
     let prev_grid_shape = (state.seasonals.grid_cols, state.seasonals.grid_visible_rows);
     terminal
         .draw(|frame| {
             crate::ui::render(frame, state);
         })
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .map_err(|e| io::Error::other(e.to_string()))?;
 
     if state.page == super::AppPage::Seasonals
         && (state.seasonals.grid_cols, state.seasonals.grid_visible_rows) != prev_grid_shape
@@ -1372,6 +1345,29 @@ fn extract_retry_after(err: &AnilistError) -> Option<u64> {
     match err {
         AnilistError::RateLimited { retry_after_secs } => Some(*retry_after_secs),
         _ => None,
+    }
+}
+
+fn report_persist_result<E: std::fmt::Display>(
+    app_tx: &mpsc::UnboundedSender<AppEvent>,
+    target: &str,
+    task_label: &str,
+    res: Result<Result<(), E>, tokio::task::JoinError>,
+) {
+    match res {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            let _ = app_tx.send(AppEvent::Notice {
+                message: format!("Failed to save {target}: {err}"),
+                level: ToastLevel::Warning,
+            });
+        }
+        Err(err) => {
+            let _ = app_tx.send(AppEvent::Notice {
+                message: format!("{task_label} persistence task failed: {err}"),
+                level: ToastLevel::Warning,
+            });
+        }
     }
 }
 

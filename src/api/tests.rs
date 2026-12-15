@@ -490,7 +490,7 @@ impl MockServer {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn fetch_full_library_recovers_from_cold_start_connection_drop() {
     let server = MockServer::start(vec![
         MockReply::Drop,
@@ -511,7 +511,7 @@ async fn fetch_full_library_recovers_from_cold_start_connection_drop() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn fetch_full_library_recovers_from_transient_503() {
     let server = MockServer::start(vec![
         MockReply::status("503 Service Unavailable", "temporarily unavailable"),
@@ -532,7 +532,7 @@ async fn fetch_full_library_recovers_from_transient_503() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn rate_limited_response_is_not_retried_and_sets_local_backoff() {
     use std::io::Write;
     use std::net::TcpListener;
@@ -578,7 +578,7 @@ async fn rate_limited_response_is_not_retried_and_sets_local_backoff() {
     let _ = server.join();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn multi_chunk_fetch_paces_requests_and_merges_chunks() {
     use std::io::Write;
     use std::net::TcpListener;
@@ -617,7 +617,7 @@ async fn multi_chunk_fetch_paces_requests_and_merges_chunks() {
     let _ = server.join();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn fetch_full_library_for_manga_sends_type_and_maps_chapters() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -685,7 +685,7 @@ async fn fetch_full_library_for_manga_sends_type_and_maps_chapters() {
     let _ = server.join();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn save_notes_sends_notes_variable_and_normalizes_empty_response() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -733,7 +733,7 @@ async fn save_notes_sends_notes_variable_and_normalizes_empty_response() {
     let _ = server.join();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn fetch_seasonal_anime_paginates_and_deduplicates() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -853,7 +853,7 @@ async fn fetch_seasonal_anime_paginates_and_deduplicates() {
     let _ = server.join();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn search_media_handles_anime_and_manga_and_empty_query() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -932,7 +932,7 @@ async fn search_media_handles_anime_and_manga_and_empty_query() {
     let _ = server.join();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn fetch_browse_anime_decodes_all_five_sections_in_single_request() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1071,7 +1071,7 @@ async fn fetch_browse_anime_decodes_all_five_sections_in_single_request() {
     let _ = server.join();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn fetch_browse_manga_decodes_three_sections() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -1160,7 +1160,7 @@ async fn fetch_browse_manga_decodes_three_sections() {
     let _ = server.join();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn http_400_invalid_token_maps_to_unauthorized() {
     let server = MockServer::start(vec![MockReply::status(
         "400 Bad Request",
@@ -1177,7 +1177,7 @@ async fn http_400_invalid_token_maps_to_unauthorized() {
     assert_eq!(server.finish().len(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn http_400_non_auth_graphql_error_maps_to_graphql_error() {
     let server = MockServer::start(vec![MockReply::status(
         "400 Bad Request",
@@ -1194,7 +1194,7 @@ async fn http_400_non_auth_graphql_error_maps_to_graphql_error() {
     assert_eq!(server.finish().len(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn http_403_and_400_validation_graphql_errors_surface_clean_messages() {
     let server = MockServer::start(vec![
         MockReply::status(
@@ -1227,7 +1227,7 @@ async fn http_403_and_400_validation_graphql_errors_surface_clean_messages() {
     assert_eq!(server.finish().len(), 2);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn transport_failure_resets_http_pool_and_recovers_on_subsequent_retry() {
     let ok_manga_body = r#"{
       "data": {

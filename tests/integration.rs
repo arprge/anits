@@ -197,7 +197,7 @@ fn sync_crossterm_backend_balances_mode_2026_across_draw_and_clear() {
 // Binary .rkyv + lz4_flex Cache & Legacy JSON Fallback
 // ============================================================================
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn binary_rkyv_lz4_cache_lifecycle_and_freshness() {
     let dir = unique_temp_dir("exp2_cache");
     std::fs::create_dir_all(&dir).expect("create temp cache dir");

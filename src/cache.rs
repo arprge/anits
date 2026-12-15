@@ -880,6 +880,14 @@ fn hash_cover_url(url: &str) -> u64 {
     hash
 }
 
+fn refresh_http_client(shared_http: &Arc<RwLock<reqwest::Client>>) {
+    if let Ok(fresh) = crate::api::build_http_client() {
+        *shared_http
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fresh;
+    }
+}
+
 async fn download_cover_bytes(
     shared_http: &Arc<RwLock<reqwest::Client>>,
     url: &str,
@@ -887,14 +895,12 @@ async fn download_cover_bytes(
     for attempt in 0..2 {
         let http = shared_http
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let response = match http.get(url).send().await {
             Ok(resp) => resp,
             Err(e) => {
-                if let Ok(fresh) = crate::api::build_http_client() {
-                    *shared_http.write().unwrap_or_else(|e| e.into_inner()) = fresh;
-                }
+                refresh_http_client(shared_http);
                 if attempt == 0 {
                     continue;
                 }
@@ -908,9 +914,7 @@ async fn download_cover_bytes(
         match response.bytes().await {
             Ok(bytes) => return Ok(bytes.to_vec()),
             Err(e) => {
-                if let Ok(fresh) = crate::api::build_http_client() {
-                    *shared_http.write().unwrap_or_else(|e| e.into_inner()) = fresh;
-                }
+                refresh_http_client(shared_http);
                 if attempt == 0 {
                     continue;
                 }
@@ -1208,7 +1212,7 @@ mod tests {
         assert_eq!(sanitize_username(" . "), "_");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn snapshot_roundtrip_rebuilds_search_haystack_and_remove_cleans_up() {
         let dir = unique_temp_dir("roundtrip");
         let library = sample_library();
@@ -1272,7 +1276,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn snapshot_rejects_schema_version_and_username_mismatch() {
         let dir = unique_temp_dir("mismatch");
         let library = sample_library();
@@ -1304,7 +1308,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn binary_snapshot_rejects_corruption() {
         let dir = unique_temp_dir("corrupt_rkyv");
         let library = sample_library();
@@ -1455,7 +1459,7 @@ mod tests {
         assert!(!min_cache.contains(id2));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn cover_loader_loads_from_disk_and_reencodes_off_thread() {
         let dir = unique_temp_dir("cover_disk");
         std::fs::create_dir_all(&dir).expect("create covers dir");
@@ -1491,7 +1495,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn cover_loader_rejects_http_error_and_empty_body_without_writing_cache() {
         let dir = unique_temp_dir("cover_http_err");
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback server");
@@ -1531,7 +1535,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn cover_loader_deletes_corrupt_disk_file_and_downloads_fresh_bytes() {
         let dir = unique_temp_dir("cover_corrupt");
         std::fs::create_dir_all(&dir).expect("create covers dir");
@@ -1574,7 +1578,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn cover_loader_retries_once_after_transport_drop() {
         let dir = unique_temp_dir("cover_drop_retry");
         std::fs::create_dir_all(&dir).expect("create covers dir");
@@ -1623,7 +1627,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn cover_filename_changes_with_url_and_prune_removes_stale_and_excess_files() {
         let dir = unique_temp_dir("cover_prune");
         std::fs::create_dir_all(&dir).expect("create covers dir");
@@ -1756,7 +1760,7 @@ mod tests {
         assert_eq!(cache.get_accent(id3), Some([80, 160, 220]));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn media_scoped_snapshots_isolate_anime_and_manga_and_logout_removes_both() {
         let dir = unique_temp_dir("media_snapshots");
         let anime_lib = sample_library();
@@ -1799,7 +1803,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn browse_snapshots_roundtrip_and_reject_mismatched_anime_season() {
         let dir = unique_temp_dir("browse_snapshots");
         let item = crate::domain::CatalogMedia {
