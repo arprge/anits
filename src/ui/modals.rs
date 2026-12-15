@@ -10,10 +10,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, Wrap};
 
 use crate::app::{ActiveModal, LayoutRegions};
-use crate::config::{ScoreFormatPreference, ThemePalette};
+use crate::config::{
+    NotificationProtocol, NotificationsConfig, ScoreFormatPreference, ThemePalette,
+};
 use crate::domain::{
     LibraryStatus, MediaId, MediaType, Point3Score, ScoreFormat, ScoreRaw, SortDirection, SortField,
 };
+use crate::notify::resolve_protocol;
 
 use super::{
     MediaDetailView, SPINNER_FRAMES, SearchAddView, centered_rect, compute_table_window,
@@ -35,6 +38,7 @@ pub(super) struct ModalContext<'a> {
     pub(super) sort_field: SortField,
     pub(super) sort_direction: SortDirection,
     pub(super) adaptive_cover_accent: bool,
+    pub(super) notifications: NotificationsConfig,
     pub(super) media_type: MediaType,
     pub(super) search_add: Option<SearchAddView<'a>>,
     pub(super) media_detail: Option<MediaDetailView<'a>>,
@@ -94,6 +98,10 @@ pub(super) fn render_modal(
         }
         ActiveModal::Help => {
             render_help_modal(frame, root, palette, ctx, layout);
+            Vec::new()
+        }
+        ActiveModal::NotificationSettings => {
+            render_notification_settings_modal(frame, root, palette, ctx.notifications, layout);
             Vec::new()
         }
     }
@@ -1222,10 +1230,10 @@ fn render_numeric_rating_modal(
                 status_area,
             );
         } else {
-            let current_line = ctx
-                .score
-                .map(|_| format!("Current: {}", ctx.score_format.format_badge(ctx.score)))
-                .unwrap_or_else(|| "Current: unrated".to_owned());
+            let current_line = ctx.score.map_or_else(
+                || "Current: unrated".to_owned(),
+                |_| format!("Current: {}", ctx.score_format.format_badge(ctx.score)),
+            );
             frame.render_widget(
                 Paragraph::new(Line::styled(
                     current_line,
@@ -1351,12 +1359,10 @@ fn render_help_modal(
 ) {
     let modal_width = if root.width >= 96 {
         90
-    } else if root.width >= 80 {
-        root.width.saturating_sub(6)
     } else {
         root.width.saturating_sub(2)
     };
-    let modal_height = if modal_width >= 84 { 23 } else { 31 };
+    let modal_height = if modal_width >= 76 { 24 } else { 32 };
     let Some(inner) = render_modal_frame(
         frame,
         root,
@@ -1403,6 +1409,11 @@ fn render_help_modal(
     } else {
         "Off"
     };
+    let notif_label = if ctx.notifications.enabled {
+        format!("On ({})", ctx.notifications.protocol.display_name())
+    } else {
+        "Off (press n to configure)".to_owned()
+    };
 
     let settings_lines = vec![
         Line::styled("Settings (press key to cycle)", section_style),
@@ -1420,6 +1431,11 @@ fn render_help_modal(
             Span::styled(format!("  {:<18}", "[c]"), key_style),
             Span::styled("Adaptive Cover Accent: ", desc_style),
             Span::styled(accent_label, val_style),
+        ]),
+        Line::from(vec![
+            Span::styled(format!("  {:<18}", "n"), key_style),
+            Span::styled("Notifications: ", desc_style),
+            Span::styled(notif_label, val_style),
         ]),
         Line::from(vec![
             Span::styled(format!("  {:<18}", "r"), key_style),
@@ -1490,19 +1506,27 @@ fn render_help_modal(
         );
     }
     if body_area.height > 4 {
-        layout.help_reload_row = Rect::new(
+        layout.help_notifications_row = Rect::new(
             body_area.x,
             body_area.y.saturating_add(4),
             body_area.width,
             1,
         );
     }
+    if body_area.height > 5 {
+        layout.help_reload_row = Rect::new(
+            body_area.x,
+            body_area.y.saturating_add(5),
+            body_area.width,
+            1,
+        );
+    }
 
-    let two_col = inner.width >= 80;
+    let two_col = inner.width >= 72;
     if two_col {
-        let [settings_area, rule_area, keys_area] = if body_area.height >= 7 {
+        let [settings_area, rule_area, keys_area] = if body_area.height >= 8 {
             let [s, r, k] = Layout::vertical([
-                Constraint::Length(5),
+                Constraint::Length(6),
                 Constraint::Length(1),
                 Constraint::Min(1),
             ])
@@ -1518,9 +1542,9 @@ fn render_help_modal(
         }
         if keys_area.height > 0 {
             let [left_col, _gutter, right_col] = Layout::horizontal([
-                Constraint::Min(38),
+                Constraint::Min(35),
                 Constraint::Length(2),
-                Constraint::Min(38),
+                Constraint::Min(35),
             ])
             .areas(keys_area);
 
@@ -1532,9 +1556,9 @@ fn render_help_modal(
             right_lines.extend(action_lines);
             frame.render_widget(Paragraph::new(right_lines), right_col);
         }
-    } else if body_area.height >= 29 {
+    } else if body_area.height >= 30 {
         let [settings_area, rule_area, keys_area] = Layout::vertical([
-            Constraint::Length(5),
+            Constraint::Length(6),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -1571,8 +1595,121 @@ fn render_help_modal(
     if hint_area.height > 0 {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "t Theme   s Rating   c Accent   r Reload   Esc / ? Close",
+                "t Theme   s Rating   c Accent   n Notifications   r Reload   Esc / ? Close",
                 Style::default().fg(palette.muted),
+            ))
+            .alignment(Alignment::Center),
+            hint_area,
+        );
+    }
+}
+
+fn render_notification_settings_modal(
+    frame: &mut Frame<'_>,
+    root: Rect,
+    palette: ThemePalette,
+    cfg: NotificationsConfig,
+    layout: &mut LayoutRegions,
+) {
+    let modal_width = root.width.saturating_sub(4).clamp(40, 74);
+    let modal_height = 17;
+    let Some(inner) = render_modal_frame(
+        frame,
+        root,
+        modal_width,
+        modal_height,
+        " Notification Settings ",
+        palette,
+        layout,
+    ) else {
+        return;
+    };
+
+    let section_style = Style::default()
+        .fg(palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let key_style = Style::default()
+        .fg(palette.secondary)
+        .add_modifier(Modifier::BOLD);
+    let desc_style = Style::default().fg(palette.text);
+    let val_style = Style::default()
+        .fg(palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let muted_style = Style::default().fg(palette.muted);
+
+    let on_off = |b: bool| if b { "On" } else { "Off" };
+    let proto_label = if cfg.protocol == NotificationProtocol::Auto {
+        let resolved = resolve_protocol(cfg.protocol, true);
+        format!("Auto ({})", resolved.display_name())
+    } else {
+        cfg.protocol.display_name().to_owned()
+    };
+
+    let row = |k: &'static str, label: &'static str, val: String| -> Line<'static> {
+        Line::from(vec![
+            Span::styled(format!("  {k:<8}"), key_style),
+            Span::styled(format!("{label:<28}"), desc_style),
+            Span::styled(val, val_style),
+        ])
+    };
+
+    let lines = vec![
+        Line::styled(
+            "Delivery & Triggers (auto-saved to config.toml)",
+            section_style,
+        ),
+        row("e", "Notifications:", on_off(cfg.enabled).to_owned()),
+        row("p", "Protocol:", proto_label),
+        row(
+            "a",
+            "Local airing alerts (0 API):",
+            on_off(cfg.local_airing).to_owned(),
+        ),
+        row(
+            "l",
+            "Airing lists:",
+            cfg.airing_lists.display_name().to_owned(),
+        ),
+        row(
+            "c",
+            "AniList account alerts:",
+            on_off(cfg.anilist_account).to_owned(),
+        ),
+        row(
+            "i",
+            "AniList poll interval:",
+            format!("{} min", cfg.poll_interval_mins),
+        ),
+        row(
+            "u",
+            "Only when unfocused:",
+            on_off(cfg.only_when_unfocused).to_owned(),
+        ),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled(format!("  {:<8}", "t"), key_style),
+            Span::styled("Send test notification", desc_style),
+        ]),
+        Line::raw(""),
+        Line::styled(
+            "  Headless CLI: `anits notify` (cron/systemd) or `anits notify --watch`",
+            muted_style,
+        ),
+    ];
+
+    let [body_area, hint_area] = if inner.height >= 4 {
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner)
+    } else {
+        [inner, Rect::default()]
+    };
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
+
+    if hint_area.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "Press key to toggle/cycle   t Test   Esc / Backspace Back",
+                muted_style,
             ))
             .alignment(Alignment::Center),
             hint_area,

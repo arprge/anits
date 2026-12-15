@@ -15,18 +15,23 @@ use ratatui::layout::{Position, Size};
 use ratatui_image::picker::Picker;
 use tokio::sync::mpsc;
 
-use crate::api::{AnilistClient, AnilistError};
+use crate::api::{AnilistClient, AnilistError, AnilistNotification};
 use crate::cache::{
     CoverLoaded, CoverLoader, cover_filename, load_library_snapshot_for,
     peek_snapshot_freshness_for, prune_cover_cache, remove_library_snapshot,
     save_library_snapshot_for,
 };
 use crate::config::{
-    AppConfig, AuthSession, cache_dir, load_app_config_with_warnings, save_app_config,
-    save_auth_session,
+    AppConfig, AuthSession, NotificationsConfig, cache_dir, load_app_config_with_warnings,
+    save_app_config, save_auth_session,
 };
 use crate::current_unix_secs;
 use crate::domain::{LibraryCollection, LibraryStatus, MediaId, MediaType, ScoreUpdate};
+use crate::notify::{
+    NotificationMessage, NotificationState, collapse_batch, collect_local_airing_notifications,
+    dispatch_notification, load_notification_state, next_airing_deadline,
+    process_anilist_notifications, save_notification_state,
+};
 
 use super::{
     AppCommand, AppEvent, AppPage, AppState, DEFAULT_COVER_AREA, PROGRESS_DEBOUNCE,
@@ -46,6 +51,7 @@ pub(super) enum PersistOp {
     },
     SaveAuthSession(AuthSession),
     SaveAppConfig(AppConfig),
+    SaveNotificationState(NotificationState),
 }
 
 pub(super) fn pop_next_persist_op(queue: &mut VecDeque<PersistOp>) -> Option<PersistOp> {
@@ -102,10 +108,15 @@ struct RuntimeContext {
     cache_dir: PathBuf,
     app_tx: mpsc::UnboundedSender<AppEvent>,
     cover_tx: mpsc::UnboundedSender<CoverLoaded>,
+    notif_tx: mpsc::UnboundedSender<Option<Vec<AnilistNotification>>>,
     persist_tx: Option<mpsc::UnboundedSender<PersistOp>>,
     pending_progress: HashMap<MediaId, PendingProgress>,
     in_flight_seasonals: Option<tokio::task::AbortHandle>,
     in_flight_search: Option<tokio::task::AbortHandle>,
+    notif_state: NotificationState,
+    next_local_notif_check_unix: u64,
+    next_anilist_poll_unix: u64,
+    notif_poll_in_flight: bool,
 }
 
 /// Crossterm backend wrapper that frames each render/clear cycle with DEC Mode 2026
@@ -264,6 +275,7 @@ pub async fn run_app_with_warnings<B: Backend>(
 
     let (app_tx, mut app_rx) = mpsc::unbounded_channel::<AppEvent>();
     let (cover_tx, mut cover_rx) = mpsc::unbounded_channel::<CoverLoaded>();
+    let (notif_tx, mut notif_rx) = mpsc::unbounded_channel::<Option<Vec<AnilistNotification>>>();
     let (persist_tx, mut persist_rx) = mpsc::unbounded_channel::<PersistOp>();
 
     let persist_cache_dir = resolved_cache_dir.clone();
@@ -332,20 +344,33 @@ pub async fn run_app_with_warnings<B: Backend>(
                     let res = tokio::task::spawn_blocking(move || save_app_config(&cfg)).await;
                     report_persist_result(&persist_app_tx, "config", "Config", res);
                 }
+                PersistOp::SaveNotificationState(notif_state) => {
+                    let dir = persist_cache_dir.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = save_notification_state(&dir, &notif_state);
+                    })
+                    .await;
+                }
             }
         }
     });
 
+    let notif_state = load_notification_state(&resolved_cache_dir);
     let mut ctx = RuntimeContext {
         client,
         cover_loader,
         cache_dir: resolved_cache_dir.clone(),
         app_tx,
         cover_tx,
+        notif_tx,
         persist_tx: Some(persist_tx),
         pending_progress: HashMap::new(),
         in_flight_seasonals: None,
         in_flight_search: None,
+        notif_state,
+        next_local_notif_check_unix: 0,
+        next_anilist_poll_unix: 0,
+        notif_poll_in_flight: false,
     };
 
     if auth.is_authenticated()
@@ -434,6 +459,14 @@ pub async fn run_app_with_warnings<B: Backend>(
                 }
             }
             Some(event) = app_rx.recv() => {
+                if matches!(
+                    event,
+                    AppEvent::LibraryLoaded { media_type: MediaType::Anime, .. }
+                        | AppEvent::SnapshotLoaded { media_type: MediaType::Anime, .. }
+                        | AppEvent::ConfigReloaded { .. }
+                ) {
+                    ctx.next_local_notif_check_unix = 0;
+                }
                 let cmds = state.apply_event(event);
                 if execute_commands(&mut state, &mut ctx, cmds) {
                     should_quit = true;
@@ -458,6 +491,15 @@ pub async fn run_app_with_warnings<B: Backend>(
                     needs_redraw = true;
                 }
             }
+            Some(fetched_opt) = notif_rx.recv() => {
+                ctx.notif_poll_in_flight = false;
+                if let Some(fetched) = fetched_opt {
+                    let msgs = process_anilist_notifications(&fetched, &mut ctx.notif_state);
+                    ctx.notif_state.initialized = true;
+                    persist_notification_state(&ctx);
+                    dispatch_notifications_in_tui(msgs, state.app_config.notifications);
+                }
+            }
             _ = tick.tick() => {
                 let had_toast = state.toast.is_some();
                 let was_busy =
@@ -468,6 +510,7 @@ pub async fn run_app_with_warnings<B: Backend>(
                     should_quit = true;
                 }
                 flush_expired_progress(&state, &mut ctx);
+                maybe_check_notifications(&state, &mut ctx);
                 if was_busy
                     || (had_toast && state.toast.is_none())
                     || state.next_airing_refresh_at != prev_airing_refresh
@@ -1077,6 +1120,7 @@ fn execute_commands(
                 }
             }
             AppCommand::SaveAppConfig(cfg) => {
+                ctx.next_local_notif_check_unix = 0;
                 if let Some(tx) = ctx.persist_tx.as_ref() {
                     let _ = tx.send(PersistOp::SaveAppConfig(cfg));
                 }
@@ -1086,6 +1130,36 @@ fn execute_commands(
                 tokio::task::spawn_blocking(move || {
                     let (config, warnings) = load_app_config_with_warnings();
                     let _ = app_tx.send(AppEvent::ConfigReloaded { config, warnings });
+                });
+            }
+            AppCommand::SendTestNotification => {
+                let mut cfg = state.app_config.notifications;
+                // Force delivery even while the terminal is focused so the user sees the test immediately.
+                cfg.only_when_unfocused = false;
+                let app_tx = ctx.app_tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let msg = NotificationMessage {
+                        id: format!("anits-test-{}", current_unix_secs()),
+                        title: "anits test notification".to_owned(),
+                        body: "Notifications are working!".to_owned(),
+                    };
+                    match dispatch_notification(&msg, cfg, true) {
+                        Ok(proto) => {
+                            let _ = app_tx.send(AppEvent::Notice {
+                                message: format!(
+                                    "Test notification sent via {}",
+                                    proto.display_name()
+                                ),
+                                level: ToastLevel::Success,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = app_tx.send(AppEvent::Notice {
+                                message: format!("Notification failed: {err}"),
+                                level: ToastLevel::Error,
+                            });
+                        }
+                    }
                 });
             }
             AppCommand::OpenUrl(url) => {
@@ -1377,5 +1451,96 @@ fn format_anilist_error(err: &AnilistError) -> String {
     match raw.char_indices().nth(MAX_LEN) {
         Some((idx, _)) => format!("{}…", &raw[..idx]),
         None => raw,
+    }
+}
+
+fn persist_notification_state(ctx: &RuntimeContext) {
+    if let Some(tx) = ctx.persist_tx.as_ref() {
+        let _ = tx.send(PersistOp::SaveNotificationState(ctx.notif_state.clone()));
+    }
+}
+
+fn dispatch_notifications_in_tui(items: Vec<NotificationMessage>, cfg: NotificationsConfig) {
+    let batch = collapse_batch(items);
+    if batch.is_empty() {
+        return;
+    }
+    let resolved = crate::notify::resolve_protocol(cfg.protocol, true);
+    let in_tmux = std::env::var_os("TMUX").is_some();
+    if let Some(first) = batch.first()
+        && crate::notify::format_osc_sequence(resolved, first, cfg.only_when_unfocused, in_tmux)
+            .is_some()
+    {
+        for msg in &batch {
+            let _ = dispatch_notification(msg, cfg, true);
+        }
+        return;
+    }
+    tokio::task::spawn_blocking(move || {
+        for msg in batch {
+            let _ = dispatch_notification(&msg, cfg, true);
+        }
+    });
+}
+
+fn maybe_check_notifications(state: &AppState, ctx: &mut RuntimeContext) {
+    let cfg = state.app_config.notifications;
+    if !cfg.enabled {
+        return;
+    }
+
+    let now = current_unix_secs();
+    let token_opt = state
+        .auth_session
+        .access_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let will_poll_anilist = cfg.anilist_account && token_opt.is_some();
+
+    // 1. Local airing check (0 API calls; wakes only when next_airing_deadline is reached).
+    if cfg.local_airing
+        && now >= ctx.next_local_notif_check_unix
+        && let Some(anime_lib) = state.library_for(MediaType::Anime)
+    {
+        let msgs = collect_local_airing_notifications(
+            anime_lib,
+            cfg.airing_lists,
+            now,
+            &mut ctx.notif_state,
+        );
+        let initialized_before = ctx.notif_state.initialized;
+        if !will_poll_anilist {
+            ctx.notif_state.initialized = true;
+        }
+        ctx.next_local_notif_check_unix =
+            next_airing_deadline(anime_lib, cfg.airing_lists, now).unwrap_or(u64::MAX);
+        if !msgs.is_empty() || initialized_before != ctx.notif_state.initialized {
+            persist_notification_state(ctx);
+            dispatch_notifications_in_tui(msgs, cfg);
+        }
+    }
+
+    // 2. Lightweight 2-stage AniList account poll (Viewer.unreadNotificationCount first).
+    if will_poll_anilist
+        && !ctx.notif_poll_in_flight
+        && now >= ctx.next_anilist_poll_unix
+        && let Some(token) = token_opt.map(str::to_owned)
+    {
+        ctx.notif_poll_in_flight = true;
+        ctx.next_anilist_poll_unix = now.saturating_add(u64::from(cfg.poll_interval_mins) * 60);
+        let client = ctx.client.clone();
+        let notif_tx = ctx.notif_tx.clone();
+        tokio::spawn(async move {
+            let result = match client.fetch_unread_notification_count(&token).await {
+                Ok(0) => Some(Vec::new()),
+                Ok(unread) => client
+                    .fetch_recent_notifications(&token, unread.min(10))
+                    .await
+                    .ok(),
+                Err(_) => None,
+            };
+            let _ = notif_tx.send(result);
+        });
     }
 }

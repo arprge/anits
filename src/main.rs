@@ -1,5 +1,10 @@
 //! Entrypoint for the `anits` binary.
 
+#![cfg_attr(
+    not(test),
+    warn(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::exit)
+)]
+
 use std::error::Error;
 use std::io::{self, Stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +24,7 @@ use ratatui_image::picker::Picker;
 
 use anits::{
     AnilistClient, SyncCrosstermBackend, load_app_config_with_warnings, load_auth_session,
-    run_app_with_warnings,
+    run_app_with_warnings, run_headless_notify,
 };
 
 static KEYBOARD_ENHANCEMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -53,8 +58,22 @@ impl Drop for TerminalGuard {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
+        println!(
+            "Usage:\n  anits                  Launch the terminal UI\n  anits notify           Run a one-shot notification check (ideal for cron/systemd/launchd)\n  anits notify --watch   Run a low-power watcher sleeping until the next airing or poll"
+        );
+        return Ok(());
+    }
+
     let (app_config, config_warnings) = load_app_config_with_warnings();
     let auth = load_auth_session()?;
+
+    if args.first().map(String::as_str) == Some("notify") {
+        let watch = args.iter().skip(1).any(|a| a == "--watch" || a == "-w");
+        return run_headless_notify(app_config, auth, watch).await;
+    }
+
     let client = AnilistClient::new()?;
 
     let default_hook = std::panic::take_hook();
@@ -64,7 +83,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }));
 
     enable_raw_mode()?;
-    let _guard = TerminalGuard;
+    let terminal_guard = TerminalGuard;
 
     let mut stdout: Stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, Hide)?;
@@ -104,6 +123,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     )
     .await;
 
-    drop(_guard);
+    drop(terminal_guard);
     run_result.map_err(Into::into)
 }

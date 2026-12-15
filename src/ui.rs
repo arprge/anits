@@ -426,6 +426,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 sort_field: state.sort_field,
                 sort_direction: state.sort_direction,
                 adaptive_cover_accent: adaptive_accent,
+                notifications: state.config().notifications,
                 media_type: modal_media_type,
                 search_add: search_add_view,
                 media_detail: media_detail_view,
@@ -547,10 +548,10 @@ fn unfocused_highlight_style(palette: ThemePalette) -> Style {
     let base = Style::default()
         .fg(palette.accent)
         .add_modifier(Modifier::BOLD);
-    if palette.surface != palette.background {
-        base.bg(palette.surface)
-    } else {
+    if palette.surface == palette.background {
         base
+    } else {
+        base.bg(palette.surface)
     }
 }
 
@@ -675,7 +676,7 @@ fn render_auth_view(
                         Constraint::Min(1),
                         Constraint::Min(1),
                         Constraint::Length(1),
-                        Constraint::Length(if view.error.is_some() { 1 } else { 0 }),
+                        Constraint::Length(u16::from(view.error.is_some())),
                     ])
                     .areas(inner)
                 };
@@ -696,7 +697,7 @@ fn render_auth_view(
                         Constraint::Min(1),
                         Constraint::Min(1),
                         Constraint::Length(1),
-                        Constraint::Length(if view.error.is_some() { 1 } else { 0 }),
+                        Constraint::Length(u16::from(view.error.is_some())),
                     ])
                     .areas(inner)
                 };
@@ -1029,10 +1030,10 @@ fn render_top_bar(
         .bg(palette.accent)
         .fg(contrast_fg_on(palette.accent, palette))
         .add_modifier(Modifier::BOLD);
-    let inactive_pill_style = if palette.surface != Color::Reset {
-        Style::default().bg(palette.surface).fg(palette.muted)
-    } else {
+    let inactive_pill_style = if palette.surface == Color::Reset {
         Style::default().fg(palette.muted)
+    } else {
+        Style::default().bg(palette.surface).fg(palette.muted)
     };
 
     let mut right_spans = Vec::with_capacity(6);
@@ -2015,32 +2016,29 @@ fn render_cover_slot(frame: &mut Frame<'_>, slot: CoverSlot<'_>) {
 
     *slot.last_cover_area = slot.cover_area;
 
-    match slot.proto {
-        Some(proto) => {
-            if proto.needs_resize(slot.cover_area.into()).is_some() {
-                slot.pending_reencodes
-                    .push((slot.media_id, slot.cover_area));
-                render_cover_placeholder(frame, slot.cover_area, "Sizing...", slot.palette);
-            } else if let Some(encoded) = proto.protocol() {
-                frame.render_widget(Image::new(encoded), slot.cover_area);
+    if let Some(proto) = slot.proto {
+        if proto.needs_resize(slot.cover_area.into()).is_some() {
+            slot.pending_reencodes
+                .push((slot.media_id, slot.cover_area));
+            render_cover_placeholder(frame, slot.cover_area, "Sizing...", slot.palette);
+        } else if let Some(encoded) = proto.protocol() {
+            frame.render_widget(Image::new(encoded), slot.cover_area);
+        } else {
+            render_cover_placeholder(frame, slot.cover_area, "Sizing...", slot.palette);
+        }
+    } else {
+        let label = if slot.is_loading {
+            "Loading..."
+        } else if slot.is_failed {
+            if slot.cover_area.width >= 15 {
+                "Load Failed"
             } else {
-                render_cover_placeholder(frame, slot.cover_area, "Sizing...", slot.palette);
+                "Failed"
             }
-        }
-        None => {
-            let label = if slot.is_loading {
-                "Loading..."
-            } else if slot.is_failed {
-                if slot.cover_area.width >= 15 {
-                    "Load Failed"
-                } else {
-                    "Failed"
-                }
-            } else {
-                "No Cover"
-            };
-            render_cover_placeholder(frame, slot.cover_area, label, slot.palette);
-        }
+        } else {
+            "No Cover"
+        };
+        render_cover_placeholder(frame, slot.cover_area, label, slot.palette);
     }
 }
 
