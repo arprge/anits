@@ -18,7 +18,7 @@ use crate::domain::{
     clean_description,
 };
 
-pub const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co";
+pub(crate) const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co";
 
 const DEFAULT_PER_CHUNK: u32 = 500;
 const MAX_CHUNKS: u32 = 22;
@@ -90,6 +90,125 @@ const VIEWER_QUERY: &str = r#"
 query {
   Viewer {
     name
+  }
+}
+"#;
+
+const UNREAD_NOTIFICATIONS_COUNT_QUERY: &str = r#"
+query {
+  Viewer {
+    unreadNotificationCount
+  }
+}
+"#;
+
+const RECENT_NOTIFICATIONS_QUERY: &str = r#"
+query ($perPage: Int!) {
+  Page(page: 1, perPage: $perPage) {
+    notifications(resetNotificationCount: false) {
+      ... on AiringNotification {
+        id
+        type
+        animeId
+        episode
+        media {
+          title {
+            userPreferred
+            english
+            romaji
+          }
+        }
+      }
+      ... on FollowingNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ActivityMessageNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ActivityMentionNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ActivityReplyNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ActivityReplySubscribedNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ActivityLikeNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ActivityReplyLikeNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ThreadCommentMentionNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ThreadCommentReplyNotification {
+        id
+        type
+        user { name }
+      }
+      ... on ThreadSubscribedNotification {
+        id
+        type
+        user { name }
+      }
+      ... on RelatedMediaAdditionNotification {
+        id
+        type
+        media {
+          title {
+            userPreferred
+            english
+            romaji
+          }
+        }
+      }
+      ... on MediaDataChangeNotification {
+        id
+        type
+        reason
+        media {
+          title {
+            userPreferred
+            english
+            romaji
+          }
+        }
+      }
+      ... on MediaMergeNotification {
+        id
+        type
+        media {
+          title {
+            userPreferred
+            english
+            romaji
+          }
+        }
+      }
+      ... on MediaDeletionNotification {
+        id
+        type
+        deletedMediaTitle
+      }
+    }
   }
 }
 "#;
@@ -323,6 +442,18 @@ struct RateLimitTracker {
     blocked_until: Option<Instant>,
 }
 
+/// Minimal representation of an AniList account notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnilistNotification {
+    pub id: u64,
+    pub kind: String,
+    pub anime_id: Option<u64>,
+    pub episode: Option<u32>,
+    pub media_title: Option<String>,
+    pub user_name: Option<String>,
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Error)]
 pub enum AnilistError {
     #[error("HTTP request failed: {}", format_reqwest_error(.0))]
@@ -483,6 +614,110 @@ impl AnilistClient {
             .post_graphql_with_retry(VIEWER_QUERY, EmptyVars {}, Some(token))
             .await?;
         data.viewer.map(|v| v.name).ok_or(AnilistError::MissingData)
+    }
+
+    /// Lightweight ~50-byte pre-check for unread AniList notifications.
+    pub async fn fetch_unread_notification_count(&self, token: &str) -> Result<u32, AnilistError> {
+        #[derive(Deserialize)]
+        struct ViewerData {
+            #[serde(rename = "Viewer")]
+            viewer: Option<ViewerNode>,
+        }
+        #[derive(Deserialize)]
+        struct ViewerNode {
+            #[serde(rename = "unreadNotificationCount")]
+            unread_notification_count: Option<u32>,
+        }
+        #[derive(Clone, Serialize)]
+        struct EmptyVars {}
+
+        let data: ViewerData = self
+            .post_graphql_with_retry(UNREAD_NOTIFICATIONS_COUNT_QUERY, EmptyVars {}, Some(token))
+            .await?;
+        Ok(data
+            .viewer
+            .and_then(|v| v.unread_notification_count)
+            .unwrap_or(0))
+    }
+
+    /// Fetches up to `per_page` recent AniList notifications without resetting unread count.
+    pub async fn fetch_recent_notifications(
+        &self,
+        token: &str,
+        per_page: u32,
+    ) -> Result<Vec<AnilistNotification>, AnilistError> {
+        #[derive(Clone, Serialize)]
+        struct Vars {
+            #[serde(rename = "perPage")]
+            per_page: u32,
+        }
+        #[derive(Deserialize)]
+        struct PageData {
+            #[serde(rename = "Page")]
+            page: Option<PageNode>,
+        }
+        #[derive(Deserialize)]
+        struct PageNode {
+            #[serde(default)]
+            notifications: Vec<Option<RawNotification>>,
+        }
+        #[derive(Deserialize)]
+        struct RawUser {
+            name: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct RawMedia {
+            title: Option<MediaTitleNode>,
+        }
+        #[derive(Deserialize)]
+        struct RawNotification {
+            id: Option<u64>,
+            #[serde(rename = "type")]
+            kind: Option<String>,
+            #[serde(rename = "animeId")]
+            anime_id: Option<u64>,
+            episode: Option<u32>,
+            user: Option<RawUser>,
+            media: Option<RawMedia>,
+            reason: Option<String>,
+            #[serde(rename = "deletedMediaTitle")]
+            deleted_media_title: Option<String>,
+        }
+
+        let data: PageData = self
+            .post_graphql_with_retry(
+                RECENT_NOTIFICATIONS_QUERY,
+                Vars {
+                    per_page: per_page.clamp(1, 25),
+                },
+                Some(token),
+            )
+            .await?;
+
+        let raw_list = data.page.map_or_default(|p| p.notifications);
+        let mut out = Vec::with_capacity(raw_list.len());
+        for raw in raw_list.into_iter().flatten() {
+            let (Some(id), Some(kind)) = (raw.id, raw.kind) else {
+                continue;
+            };
+            let media_title = raw
+                .media
+                .and_then(|m| m.title)
+                .map(|t| resolve_titles(t).0)
+                .filter(|t| t != "Untitled")
+                .or(raw.deleted_media_title);
+            let user_name = raw.user.and_then(|u| u.name);
+            out.push(AnilistNotification {
+                id,
+                kind,
+                anime_id: raw.anime_id,
+                episode: raw.episode,
+                media_title,
+                user_name,
+                reason: raw.reason,
+            });
+        }
+        Ok(out)
     }
 
     pub async fn fetch_full_library(

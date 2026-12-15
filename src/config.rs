@@ -721,6 +721,166 @@ impl KeymapConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NotificationProtocol {
+    #[default]
+    Auto,
+    Osc99,
+    Osc777,
+    Osc9,
+    Native,
+}
+
+impl NotificationProtocol {
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Osc99 => "osc99",
+            Self::Osc777 => "osc777",
+            Self::Osc9 => "osc9",
+            Self::Native => "native",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "osc99" | "osc-99" | "kitty" => Some(Self::Osc99),
+            "osc777" | "osc-777" => Some(Self::Osc777),
+            "osc9" | "osc-9" => Some(Self::Osc9),
+            "native" | "os" | "desktop" => Some(Self::Native),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Osc99 => "OSC 99 (Kitty)",
+            Self::Osc777 => "OSC 777",
+            Self::Osc9 => "OSC 9",
+            Self::Native => "Native OS",
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Osc99,
+            Self::Osc99 => Self::Osc777,
+            Self::Osc777 => Self::Osc9,
+            Self::Osc9 => Self::Native,
+            Self::Native => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiringListScope {
+    #[default]
+    Watching,
+    Active,
+    All,
+}
+
+impl AiringListScope {
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Watching => "watching",
+            Self::Active => "active",
+            Self::All => "all",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "watching" => Some(Self::Watching),
+            "active" => Some(Self::Active),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Watching => "Watching & Repeating",
+            Self::Active => "Watching, Paused & Repeating",
+            Self::All => "Active + Planning",
+        }
+    }
+
+    #[must_use]
+    pub const fn includes(self, status: LibraryStatus) -> bool {
+        match self {
+            Self::Watching => matches!(status, LibraryStatus::Watching | LibraryStatus::Repeating),
+            Self::Active => matches!(
+                status,
+                LibraryStatus::Watching | LibraryStatus::Paused | LibraryStatus::Repeating
+            ),
+            Self::All => matches!(
+                status,
+                LibraryStatus::Watching
+                    | LibraryStatus::Paused
+                    | LibraryStatus::Repeating
+                    | LibraryStatus::Planning
+            ),
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Watching => Self::Active,
+            Self::Active => Self::All,
+            Self::All => Self::Watching,
+        }
+    }
+}
+
+pub const NOTIFICATION_POLL_PRESETS: &[u16] = &[5, 10, 15, 30, 60];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotificationsConfig {
+    pub enabled: bool,
+    pub protocol: NotificationProtocol,
+    pub local_airing: bool,
+    pub airing_lists: AiringListScope,
+    pub anilist_account: bool,
+    pub poll_interval_mins: u16,
+    pub only_when_unfocused: bool,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            protocol: NotificationProtocol::Auto,
+            local_airing: true,
+            airing_lists: AiringListScope::Watching,
+            anilist_account: true,
+            poll_interval_mins: 15,
+            only_when_unfocused: true,
+        }
+    }
+}
+
+impl NotificationsConfig {
+    #[must_use]
+    pub fn next_poll_interval_mins(self) -> u16 {
+        NOTIFICATION_POLL_PRESETS
+            .iter()
+            .copied()
+            .find(|&m| m > self.poll_interval_mins)
+            .unwrap_or(NOTIFICATION_POLL_PRESETS[0])
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub theme: String,
@@ -732,6 +892,7 @@ pub struct AppConfig {
     pub layout: LayoutConfig,
     pub library: LibraryConfig,
     pub browse: BrowseConfig,
+    pub notifications: NotificationsConfig,
     pub keys: Box<KeymapConfig>,
 }
 
@@ -747,6 +908,7 @@ impl Default for AppConfig {
             layout: LayoutConfig::default(),
             library: LibraryConfig::default(),
             browse: BrowseConfig::default(),
+            notifications: NotificationsConfig::default(),
             keys: Box::default(),
         }
     }
@@ -794,6 +956,15 @@ default_section = "trending"    # trending | this_season | next_season | popular
 hide_in_library = false
 columns = ["rank", "title", "format", "episodes", "avg_score"]
 # Available columns (in List view): "rank", "title", "format", "episodes", "avg_score", "popularity", "year"
+
+[notifications]
+enabled = false                 # opt-in; toggle here or via Help (?) -> n
+protocol = "auto"               # auto | osc99 | osc777 | osc9 | native
+local_airing = true             # 0-API alerts from cached nextAiringEpisode timestamps
+airing_lists = "watching"       # watching | active | all
+anilist_account = true          # lightweight 2-stage poll for AniList account notifications
+poll_interval_mins = 15         # 5..=120
+only_when_unfocused = true      # OSC 99 focus-aware delivery (when supported)
 
 # [keys]
 # Override any keybinding with a single key string or an array of keys (Ctrl+C always quits).
@@ -892,10 +1063,12 @@ pub fn cache_dir() -> Result<PathBuf, ConfigError> {
         .ok_or(ConfigError::MissingHomeDir)
 }
 
+#[must_use]
 pub fn load_app_config() -> AppConfig {
     load_app_config_with_warnings().0
 }
 
+#[must_use]
 pub fn load_app_config_with_warnings() -> (AppConfig, Vec<String>) {
     let Ok(dir) = config_dir() else {
         return (AppConfig::default(), Vec::new());
@@ -903,6 +1076,7 @@ pub fn load_app_config_with_warnings() -> (AppConfig, Vec<String>) {
     load_app_config_with_warnings_from(&dir.join("config.toml"))
 }
 
+#[must_use]
 pub fn load_app_config_from(path: &Path) -> AppConfig {
     load_app_config_with_warnings_from(path).0
 }
@@ -940,7 +1114,7 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
     warn_unknown_keys(
         root,
         "",
-        &["ui", "layout", "library", "browse", "keys"],
+        &["ui", "layout", "library", "browse", "notifications", "keys"],
         &mut warnings,
     );
 
@@ -1138,6 +1312,65 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         }
     }
 
+    if let Some(notif) = table_section(root, "notifications", &mut warnings) {
+        warn_unknown_keys(
+            notif,
+            "notifications",
+            &[
+                "enabled",
+                "protocol",
+                "local_airing",
+                "airing_lists",
+                "anilist_account",
+                "poll_interval_mins",
+                "only_when_unfocused",
+            ],
+            &mut warnings,
+        );
+        if let Some(enabled) = parse_bool(notif, "notifications", "enabled", &mut warnings) {
+            cfg.notifications.enabled = enabled;
+        }
+        if let Some(proto) = parse_enum_key(
+            notif,
+            "notifications",
+            "protocol",
+            NotificationProtocol::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.notifications.protocol = proto;
+        }
+        if let Some(local) = parse_bool(notif, "notifications", "local_airing", &mut warnings) {
+            cfg.notifications.local_airing = local;
+        }
+        if let Some(lists) = parse_enum_key(
+            notif,
+            "notifications",
+            "airing_lists",
+            AiringListScope::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.notifications.airing_lists = lists;
+        }
+        if let Some(acct) = parse_bool(notif, "notifications", "anilist_account", &mut warnings) {
+            cfg.notifications.anilist_account = acct;
+        }
+        if let Some(mins) = parse_clamped_u16(
+            notif,
+            "notifications",
+            "poll_interval_mins",
+            5,
+            120,
+            &mut warnings,
+        ) {
+            cfg.notifications.poll_interval_mins = mins;
+        }
+        if let Some(unfocused) =
+            parse_bool(notif, "notifications", "only_when_unfocused", &mut warnings)
+        {
+            cfg.notifications.only_when_unfocused = unfocused;
+        }
+    }
+
     if let Some(keys_tbl) = table_section(root, "keys", &mut warnings) {
         parse_keymap(keys_tbl, &mut cfg.keys, &mut warnings);
     }
@@ -1201,12 +1434,11 @@ fn parse_bool(
     warnings: &mut Vec<String>,
 ) -> Option<bool> {
     let val = tbl.get(key)?;
-    match val.as_bool() {
-        Some(b) => Some(b),
-        None => {
-            warnings.push(format!("{section}.{key}: expected boolean"));
-            None
-        }
+    if let Some(b) = val.as_bool() {
+        Some(b)
+    } else {
+        warnings.push(format!("{section}.{key}: expected boolean"));
+        None
     }
 }
 
@@ -1219,12 +1451,11 @@ fn parse_clamped_u16(
     warnings: &mut Vec<String>,
 ) -> Option<u16> {
     let val = tbl.get(key)?;
-    match val.as_integer().and_then(|n| u16::try_from(n).ok()) {
-        Some(v) => Some(v.clamp(min, max)),
-        None => {
-            warnings.push(format!("{section}.{key}: expected positive integer"));
-            None
-        }
+    if let Some(v) = val.as_integer().and_then(|n| u16::try_from(n).ok()) {
+        Some(v.clamp(min, max))
+    } else {
+        warnings.push(format!("{section}.{key}: expected positive integer"));
+        None
     }
 }
 
@@ -1240,12 +1471,11 @@ fn parse_enum_key<T>(
         warnings.push(format!("{section}.{key}: expected string"));
         return None;
     };
-    match parse(s) {
-        Some(parsed) => Some(parsed),
-        None => {
-            warnings.push(format!("{section}.{key}: invalid value '{s}'"));
-            None
-        }
+    if let Some(parsed) = parse(s) {
+        Some(parsed)
+    } else {
+        warnings.push(format!("{section}.{key}: invalid value '{s}'"));
+        None
     }
 }
 
@@ -1469,6 +1699,19 @@ fn write_runtime_settings(root: &mut Table, cfg: &AppConfig) {
     let library = ensure_table(root, "library");
     library["sort_by"] = value(cfg.sort_by.config_key());
     library["sort_order"] = value(cfg.sort_order.config_key());
+
+    if cfg.notifications != NotificationsConfig::default()
+        || root.get("notifications").is_some_and(Item::is_table)
+    {
+        let notif = ensure_table(root, "notifications");
+        notif["enabled"] = value(cfg.notifications.enabled);
+        notif["protocol"] = value(cfg.notifications.protocol.config_key());
+        notif["local_airing"] = value(cfg.notifications.local_airing);
+        notif["airing_lists"] = value(cfg.notifications.airing_lists.config_key());
+        notif["anilist_account"] = value(cfg.notifications.anilist_account);
+        notif["poll_interval_mins"] = value(i64::from(cfg.notifications.poll_interval_mins));
+        notif["only_when_unfocused"] = value(cfg.notifications.only_when_unfocused);
+    }
 }
 
 fn build_fresh_config_document(cfg: &AppConfig) -> DocumentMut {
