@@ -24,6 +24,9 @@ use anits::{
 
 static KEYBOARD_ENHANCEMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn restore_terminal() {
     let mut stdout = io::stdout();
     if KEYBOARD_ENHANCEMENT_ACTIVE.swap(false, Ordering::AcqRel) {
