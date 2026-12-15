@@ -277,7 +277,7 @@ pub fn adaptive_accent(cover_rgb: [u8; 3], palette: ThemePalette) -> Color {
 /// Detects whether `COLORFGBG` hints at a light terminal background (ANSI bg index >= 7).
 #[must_use]
 fn terminal_is_light_bg() -> bool {
-    std::env::var("COLORFGBG").ok().is_some_and(|val| {
+    std::env::var("COLORFGBG").is_ok_and(|val| {
         val.rsplit(';')
             .next()
             .and_then(|bg| bg.trim().parse::<u8>().ok())

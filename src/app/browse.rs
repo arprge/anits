@@ -530,7 +530,7 @@ impl AppState {
 
     pub(super) fn add_catalog_media_to_status(
         &mut self,
-        media: CatalogMedia,
+        media: &CatalogMedia,
         status: LibraryStatus,
         quick_add: bool,
     ) -> Vec<AppCommand> {
@@ -775,7 +775,7 @@ impl AppState {
             let Some(media) = self.selected_seasonal_item().cloned() else {
                 return Vec::new();
             };
-            return self.add_catalog_media_to_status(media, LibraryStatus::Planning, true);
+            return self.add_catalog_media_to_status(&media, LibraryStatus::Planning, true);
         }
         if KeymapConfig::matches(&keys.browse_status_picker, key) {
             if let Some(media) = self.selected_seasonal_item() {
@@ -1079,7 +1079,7 @@ impl AppState {
                     let Some(media) = self.selected_seasonal_item().cloned() else {
                         return Vec::new();
                     };
-                    self.add_catalog_media_to_status(media, LibraryStatus::Planning, true)
+                    self.add_catalog_media_to_status(&media, LibraryStatus::Planning, true)
                 } else {
                     Vec::new()
                 }
@@ -1195,7 +1195,7 @@ impl AppState {
                 {
                     self.trigger_search_add()
                 } else if let Some(media) = self.search_add.selected_media().cloned() {
-                    self.add_catalog_media_to_status(media, LibraryStatus::Planning, true)
+                    self.add_catalog_media_to_status(&media, LibraryStatus::Planning, true)
                 } else {
                     Vec::new()
                 }

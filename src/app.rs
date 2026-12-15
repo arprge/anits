@@ -1045,7 +1045,7 @@ impl AppState {
         let idx = media_type.index();
         let total = self
             .library_for(media_type)
-            .map_or(0, |lib| lib.total_count());
+            .map_or(0, LibraryCollection::total_count);
         let map = &mut self.status_index[idx];
         map.clear();
         if total > map.capacity() {
@@ -1939,7 +1939,7 @@ impl AppState {
     }
 
     fn ensure_covers_commands(&self) -> Vec<AppCommand> {
-        self.prefetch_cover_window(
+        Self::prefetch_cover_window(
             self.visible_rows.len(),
             self.table_selected,
             |visible_idx| {
@@ -1996,7 +1996,7 @@ impl AppState {
                 self.collect_seasonal_cover_range(items, start, end)
             }
             BrowseViewMode::List => {
-                self.prefetch_cover_window(total, self.seasonals.selected, |visible_idx| {
+                Self::prefetch_cover_window(total, self.seasonals.selected, |visible_idx| {
                     let &idx = self.seasonals.visible_indices.get(visible_idx)?;
                     let item = items.get(idx)?;
                     let url = item.cover_url.as_ref().filter(|u| !u.trim().is_empty())?;
@@ -2032,7 +2032,7 @@ impl AppState {
         }
     }
 
-    fn prefetch_cover_window<F>(&self, total: usize, selected: usize, lookup: F) -> Vec<AppCommand>
+    fn prefetch_cover_window<F>(total: usize, selected: usize, lookup: F) -> Vec<AppCommand>
     where
         F: Fn(usize) -> Option<(MediaId, String)>,
     {

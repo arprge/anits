@@ -425,7 +425,10 @@ impl AnilistClient {
 
     #[must_use]
     pub fn http(&self) -> reqwest::Client {
-        self.http.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.http
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     #[must_use]
@@ -440,7 +443,10 @@ impl AnilistClient {
     /// cannot poison subsequent retries.
     pub fn reset_http_client(&self) {
         if let Ok(fresh) = build_http_client() {
-            let mut guard = self.http.write().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self
+                .http
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *guard = fresh;
             self.http_generation.fetch_add(1, Ordering::Relaxed);
         }
@@ -455,7 +461,7 @@ impl AnilistClient {
     pub fn rate_limit_info(&self) -> RateLimitInfo {
         self.rate_limit
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .info
     }
 
@@ -883,7 +889,10 @@ impl AnilistClient {
 
     fn remaining_backoff_secs(&self) -> Option<u64> {
         let now = Instant::now();
-        let mut tracker = self.rate_limit.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tracker = self
+            .rate_limit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let until = tracker.blocked_until?;
         if now < until {
             Some((until - now).as_secs().max(1))
@@ -895,7 +904,10 @@ impl AnilistClient {
 
     fn record_rate_limit(&self, status: StatusCode, info: RateLimitInfo, retry_hint: Option<u64>) {
         let now = Instant::now();
-        let mut tracker = self.rate_limit.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tracker = self
+            .rate_limit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if info.limit.is_some() {
             tracker.info.limit = info.limit;
         }

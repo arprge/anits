@@ -2636,10 +2636,8 @@ fn default_browse_col_width(col: BrowseColumn, inner_width: u16) -> u16 {
                 9
             }
         }
-        BrowseColumn::Episodes => 5,
-        BrowseColumn::AvgScore => 5,
+        BrowseColumn::Episodes | BrowseColumn::AvgScore | BrowseColumn::Year => 5,
         BrowseColumn::Popularity => 7,
-        BrowseColumn::Year => 5,
     }
 }
 

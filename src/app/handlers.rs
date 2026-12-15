@@ -349,7 +349,7 @@ impl AppState {
                 auth.focused = AuthField::ClientId;
             } else {
                 if auth.client_id.trim().is_empty() {
-                    auth.client_id = DEFAULT_CLIENT_ID.to_owned();
+                    DEFAULT_CLIENT_ID.clone_into(&mut auth.client_id);
                 }
                 if auth.focused == AuthField::ClientId {
                     auth.focused = AuthField::OpenUrl;
@@ -748,7 +748,7 @@ impl AppState {
                                 if let Some(media) = self.search_add.results.get(idx).cloned() {
                                     return MouseOutcome::with_commands(
                                         self.add_catalog_media_to_status(
-                                            media,
+                                            &media,
                                             LibraryStatus::Planning,
                                             true,
                                         ),
@@ -1216,12 +1216,7 @@ impl AppState {
                 self.rebuild_visible_rows();
                 self.ensure_covers_commands()
             }
-            KeyCode::Enter => {
-                self.filter_active = false;
-                self.focus = FocusPane::Table;
-                Vec::new()
-            }
-            KeyCode::Tab => {
+            KeyCode::Enter | KeyCode::Tab => {
                 self.filter_active = false;
                 self.focus = FocusPane::Table;
                 Vec::new()
@@ -1301,7 +1296,7 @@ impl AppState {
                     let Some(media) = self.selected_seasonal_item().cloned() else {
                         return Vec::new();
                     };
-                    self.add_catalog_media_to_status(media, LibraryStatus::Planning, true)
+                    self.add_catalog_media_to_status(&media, LibraryStatus::Planning, true)
                 }
                 KeyCode::Char('a') => {
                     if let Some(media) = self.selected_seasonal_item() {
@@ -1907,7 +1902,7 @@ impl AppState {
             let Some(target_status) = LibraryStatus::from_index(selected) else {
                 return Vec::new();
             };
-            return self.add_catalog_media_to_status(media, target_status, false);
+            return self.add_catalog_media_to_status(&media, target_status, false);
         }
 
         let Some(&(bucket_status, idx)) = self.visible_rows.get(self.table_selected) else {
@@ -2104,8 +2099,7 @@ impl AppState {
             return Vec::new();
         }
 
-        let previous_notes = item.notes.clone();
-        item.notes = next_notes.clone();
+        let previous_notes = std::mem::replace(&mut item.notes, next_notes.clone());
 
         let seq = self.next_mutation_seq();
         self.active_mutations.insert(media_id, seq);
