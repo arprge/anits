@@ -212,12 +212,7 @@ fn bench_pad_cover_vertical(c: &mut Criterion) {
 
 fn bench_cover_resize(c: &mut Criterion) {
     let src = ImageBuffer::from_fn(460, 690, |x, y| {
-        Rgba([
-            (x % 256) as u8,
-            (y % 256) as u8,
-            ((x + y) % 256) as u8,
-            255,
-        ])
+        Rgba([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8, 255])
     });
 
     let mut group = c.benchmark_group("cover_resize_460x690_to_240x360");

@@ -554,7 +554,8 @@ pub fn fast_resize_rgba8(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> imag
     if src.width() == dst_w && src.height() == dst_h {
         return src.clone();
     }
-    let Ok(src_view) = FirImageRef::new(src.width(), src.height(), src.as_raw(), FirPixelType::U8x4)
+    let Ok(src_view) =
+        FirImageRef::new(src.width(), src.height(), src.as_raw(), FirPixelType::U8x4)
     else {
         return image::RgbaImage::new(dst_w, dst_h);
     };
@@ -1893,17 +1894,17 @@ mod tests {
         let padded = pad_cover_vertical(DynamicImage::ImageRgba8(src)).into_rgba8();
         let resized_padded = fast_resize_rgba8(&padded, 180, 280);
         assert_eq!(resized_padded.get_pixel(90, 0)[3], 0);
-        assert_eq!(*resized_padded.get_pixel(90, 140), Rgba([100, 150, 220, 255]));
+        assert_eq!(
+            *resized_padded.get_pixel(90, 140),
+            Rgba([100, 150, 220, 255])
+        );
     }
 
     #[test]
     fn cover_protocol_size_for_matches_ratatui_scale_and_tracks_resize_state() {
         let picker = Picker::halfblocks();
-        let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(
-            460,
-            690,
-            Rgba([80, 140, 220, 255]),
-        ));
+        let img =
+            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(460, 690, Rgba([80, 140, 220, 255])));
         let reference = picker.new_resize_protocol(img.clone());
         let mut fast = CoverProtocol::new(img, picker);
 

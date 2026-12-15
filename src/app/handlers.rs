@@ -1588,12 +1588,20 @@ impl AppState {
             return Vec::new();
         }
         if KeymapConfig::matches(&keys.rate_page_up, key) {
-            let step = if format == ScoreFormat::Point10 { 2 } else { 10 };
+            let step = if format == ScoreFormat::Point10 {
+                2
+            } else {
+                10
+            };
             self.step_rating_input(format, step);
             return Vec::new();
         }
         if KeymapConfig::matches(&keys.rate_page_down, key) {
-            let step = if format == ScoreFormat::Point10 { -2 } else { -10 };
+            let step = if format == ScoreFormat::Point10 {
+                -2
+            } else {
+                -10
+            };
             self.step_rating_input(format, step);
             return Vec::new();
         }
