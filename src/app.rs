@@ -23,6 +23,7 @@ use crate::search::FuzzySearchEngine;
 
 mod browse;
 mod handlers;
+mod modals;
 mod runtime;
 
 #[cfg(test)]
@@ -366,6 +367,7 @@ pub enum ActiveModal {
     SearchAdd,
     MediaDetail { scroll: u16 },
     Help,
+    NotificationSettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,6 +574,7 @@ pub enum AppCommand {
     SaveAuthSession(AuthSession),
     SaveAppConfig(AppConfig),
     ReloadConfig,
+    SendTestNotification,
     OpenUrl(String),
     CopyUrl(String),
     Quit,
@@ -711,6 +714,7 @@ pub struct LayoutRegions {
     pub help_theme_row: Rect,
     pub help_rating_row: Rect,
     pub help_accent_row: Rect,
+    pub help_notifications_row: Rect,
     pub help_reload_row: Rect,
     pub auth_client_id: Rect,
     pub auth_open_url: Rect,
@@ -1118,6 +1122,7 @@ impl AppState {
             ActiveModal::NotesEditor
             | ActiveModal::MediaDetail { .. }
             | ActiveModal::Help
+            | ActiveModal::NotificationSettings
             | ActiveModal::None => 0,
         }
     }
@@ -1815,18 +1820,15 @@ impl AppState {
                 cmds
             }
             AppEvent::CoverLoaded(loaded) => {
-                match loaded.result {
-                    Ok(proto) => {
-                        let accent = loaded
-                            .accent
-                            .or_else(|| self.pending_reencode_accents.remove(&loaded.media_id));
-                        self.cover_cache
-                            .insert_with_accent(loaded.media_id, proto, accent);
-                    }
-                    Err(_) => {
-                        self.pending_reencode_accents.remove(&loaded.media_id);
-                        self.cover_cache.mark_failed(loaded.media_id);
-                    }
+                if let Ok(proto) = loaded.result {
+                    let accent = loaded
+                        .accent
+                        .or_else(|| self.pending_reencode_accents.remove(&loaded.media_id));
+                    self.cover_cache
+                        .insert_with_accent(loaded.media_id, proto, accent);
+                } else {
+                    self.pending_reencode_accents.remove(&loaded.media_id);
+                    self.cover_cache.mark_failed(loaded.media_id);
                 }
                 Vec::new()
             }

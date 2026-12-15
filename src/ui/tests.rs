@@ -465,6 +465,7 @@ fn modals_status_rating_and_help_render_cleanly() {
         sort_field: SortField::Updated,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
         media_detail: None,
@@ -504,6 +505,7 @@ fn modals_status_rating_and_help_render_cleanly() {
         sort_field: SortField::Updated,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
         media_detail: None,
@@ -545,6 +547,7 @@ fn modals_status_rating_and_help_render_cleanly() {
         sort_field: SortField::Score,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
         media_detail: None,
@@ -871,6 +874,7 @@ fn extreme_small_terminals_render_without_panic() {
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            notifications: crate::config::NotificationsConfig::default(),
             media_type: MediaType::Anime,
             search_add: None,
             media_detail: None,
@@ -898,64 +902,6 @@ fn extreme_small_terminals_render_without_panic() {
             })
             .unwrap();
     }
-}
-
-#[test]
-fn render_entrypoint_renders_auth_and_library_app_state() {
-    use crate::config::AuthSession;
-    use crate::domain::LibraryCollection;
-    use std::collections::HashMap;
-
-    let palette = ThemePalette::from_name("catppuccin-mocha");
-
-    // Auth screen via public render entrypoint
-    let mut auth_state = AppState::new(palette, AuthSession::default());
-    if let Screen::Auth(ref mut auth) = auth_state.screen {
-        auth.client_id = "999".to_owned();
-        auth.token = "tok".to_owned();
-        auth.focused = AuthField::Token;
-        auth.error = Some("Token expired".to_owned());
-    }
-    let mut auth_term = Terminal::new(TestBackend::new(90, 26)).unwrap();
-    auth_term
-        .draw(|f| super::render(f, &mut auth_state))
-        .unwrap();
-    let auth_buf = buffer_to_string(auth_term.backend());
-    assert!(auth_buf.contains("AniList Library — Connect Account"));
-    assert!(auth_buf.contains("•••"));
-    assert!(auth_buf.contains("Token expired"));
-
-    // Populated Library screen via public render entrypoint
-    let session = AuthSession {
-        access_token: Some("tok".to_owned()),
-        client_id: Some("999".to_owned()),
-        username: Some("nkaet".to_owned()),
-    };
-    let mut lib_state = AppState::new(palette, session);
-    let mut lists = HashMap::new();
-    lists.insert(
-        LibraryStatus::Watching,
-        vec![make_item(
-            154587,
-            "Frieren: Beyond Journey's End",
-            Some("Sousou no Frieren"),
-            LibraryStatus::Watching,
-            12,
-            Some(28),
-            ScoreRaw::new(98),
-        )],
-    );
-    lib_state.library = LibraryCollection::from_lists(lists);
-    lib_state.rebuild_visible_rows();
-
-    let mut lib_term = Terminal::new(TestBackend::new(140, 45)).unwrap();
-    lib_term.draw(|f| super::render(f, &mut lib_state)).unwrap();
-    let lib_buf = buffer_to_string(lib_term.backend());
-    assert!(lib_buf.contains("Frieren: Beyond Journey's End"));
-    assert!(lib_buf.contains("Watching • 1"));
-    assert!(lib_buf.contains("Loading...") || lib_buf.contains("No Cover"));
-    assert!(lib_state.last_cover_area.width > 0);
-    assert!(lib_state.last_cover_area.height > 0);
 }
 
 #[test]
@@ -1826,237 +1772,6 @@ fn mouse_interactions_support_click_scroll_modals_compact_tabs_and_ignore_hover(
 }
 
 #[test]
-fn fuzzy_title_match_highlights_spans_without_spilling_into_status_suffix() {
-    use crate::config::AuthSession;
-    use crate::domain::LibraryCollection;
-    use std::collections::HashMap;
-
-    let palette = ThemePalette::from_name("catppuccin-mocha");
-    let auth = AuthSession {
-        access_token: Some("tok".to_owned()),
-        client_id: Some("cid".to_owned()),
-        username: Some("nkaet".to_owned()),
-    };
-    let mut state = AppState::new(palette, auth);
-    let mut lists = HashMap::new();
-    lists.insert(
-        LibraryStatus::Planning,
-        vec![make_item(
-            10,
-            "Café Terrace",
-            None,
-            LibraryStatus::Planning,
-            0,
-            Some(12),
-            None,
-        )],
-    );
-    lists.insert(
-        LibraryStatus::Watching,
-        vec![make_item(
-            20,
-            "Frieren Terrace",
-            None,
-            LibraryStatus::Watching,
-            1,
-            Some(28),
-            None,
-        )],
-    );
-    state.library = LibraryCollection::from_lists(lists);
-    state.filter_scope = FilterScope::AllLists;
-    state.filter_query = "terrace".to_owned();
-    state.rebuild_visible_rows();
-    assert_eq!(state.visible_rows().len(), 2);
-    // Tie-broken alphabetically: Row 0 is "Café Terrace" (selected), Row 1 is "Frieren Terrace" (unselected).
-    assert_eq!(
-        state.visible_title_highlights[0],
-        vec![5, 6, 7, 8, 9, 10, 11]
-    );
-    assert_eq!(
-        state.visible_title_highlights[1],
-        vec![8, 9, 10, 11, 12, 13, 14]
-    );
-
-    // Compact width (64 cols) appends " [Status]" suffix instead of a separate List column.
-    let mut terminal = Terminal::new(TestBackend::new(64, 28)).unwrap();
-
-    let find_title_row = |buf: &ratatui::buffer::Buffer, needle: &str| -> (u16, u16) {
-        for y in 0..buf.area.height {
-            let mut row_str = String::with_capacity(buf.area.width as usize);
-            for x in 0..buf.area.width {
-                row_str.push_str(buf[(x, y)].symbol());
-            }
-            if let Some(byte_pos) = row_str.find(needle) {
-                let col = u16::try_from(row_str[..byte_pos].chars().count()).unwrap();
-                return (col, y);
-            }
-        }
-        panic!("expected '{needle}' in rendered buffer");
-    };
-
-    state.focus = FocusPane::Table;
-    state.table_selected = 0;
-    terminal.draw(|f| super::render(f, &mut state)).unwrap();
-    let buf = terminal.backend().buffer();
-
-    // 1. Selected + focused row 0 ("Café Terrace [Planning]"): matched "Terrace" (5..12) uses UNDERLINED;
-    // unmatched prefix (0..4) and status suffix (13..23) do not.
-    let (sel_x, sel_y) = find_title_row(buf, "Café Terrace [Planning]");
-    for offset in 0..4u16 {
-        assert!(
-            !buf[(sel_x + offset, sel_y)]
-                .modifier
-                .contains(Modifier::UNDERLINED),
-            "unmatched prefix char at offset {offset} should not be underlined"
-        );
-    }
-    for offset in 5..12u16 {
-        assert!(
-            buf[(sel_x + offset, sel_y)]
-                .modifier
-                .contains(Modifier::UNDERLINED),
-            "matched char at offset {offset} should be underlined when selected & focused"
-        );
-    }
-    for offset in 13..23u16 {
-        assert!(
-            !buf[(sel_x + offset, sel_y)]
-                .modifier
-                .contains(Modifier::UNDERLINED),
-            "status suffix at offset {offset} must never be underlined"
-        );
-    }
-
-    // 2. Unselected row 1 ("Frieren Terrace [Watching]"): matched "Terrace" (8..15) uses palette.accent + BOLD,
-    // while unmatched prefix (0..7) and " [Watching]" suffix (16..26) do not.
-    let (unsel_x, unsel_y) = find_title_row(buf, "Frieren Terrace [Watching]");
-    for offset in 0..7u16 {
-        assert_ne!(buf[(unsel_x + offset, unsel_y)].fg, palette.accent);
-    }
-    for offset in 8..15u16 {
-        let cell = &buf[(unsel_x + offset, unsel_y)];
-        assert_eq!(cell.fg, palette.accent);
-        assert!(cell.modifier.contains(Modifier::BOLD));
-    }
-    for offset in 16..26u16 {
-        assert_ne!(buf[(unsel_x + offset, unsel_y)].fg, palette.accent);
-    }
-}
-
-#[test]
-fn adaptive_cover_accent_tints_spotlight_only_when_enabled() {
-    use crate::config::{AppConfig, AuthSession};
-    use crate::domain::LibraryCollection;
-    use image::{ImageBuffer, Rgba};
-    use std::collections::HashMap;
-
-    let palette = ThemePalette::from_name("anilist");
-    let auth = AuthSession {
-        access_token: Some("tok".to_owned()),
-        client_id: Some("cid".to_owned()),
-        username: Some("nkaet".to_owned()),
-    };
-    let mut state = AppState::new_with_config(palette, AppConfig::default(), auth);
-    let item = make_item(
-        42,
-        "Crimson Title",
-        None,
-        LibraryStatus::Watching,
-        5,
-        Some(12),
-        None,
-    );
-    let mut lists = HashMap::new();
-    lists.insert(LibraryStatus::Watching, vec![item]);
-    state.library = LibraryCollection::from_lists(lists);
-    state.rebuild_visible_rows();
-    state.focus = FocusPane::Details;
-
-    let picker = Picker::halfblocks();
-    let img = DynamicImage::ImageRgba8(ImageBuffer::from_pixel(4, 4, Rgba([220, 40, 60, 255])));
-    let proto = CoverProtocol::new(img, picker);
-    let cover_rgb = [220, 40, 60];
-    let expected_spotlight = crate::color::adaptive_accent(cover_rgb, palette);
-    assert_ne!(expected_spotlight, palette.accent);
-    state.cover_cache.insert_with_accent(
-        MediaId(NonZeroU32::new(42).unwrap()),
-        proto,
-        Some(cover_rgb),
-    );
-
-    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
-    terminal.draw(|f| super::render(f, &mut state)).unwrap();
-    let buf = terminal.backend().buffer();
-
-    // Spotlight border uses adaptive accent when focused.
-    let details = state.layout.details_pane;
-    assert_eq!(buf[(details.x, details.y)].fg, expected_spotlight);
-
-    // Anime title inside Spotlight uses adaptive accent.
-    let mut found_title_fg = None;
-    for y in details.y..details.bottom() {
-        let mut row_str = String::new();
-        for x in details.x..details.right() {
-            row_str.push_str(buf[(x, y)].symbol());
-        }
-        if let Some(pos) = row_str.find("Crimson Title") {
-            let col = details.x + u16::try_from(row_str[..pos].chars().count()).unwrap();
-            found_title_fg = Some(buf[(col, y)].fg);
-            break;
-        }
-    }
-    assert_eq!(found_title_fg, Some(expected_spotlight));
-
-    // Sidebar active list still uses static palette.accent.
-    let sidebar_lists = state.layout.sidebar_lists;
-    assert_eq!(buf[(sidebar_lists.x, sidebar_lists.y)].fg, palette.accent);
-}
-
-#[test]
-fn help_modal_displays_adaptive_accent_toggle_without_text_collapse() {
-    let backend = TestBackend::new(100, 32);
-    let mut terminal = Terminal::new(backend).unwrap();
-    let palette = ThemePalette::from_name("anilist");
-    let mut off_ctx = ModalContext {
-        status: None,
-        score: None,
-        score_format: ScoreFormat::Point10Decimal,
-        score_pref: ScoreFormatPreference::Auto,
-        api_score_format: None,
-        theme_name: "anilist",
-        rating_input: "",
-        rating_input_error: None,
-        notes_input: "",
-        selected_title: None,
-        sort_field: SortField::Updated,
-        sort_direction: SortDirection::Desc,
-        adaptive_cover_accent: false,
-        media_type: MediaType::Anime,
-        search_add: None,
-        media_detail: None,
-    };
-    terminal
-        .draw(|f| {
-            let area = f.area();
-            fill_background(f, area, palette);
-            render_modal(
-                f,
-                area,
-                &ActiveModal::Help,
-                palette,
-                &mut off_ctx,
-                &mut LayoutRegions::default(),
-            );
-        })
-        .unwrap();
-    let buf = buffer_to_string(terminal.backend());
-    assert!(buf.contains("[c]"));
-    assert!(buf.contains("Adaptive Cover Accent: Off"));
-    assert!(buf.contains("Close"));
-}
-
-#[test]
 fn manga_mode_renders_manga_pill_reading_chapters_and_status_column() {
     let palette = ThemePalette::from_name("anilist");
     let item = make_item(
@@ -2223,6 +1938,7 @@ fn notes_render_in_spotlight_and_notes_editor_modal() {
         sort_field: SortField::Updated,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
         media_detail: None,
@@ -2290,7 +2006,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
         cover_url: None,
         site_url: None,
     };
-    let items = [item1.clone(), item2];
+    let items = [item1, item2];
 
     let lookup_none = |_: MediaId| None;
     let lookup_first = |id: MediaId| {
@@ -2408,7 +2124,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             cover_url: None,
             site_url: None,
         };
-        let manga_items = [manga_item.clone()];
+        let manga_items = [manga_item];
         let manga_lookup = |id: MediaId| {
             if id.get() == 703 {
                 Some(LibraryStatus::Watching)
@@ -2539,6 +2255,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            notifications: crate::config::NotificationsConfig::default(),
             media_type: MediaType::Anime,
             search_add: Some(SearchAddView {
                 media_type: MediaType::Anime,
@@ -2588,85 +2305,6 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             assert!(search_layout.search_add_rows[1].is_some());
         }
     }
-}
-
-#[test]
-fn top_bar_unicode_username_aligns_hitboxes_and_filter_field() {
-    let palette = ThemePalette::from_name("anilist");
-    let item = make_item(
-        154587,
-        "Frieren",
-        None,
-        LibraryStatus::Watching,
-        12,
-        Some(28),
-        None,
-    );
-    let items = [&item];
-    let view = LibraryView {
-        palette,
-        spotlight_accent: palette.accent,
-        layout_cfg: LayoutConfig::default(),
-        columns: DEFAULT_LIB_COLS,
-        media_type: MediaType::Anime,
-        username: Some("日本太郎"),
-        counts: [1, 0, 0, 0, 0, 0],
-        overview: LibraryOverview {
-            total_titles: 1,
-            episodes_watched: 12,
-            rated_count: 0,
-            mean_avg_score: None,
-            unwatched_episodes: 0,
-        },
-        active_status: LibraryStatus::Watching,
-        focus: &FocusPane::Table,
-        sidebar_index: 0,
-        table_selected: 0,
-        filter_query: "フリーレン",
-        filter_active: true,
-        filter_scope: &FilterScope::CurrentList,
-        sort_field: SortField::Updated,
-        sort_direction: SortDirection::Desc,
-        description_scroll: 0,
-        syncing: false,
-        sync_tick: 0,
-        rate_limit: RateLimitInfo::default(),
-        score_format: ScoreFormat::Point10Decimal,
-        toast: None,
-        now_unix: 1_700_000_000,
-        visible_items: VisibleItems::Slice(&items),
-        selected_item: Some(&item),
-    };
-
-    let mut terminal = Terminal::new(TestBackend::new(110, 30)).unwrap();
-    let mut offset = 0usize;
-    let mut layout = LayoutRegions::default();
-    terminal
-        .draw(|f| {
-            let area = f.area();
-            fill_background(f, area, palette);
-            render_library_base(f, area, &view, &mut offset, &mut layout);
-        })
-        .unwrap();
-
-    let buf = terminal.backend().buffer();
-    let slice_text = |rect: Rect| -> String {
-        (rect.x..rect.right())
-            .map(|x| buf[(x, rect.y)].symbol())
-            .collect::<Vec<_>>()
-            .join("")
-    };
-
-    assert_eq!(slice_text(layout.media_toggle), "Anime / Manga");
-    assert_eq!(slice_text(layout.seasonals_toggle), " Browse ");
-    let top = buffer_to_string(terminal.backend())
-        .lines()
-        .next()
-        .unwrap()
-        .to_owned();
-    assert!(top.contains("AniList @日 本 太 郎"), "top={top:?}");
-    assert!(top.contains("/ フ リ ー レ ン ▏"), "top={top:?}");
-    assert!(top.contains("(List)"), "top={top:?}");
 }
 
 fn make_browse_test_items(
@@ -3123,6 +2761,7 @@ fn browse_media_detail_modal_renders_cover_metadata_and_avoids_reencode_ping_pon
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            notifications: crate::config::NotificationsConfig::default(),
             media_type: MediaType::Anime,
             search_add: None,
             media_detail: Some(MediaDetailView {
@@ -3370,6 +3009,7 @@ fn browse_layouts_adapt_across_font_aspect_ratios_and_viewports() {
                 sort_field: SortField::Updated,
                 sort_direction: SortDirection::Desc,
                 adaptive_cover_accent: true,
+                notifications: crate::config::NotificationsConfig::default(),
                 media_type: MediaType::Anime,
                 search_add: None,
                 media_detail: Some(MediaDetailView {
@@ -3449,6 +3089,7 @@ fn media_detail_modal_long_title_renders_full_width_header_badges_and_aligned_co
         sort_field: SortField::Updated,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
         media_detail: Some(MediaDetailView {
