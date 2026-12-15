@@ -547,6 +547,7 @@ impl CoverProtocol {
 /// (AVX2 / SSE4.1 / NEON / WASM SIMD128) with premultiplied alpha and a thread-local
 /// scratch buffer.
 #[must_use]
+#[allow(clippy::expect_used)]
 pub fn fast_resize_rgba8(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> image::RgbaImage {
     if dst_w == 0 || dst_h == 0 || src.width() == 0 || src.height() == 0 {
         return image::RgbaImage::new(dst_w, dst_h);
@@ -567,6 +568,7 @@ pub fn fast_resize_rgba8(src: &image::RgbaImage, dst_w: u32, dst_h: u32) -> imag
         .expect("fast_image_resize RGBA buffer matches target dimensions")
 }
 
+#[allow(clippy::expect_used)]
 fn resize_and_pad_for_cells(
     src: &image::RgbaImage,
     font_size: FontSize,
@@ -848,7 +850,10 @@ async fn prune_cover_cache_with_limit(
         let Some(name) = entry.file_name().into_string().ok() else {
             continue;
         };
-        if !name.ends_with(".img") {
+        if !Path::new(&name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("img"))
+        {
             continue;
         }
         if !active_filenames.contains(&name) {
@@ -1011,6 +1016,7 @@ where
 /// Center-crops a decoded cover to a uniform 2:3 portrait aspect ratio (like CSS
 /// `object-fit: cover`) so posters with slightly different source dimensions fill
 /// carousel cards and spotlight frames at identical heights with no uneven gaps.
+#[must_use]
 pub fn normalize_cover_aspect(img: image::DynamicImage) -> image::DynamicImage {
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {
@@ -1036,6 +1042,7 @@ pub fn normalize_cover_aspect(img: image::DynamicImage) -> image::DynamicImage {
 
 /// Adds subtle transparent vertical padding (~2% top and bottom) to a decoded cover
 /// so terminal image protocols show a crisp sub-cell margin without creating a visible gap.
+#[must_use]
 pub fn pad_cover_vertical(img: image::DynamicImage) -> image::DynamicImage {
     let (w, h) = (img.width(), img.height());
     let pad_y = h / 50;
@@ -1076,6 +1083,7 @@ pub fn pad_cover_vertical(img: image::DynamicImage) -> image::DynamicImage {
         }
     }
 
+    #[allow(clippy::expect_used)]
     let canvas = image::RgbaImage::from_raw(w, new_h, buf)
         .expect("allocated RGBA buffer matches dimensions");
     image::DynamicImage::ImageRgba8(canvas)

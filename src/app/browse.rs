@@ -318,16 +318,13 @@ impl AppState {
         }
         let (season, year) = AnimeSeason::current_from_unix(current_unix_secs());
         if media_type == MediaType::Anime {
-            match self.seasonals.section {
-                BrowseSection::NextSeason => {
-                    let (next_s, next_y) = season.next(year);
-                    self.seasonals.season = next_s;
-                    self.seasonals.year = next_y;
-                }
-                _ => {
-                    self.seasonals.season = season;
-                    self.seasonals.year = year;
-                }
+            if self.seasonals.section == BrowseSection::NextSeason {
+                let (next_s, next_y) = season.next(year);
+                self.seasonals.season = next_s;
+                self.seasonals.year = next_y;
+            } else {
+                self.seasonals.season = season;
+                self.seasonals.year = year;
             }
         }
         self.seasonals.request_seq = self.seasonals.request_seq.wrapping_add(1);
@@ -378,13 +375,13 @@ impl AppState {
             self.seasonals.season = cur_s;
             self.seasonals.year = cur_y;
         }
-        let (next_season, next_year) = if delta < 0 {
-            self.seasonals.season.prev(self.seasonals.year)
-        } else if delta > 0 {
-            self.seasonals.season.next(self.seasonals.year)
-        } else {
-            self.seasonals.section = BrowseSection::ThisSeason;
-            AnimeSeason::current_from_unix(current_unix_secs())
+        let (next_season, next_year) = match delta.cmp(&0) {
+            std::cmp::Ordering::Less => self.seasonals.season.prev(self.seasonals.year),
+            std::cmp::Ordering::Greater => self.seasonals.season.next(self.seasonals.year),
+            std::cmp::Ordering::Equal => {
+                self.seasonals.section = BrowseSection::ThisSeason;
+                AnimeSeason::current_from_unix(current_unix_secs())
+            }
         };
         self.seasonals.season = next_season;
         self.seasonals.year = next_year;
@@ -823,13 +820,13 @@ impl AppState {
 
         match key.code {
             KeyCode::Esc => {
-                if !self.seasonals.filter_query.is_empty() {
+                if self.seasonals.filter_query.is_empty() {
+                    self.close_seasonals()
+                } else {
                     self.seasonals.filter_query.clear();
                     self.seasonals.description_scroll = 0;
                     self.rebuild_seasonal_visible_rows();
                     self.ensure_seasonal_covers_commands()
-                } else {
-                    self.close_seasonals()
                 }
             }
             KeyCode::Tab => {
@@ -1152,11 +1149,11 @@ impl AppState {
                     self.search_add.debounce_deadline = None;
                     Vec::new()
                 }
-                KeyCode::Char('p') | KeyCode::Char('k') => {
+                KeyCode::Char('p' | 'k') => {
                     self.search_add.selected = self.search_add.selected.saturating_sub(1);
                     self.ensure_search_add_covers_commands()
                 }
-                KeyCode::Char('n') | KeyCode::Char('j') => {
+                KeyCode::Char('n' | 'j') => {
                     if self.search_add.selected + 1 < self.search_add.results.len() {
                         self.search_add.selected += 1;
                     }

@@ -59,3 +59,47 @@ strip = true
 
 [profile.bench]
 debug = 1
+
+[lints.rust]
+unsafe_code = "forbid"
+elided_lifetimes_in_paths = "warn"
+unused_must_use = "deny"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+# Agentic safety & anti-slop guardrails
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+mem_forget = "deny"
+large_futures = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+unnecessary_wraps = "warn"
+manual_let_else = "warn"
+match_wildcard_for_single_variants = "warn"
+cloned_instead_of_copied = "warn"
+inefficient_to_string = "warn"
+# Pragmatic allows for TUI/numeric/domain code where pedantic is noisy
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+cast_precision_loss = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+too_many_lines = "allow"
+module_name_repetitions = "allow"
+struct_excessive_bools = "allow"
+similar_names = "allow"
+match_same_arms = "allow"
+doc_markdown = "allow"
+needless_raw_string_hashes = "allow"
+many_single_char_names = "allow"
+items_after_statements = "allow"
+implicit_hasher = "allow"
+
+
+

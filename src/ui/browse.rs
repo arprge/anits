@@ -2249,10 +2249,10 @@ fn build_browse_container_block(
             block = block.title_top(
                 Line::styled(
                     text,
-                    Style::default().fg(if view.sort != BrowseSort::Default {
-                        palette.accent
-                    } else {
+                    Style::default().fg(if view.sort == BrowseSort::Default {
                         palette.muted
+                    } else {
+                        palette.accent
                     }),
                 )
                 .alignment(Alignment::Right),

@@ -145,7 +145,7 @@ fn hsl_saturation_rgb(r: u8, g: u8, b: u8) -> f64 {
     if d <= f64::EPSILON {
         return 0.0;
     }
-    let l = (max + min) / 2.0;
+    let l = f64::midpoint(max, min);
     if l > 0.5 {
         d / (2.0 - max - min)
     } else {
