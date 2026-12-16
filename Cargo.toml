@@ -1,6 +1,6 @@
 [package]
 name = "anits"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Alzhan Alan <230161358+arprge@users.noreply.github.com>"]
@@ -52,9 +52,13 @@ harness = false
 name = "render_bench"
 harness = false
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
 [profile.release]
 lto = "thin"
-codegen-units = 1
 strip = true
 
 [profile.bench]
