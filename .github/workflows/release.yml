@@ -77,6 +77,7 @@ jobs:
       - name: Step 4 — Build PGO-optimized release binary
         shell: bash
         env:
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           RUSTFLAGS: "-Cprofile-use=${{ runner.temp }}/pgo-data/merged.profdata -Cllvm-args=-pgo-warn-missing-function"
         run: |
           cargo build --release --locked --target "${{ matrix.target }}"
