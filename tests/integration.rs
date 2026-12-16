@@ -363,7 +363,7 @@ fn fuzzy_search_ranking_and_ui_title_highlighting() {
     assert_eq!(sousou_hits.len(), 1);
     assert_eq!(sousou_hits[0].status, LibraryStatus::Watching);
     assert_eq!(sousou_hits[0].item_idx, 0);
-    assert!(sousou_hits[0].title_indices.is_empty());
+    assert_eq!(sousou_hits[0].title_indices, [] as [u32; 0]);
 
     let bynd_hits = engine.filter_and_rank(&library, &LibraryStatus::ALL, "bynd jrny");
     assert_eq!(bynd_hits.len(), 2);
@@ -394,7 +394,7 @@ fn fuzzy_search_ranking_and_ui_title_highlighting() {
     state.rebuild_visible_rows();
     assert_eq!(state.visible_rows().len(), 2);
     let frieren_indices = state.visible_title_highlights[0].clone();
-    assert!(!frieren_indices.is_empty());
+    assert_ne!(frieren_indices, [] as [u32; 0]);
 
     let mut terminal = Terminal::new(TestBackend::new(69, 28)).expect("test terminal");
 
@@ -589,7 +589,7 @@ fn oklch_adaptive_cover_accent_and_overview_invalidation() {
         error: "network error".to_owned(),
         is_auth_error: false,
         retry_after_secs: None,
-        rate_limit: Default::default(),
+        rate_limit: anits::RateLimitInfo::default(),
     });
     let (_, ov_restored) = state.overview(base_now);
     assert_eq!(ov_restored.total_titles, 1);

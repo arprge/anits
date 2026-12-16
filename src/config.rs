@@ -1761,8 +1761,6 @@ fn write_runtime_settings(root: &mut Table, cfg: &AppConfig) {
     if cfg.terminal_tint != TerminalTintMode::Off || ui.get("terminal_tint").is_some() {
         ui["terminal_tint"] = value(cfg.terminal_tint.config_key());
     }
-    ui.remove("sort_by");
-    ui.remove("sort_order");
 
     let library = ensure_table(root, "library");
     library["sort_by"] = value(cfg.sort_by.config_key());
@@ -2862,6 +2860,159 @@ unknown_action = "z"
             bad_warnings.iter().any(|w| w.contains("ui.terminal_tint")),
             "expected warning for invalid terminal_tint, got {bad_warnings:?}"
         );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dotted_keys_inline_tables_clamping_columns_and_notifications_parse_cleanly() {
+        let dir = unique_temp_dir("toml_thorough");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        // 1. Dotted keys + inline table + sort_by default direction inference
+        fs::write(
+            &path,
+            r##"
+ui.theme = "nord"
+ui.colors = { background = "transparent", accent = "#89b4fa" }
+layout.sidebar = "left"
+layout.border_style = "double"
+library.sort_by = "title"
+browse.default_view = "carousel"
+notifications.enabled = true
+notifications.protocol = "osc99"
+notifications.airing_lists = "all"
+notifications.poll_interval_mins = 15
+"##,
+        )
+        .unwrap();
+        let (cfg, warnings) = load_app_config_with_warnings_from(&path);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(cfg.theme, "nord");
+        assert_eq!(cfg.colors.background, Some(Color::Reset));
+        assert_eq!(cfg.colors.accent, Some(Color::Rgb(0x89, 0xb4, 0xfa)));
+        assert_eq!(cfg.layout.sidebar, SidebarPlacement::Left);
+        assert_eq!(cfg.layout.border_style, BorderStyleConfig::Double);
+        assert_eq!(cfg.sort_by, SortField::Title);
+        assert_eq!(cfg.sort_order, SortDirection::Asc);
+        assert_eq!(cfg.browse.default_view, BrowseViewMode::Carousel);
+        assert!(cfg.notifications.enabled);
+        assert_eq!(cfg.notifications.protocol, NotificationProtocol::Osc99);
+        assert_eq!(cfg.notifications.airing_lists, AiringListScope::All);
+        assert_eq!(cfg.notifications.poll_interval_mins, 15);
+
+        // 2. Clamping, column deduplication, forced Title column, empty fallback, invalid TOML
+        fs::write(
+            &path,
+            r#"
+[layout]
+sidebar_width = 5
+details_ratio = 99
+compact_width = 10
+
+[library]
+columns = ["progress", "progress", "bogus_col"]
+
+[browse]
+columns = []
+
+[notifications]
+poll_interval_mins = 999
+"#,
+        )
+        .unwrap();
+        let (clamped, clamp_warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(clamped.layout.sidebar_width, 18);
+        assert_eq!(clamped.layout.details_ratio, 65);
+        assert_eq!(clamped.layout.compact_width, 40);
+        assert_eq!(
+            clamped.library.columns,
+            vec![LibraryColumn::Title, LibraryColumn::Progress]
+        );
+        assert_eq!(clamped.browse.columns, BrowseColumn::default_columns());
+        assert_eq!(clamped.notifications.poll_interval_mins, 120);
+        assert!(
+            clamp_warnings.iter().any(|w| w.contains("bogus_col"))
+                && clamp_warnings
+                    .iter()
+                    .any(|w| w.contains("must include \"title\""))
+                && clamp_warnings.iter().any(|w| w.contains("browse.columns")),
+            "expected column warnings, got {clamp_warnings:?}"
+        );
+
+        // 3. Invalid TOML syntax and non-table sections fall back safely
+        fs::write(&path, "theme = [unclosed\n").unwrap();
+        let (bad_syntax_cfg, syntax_warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(bad_syntax_cfg, AppConfig::default());
+        assert!(
+            syntax_warnings
+                .iter()
+                .any(|w| w.contains("Invalid TOML in config.toml")),
+            "expected syntax warning, got {syntax_warnings:?}"
+        );
+
+        fs::write(
+            &path,
+            "ui = \"not_a_table\"\n[layout]\nsidebar = \"left\"\n",
+        )
+        .unwrap();
+        let (bad_sec_cfg, sec_warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(bad_sec_cfg.layout.sidebar, SidebarPlacement::Left);
+        assert!(
+            sec_warnings
+                .iter()
+                .any(|w| w.contains("ui: expected a TOML table"))
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fresh_config_save_roundtrips_all_customized_sections_with_zero_warnings() {
+        let dir = unique_temp_dir("toml_fresh_roundtrip");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.theme = "dracula".to_owned();
+        cfg.score_format = ScoreFormatPreference::Override(ScoreFormat::Point5);
+        cfg.adaptive_cover_accent = false;
+        cfg.terminal_tint = TerminalTintMode::Cover;
+        cfg.colors.background = Some(Color::Reset);
+        cfg.colors.accent = Some(Color::Rgb(0xbd, 0x93, 0xf9));
+        cfg.layout.sidebar = SidebarPlacement::Hidden;
+        cfg.layout.sidebar_width = 30;
+        cfg.layout.details_position = DetailsPlacement::Bottom;
+        cfg.layout.details_ratio = 50;
+        cfg.layout.compact_width = 90;
+        cfg.layout.border_style = BorderStyleConfig::Thick;
+        cfg.library.default_media = MediaType::Manga;
+        cfg.library.default_status = LibraryStatus::Completed;
+        cfg.library.columns = vec![
+            LibraryColumn::Title,
+            LibraryColumn::Score,
+            LibraryColumn::Notes,
+        ];
+        cfg.sort_by = SortField::AverageScore;
+        cfg.sort_order = SortDirection::Asc;
+        cfg.browse.default_view = BrowseViewMode::List;
+        cfg.browse.default_section = BrowseSection::TopRated;
+        cfg.browse.hide_in_library = true;
+        cfg.browse.columns = vec![BrowseColumn::Rank, BrowseColumn::Title, BrowseColumn::Year];
+        cfg.notifications.enabled = true;
+        cfg.notifications.protocol = NotificationProtocol::Native;
+        cfg.notifications.local_airing = false;
+        cfg.notifications.airing_lists = AiringListScope::Active;
+        cfg.notifications.anilist_account = true;
+        cfg.notifications.poll_interval_mins = 45;
+        cfg.notifications.only_when_unfocused = false;
+        cfg.keys.quit = vec![KeyBinding::char('Q')];
+
+        save_app_config_to(&path, &cfg).unwrap();
+        let (reloaded, warnings) = load_app_config_with_warnings_from(&path);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(reloaded, cfg);
 
         let _ = fs::remove_dir_all(dir);
     }

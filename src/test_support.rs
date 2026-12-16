@@ -1,7 +1,5 @@
 //! Shared builders and terminal helpers for crate-internal unit tests.
 
-#![allow(dead_code)]
-
 use std::num::NonZeroU32;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

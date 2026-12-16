@@ -60,8 +60,6 @@ pub enum CacheError {
         #[source]
         source: std::io::Error,
     },
-    #[error("failed to serialize library snapshot JSON: {0}")]
-    Json(#[from] serde_json::Error),
     #[error("failed to serialize binary library snapshot: {0}")]
     Binary(String),
     #[error("background snapshot task failed: {0}")]

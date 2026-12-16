@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Position;
 
 use crate::config::KeymapConfig;
 use crate::current_unix_secs;
@@ -11,7 +12,7 @@ use crate::domain::{
     LibraryStatus, MediaId, MediaType,
 };
 
-use super::handlers::rect_contains;
+use super::handlers::{focus_pane_outcome, scroll_description, scroll_selection};
 use super::{
     ActiveModal, AppCommand, AppPage, AppState, FocusPane, MouseOutcome, PendingRollback,
     SEARCH_DEBOUNCE, ToastLevel,
@@ -19,28 +20,28 @@ use super::{
 
 impl AppState {
     pub(super) fn handle_seasonals_mouse(&mut self, mouse: MouseEvent) -> MouseOutcome {
-        let (col, row) = (mouse.column, mouse.row);
+        let pos = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if rect_contains(self.layout.seasonals_toggle, col, row) {
+                if self.layout.seasonals_toggle.contains(pos) {
                     return MouseOutcome::with_commands(self.close_seasonals());
                 }
 
-                if rect_contains(self.layout.media_toggle, col, row) {
+                if self.layout.media_toggle.contains(pos) {
                     return MouseOutcome::with_commands(self.toggle_browse_media_type());
                 }
 
-                if rect_contains(self.layout.season_prev_btn, col, row) {
+                if self.layout.season_prev_btn.contains(pos) {
                     self.seasonals.filter_active = false;
                     return MouseOutcome::with_commands(self.step_season(-1));
                 }
 
-                if rect_contains(self.layout.season_next_btn, col, row) {
+                if self.layout.season_next_btn.contains(pos) {
                     self.seasonals.filter_active = false;
                     return MouseOutcome::with_commands(self.step_season(1));
                 }
 
-                if rect_contains(self.layout.filter_bar, col, row) {
+                if self.layout.filter_bar.contains(pos) {
                     if !self.seasonals.filter_active {
                         self.seasonals.filter_active = true;
                         return MouseOutcome::redraw();
@@ -55,14 +56,14 @@ impl AppState {
                 }
 
                 for &(rect, section) in self.layout.browse_tabs.iter().flatten() {
-                    if rect_contains(rect, col, row) {
+                    if rect.contains(pos) {
                         self.seasonals.focus = FocusPane::Table;
                         return MouseOutcome::with_commands(self.switch_browse_section(section));
                     }
                 }
 
-                if rect_contains(self.layout.sidebar_lists, col, row) {
-                    let idx = usize::from(row - self.layout.sidebar_lists.y);
+                if self.layout.sidebar_lists.contains(pos) {
+                    let idx = usize::from(pos.y - self.layout.sidebar_lists.y);
                     if let Some(section) =
                         BrowseSection::from_index_for(idx, self.seasonals.media_type)
                     {
@@ -71,19 +72,16 @@ impl AppState {
                     }
                 }
 
-                if rect_contains(self.layout.sidebar_pane, col, row) {
-                    if self.seasonals.focus != FocusPane::Sidebar {
-                        self.seasonals.focus = FocusPane::Sidebar;
-                        changed = true;
-                    }
-                    return MouseOutcome {
+                if self.layout.sidebar_pane.contains(pos) {
+                    return focus_pane_outcome(
+                        &mut self.seasonals.focus,
+                        FocusPane::Sidebar,
                         changed,
-                        commands: Vec::new(),
-                    };
+                    );
                 }
 
                 for &(rect, abs_idx) in self.layout.grid_cards.iter().flatten() {
-                    if rect_contains(rect, col, row) {
+                    if rect.contains(pos) {
                         if self.seasonals.focus != FocusPane::Table {
                             self.seasonals.focus = FocusPane::Table;
                             changed = true;
@@ -108,13 +106,13 @@ impl AppState {
                     }
                 }
 
-                if rect_contains(self.layout.table_rows_area, col, row) {
+                if self.layout.table_rows_area.contains(pos) {
                     if self.seasonals.focus != FocusPane::Table {
                         self.seasonals.focus = FocusPane::Table;
                         changed = true;
                     }
                     let target_idx =
-                        self.seasonals.offset + usize::from(row - self.layout.table_rows_area.y);
+                        self.seasonals.offset + usize::from(pos.y - self.layout.table_rows_area.y);
                     if target_idx < self.seasonals.visible_indices.len()
                         && self.seasonals.selected != target_idx
                     {
@@ -128,28 +126,22 @@ impl AppState {
                     };
                 }
 
-                if rect_contains(self.layout.table_pane, col, row) {
-                    if self.seasonals.focus != FocusPane::Table {
-                        self.seasonals.focus = FocusPane::Table;
-                        changed = true;
-                    }
-                    return MouseOutcome {
+                if self.layout.table_pane.contains(pos) {
+                    return focus_pane_outcome(
+                        &mut self.seasonals.focus,
+                        FocusPane::Table,
                         changed,
-                        commands: Vec::new(),
-                    };
+                    );
                 }
 
-                if rect_contains(self.layout.details_pane, col, row)
-                    || rect_contains(self.layout.details_info_area, col, row)
+                if self.layout.details_pane.contains(pos)
+                    || self.layout.details_info_area.contains(pos)
                 {
-                    if self.seasonals.focus != FocusPane::Details {
-                        self.seasonals.focus = FocusPane::Details;
-                        changed = true;
-                    }
-                    return MouseOutcome {
+                    return focus_pane_outcome(
+                        &mut self.seasonals.focus,
+                        FocusPane::Details,
                         changed,
-                        commands: Vec::new(),
-                    };
+                    );
                 }
 
                 MouseOutcome {
@@ -159,48 +151,36 @@ impl AppState {
             }
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = matches!(mouse.kind, MouseEventKind::ScrollDown);
-                if rect_contains(self.layout.details_pane, col, row)
-                    || rect_contains(self.layout.details_info_area, col, row)
+                if self.layout.details_pane.contains(pos)
+                    || self.layout.details_info_area.contains(pos)
                 {
-                    if self.selected_seasonal_item().is_none() {
-                        return MouseOutcome::ignored();
-                    }
-                    let next = if down {
-                        self.seasonals.description_scroll.saturating_add(1)
-                    } else {
-                        self.seasonals.description_scroll.saturating_sub(1)
-                    };
-                    if next != self.seasonals.description_scroll {
-                        self.seasonals.description_scroll = next;
-                        return MouseOutcome::redraw();
-                    }
-                    return MouseOutcome::ignored();
+                    let has_item = self.selected_seasonal_item().is_some();
+                    return scroll_description(
+                        &mut self.seasonals.description_scroll,
+                        has_item,
+                        down,
+                    );
                 }
 
-                if rect_contains(self.layout.table_pane, col, row) {
-                    let len = self.seasonals.visible_indices.len();
-                    if len == 0 {
-                        return MouseOutcome::ignored();
-                    }
+                if self.layout.table_pane.contains(pos) {
                     let step = if self.seasonals.view_mode == BrowseViewMode::Grid {
                         self.seasonals.grid_cols.max(1)
                     } else {
                         1usize
                     };
-                    let next = if down {
-                        (self.seasonals.selected + step).min(len - 1)
-                    } else {
-                        self.seasonals.selected.saturating_sub(step)
-                    };
-                    if next != self.seasonals.selected {
-                        self.seasonals.selected = next;
+                    if scroll_selection(
+                        &mut self.seasonals.selected,
+                        self.seasonals.visible_indices.len(),
+                        step,
+                        down,
+                    ) {
                         self.seasonals.description_scroll = 0;
                         return MouseOutcome::with_commands(self.ensure_seasonal_covers_commands());
                     }
                     return MouseOutcome::ignored();
                 }
 
-                if rect_contains(self.layout.sidebar_pane, col, row) {
+                if self.layout.sidebar_pane.contains(pos) {
                     let sections = BrowseSection::sections_for(self.seasonals.media_type);
                     let cur_idx = self.seasonals.section.index_in(self.seasonals.media_type);
                     let next_idx = if down {

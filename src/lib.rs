@@ -25,7 +25,7 @@ pub mod search;
 pub(crate) mod test_support;
 pub mod ui;
 
-pub use api::AnilistClient;
+pub use api::{AnilistClient, RateLimitInfo};
 pub use app::{
     ActiveModal, AppCommand, AppEvent, AppPage, AppState, FilterScope, FocusPane, LayoutRegions,
     PasteOutcome, Screen, SyncCrosstermBackend, reset_terminal_background_if_active, run_app,

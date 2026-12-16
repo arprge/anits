@@ -16,15 +16,15 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-pub fn key(code: KeyCode) -> KeyEvent {
+pub(crate) fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
 
-pub fn ctrl_key(ch: char) -> KeyEvent {
+pub(crate) fn ctrl_key(ch: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
 }
 
-pub fn left_click(column: u16, row: u16) -> MouseEvent {
+pub(crate) fn left_click(column: u16, row: u16) -> MouseEvent {
     MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column,
@@ -33,12 +33,12 @@ pub fn left_click(column: u16, row: u16) -> MouseEvent {
     }
 }
 
-pub fn media_id(raw: u32) -> MediaId {
+pub(crate) fn media_id(raw: u32) -> MediaId {
     MediaId(NonZeroU32::new(raw).expect("non-zero media id"))
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn make_anime_item(
+pub(crate) fn make_anime_item(
     id: u32,
     status: LibraryStatus,
     title: &str,
@@ -68,7 +68,7 @@ pub fn make_anime_item(
     )
 }
 
-pub fn make_catalog_item(id: u32, media_type: MediaType, title: &str) -> CatalogMedia {
+pub(crate) fn make_catalog_item(id: u32, media_type: MediaType, title: &str) -> CatalogMedia {
     CatalogMedia {
         id: media_id(id),
         media_type,
@@ -94,7 +94,7 @@ pub fn make_catalog_item(id: u32, media_type: MediaType, title: &str) -> Catalog
     }
 }
 
-pub fn authenticated_state(username: Option<&str>, library: LibraryCollection) -> AppState {
+pub(crate) fn authenticated_state(username: Option<&str>, library: LibraryCollection) -> AppState {
     let auth = AuthSession {
         access_token: Some("tok-test".to_owned()),
         client_id: Some("cid-test".to_owned()),
@@ -106,7 +106,7 @@ pub fn authenticated_state(username: Option<&str>, library: LibraryCollection) -
     state
 }
 
-pub fn populate_browse(state: &mut AppState, item_count: usize) {
+pub(crate) fn populate_browse(state: &mut AppState, item_count: usize) {
     let cmds = state.open_seasonals();
     let request_seq = cmds
         .iter()
@@ -136,12 +136,12 @@ pub fn populate_browse(state: &mut AppState, item_count: usize) {
         season: state.seasonals.season,
         year: state.seasonals.year,
         bundle,
-        rate_limit: Default::default(),
+        rate_limit: anits::RateLimitInfo::default(),
     });
     assert_eq!(state.seasonals.view_mode, BrowseViewMode::Carousel);
 }
 
-pub fn render_at(state: &mut AppState, width: u16, height: u16) -> Buffer {
+pub(crate) fn render_at(state: &mut AppState, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     terminal
         .draw(|frame| anits::ui::render(frame, state))
@@ -149,7 +149,7 @@ pub fn render_at(state: &mut AppState, width: u16, height: u16) -> Buffer {
     terminal.backend().buffer().clone()
 }
 
-pub fn buffer_to_string(buf: &Buffer) -> String {
+pub(crate) fn buffer_to_string(buf: &Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
         for x in 0..buf.area.width {
@@ -160,27 +160,27 @@ pub fn buffer_to_string(buf: &Buffer) -> String {
     out
 }
 
-pub fn row_string(buf: &Buffer, y: u16) -> String {
+pub(crate) fn row_string(buf: &Buffer, y: u16) -> String {
     let area = buf.area;
     (area.x..area.right())
         .map(|x| buf[(x, y)].symbol())
         .collect()
 }
 
-pub fn rect_row_string(buf: &Buffer, rect: Rect, y: u16) -> String {
+pub(crate) fn rect_row_string(buf: &Buffer, rect: Rect, y: u16) -> String {
     (rect.x..rect.right())
         .map(|x| buf[(x, y)].symbol())
         .collect()
 }
 
-pub fn rect_string(buf: &Buffer, rect: Rect) -> String {
+pub(crate) fn rect_string(buf: &Buffer, rect: Rect) -> String {
     (rect.y..rect.bottom())
         .map(|y| rect_row_string(buf, rect, y))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-pub fn find_text_origin(buf: &Buffer, needle: &str) -> (u16, u16) {
+pub(crate) fn find_text_origin(buf: &Buffer, needle: &str) -> (u16, u16) {
     for y in 0..buf.area.height {
         let mut row = String::with_capacity(buf.area.width as usize);
         for x in 0..buf.area.width {

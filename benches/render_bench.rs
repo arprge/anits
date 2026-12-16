@@ -75,7 +75,7 @@ fn bench_render_500(c: &mut Criterion) {
     group.bench_function("render_500_before_alloc_overview", |b| {
         b.iter(|| {
             state.invalidate_overview();
-            let _legacy_visible = black_box(state.visible_items());
+            let _visible = black_box(state.visible_items());
             terminal
                 .draw(|frame| anits::ui::render(frame, black_box(&mut state)))
                 .expect("render");
@@ -139,7 +139,7 @@ fn bench_render_browse(c: &mut Criterion) {
             popular: catalog_items.clone(),
             top_rated: catalog_items,
         },
-        rate_limit: Default::default(),
+        rate_limit: anits::RateLimitInfo::default(),
     });
 
     let mut terminal = Terminal::new(TestBackend::new(140, 44)).expect("test terminal");

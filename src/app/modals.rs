@@ -1,13 +1,14 @@
 //! Modal keyboard/mouse handlers and optimistic library mutation actions for `AppState`.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Position;
 
 use crate::config::KeymapConfig;
 use crate::domain::{
     LibraryStatus, Point3Score, ScoreFormat, ScoreUpdate, SortDirection, SortField,
 };
 
-use super::handlers::{normalize_modifier_chord, normalize_shortcut_key, rect_contains};
+use super::handlers::{normalize_modifier_chord, normalize_shortcut_key};
 use super::{
     ActiveModal, AppCommand, AppPage, AppState, MouseOutcome, PendingRollback, ToastLevel,
 };
@@ -40,12 +41,12 @@ fn step_picker_scroll(selected: usize, count: usize, down: bool) -> Option<usize
 
 impl AppState {
     pub(super) fn handle_modal_mouse(&mut self, mouse: MouseEvent) -> MouseOutcome {
-        let (col, row) = (mouse.column, mouse.row);
+        let pos = Position::new(mouse.column, mouse.row);
         let count = self.active_modal_options_count();
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if !rect_contains(self.layout.modal_popup, col, row) {
+                if !self.layout.modal_popup.contains(pos) {
                     self.close_modal();
                     return MouseOutcome::redraw();
                 }
@@ -56,45 +57,45 @@ impl AppState {
                     | ActiveModal::NotificationSettings
                     | ActiveModal::MediaDetail { .. } => MouseOutcome::ignored(),
                     ActiveModal::Help => {
-                        if rect_contains(self.layout.help_theme_row, col, row) {
+                        if self.layout.help_theme_row.contains(pos) {
                             return MouseOutcome::with_commands(self.cycle_theme());
                         }
-                        if rect_contains(self.layout.help_rating_row, col, row) {
+                        if self.layout.help_rating_row.contains(pos) {
                             return MouseOutcome::with_commands(self.cycle_score_format());
                         }
-                        if rect_contains(self.layout.help_accent_row, col, row) {
+                        if self.layout.help_accent_row.contains(pos) {
                             return MouseOutcome::with_commands(
                                 self.toggle_adaptive_cover_accent(),
                             );
                         }
-                        if rect_contains(self.layout.help_tint_row, col, row) {
+                        if self.layout.help_tint_row.contains(pos) {
                             return MouseOutcome::with_commands(self.cycle_terminal_tint());
                         }
-                        if rect_contains(self.layout.help_notifications_row, col, row) {
+                        if self.layout.help_notifications_row.contains(pos) {
                             self.modal = ActiveModal::NotificationSettings;
                             return MouseOutcome::redraw();
                         }
-                        if rect_contains(self.layout.help_reload_row, col, row) {
+                        if self.layout.help_reload_row.contains(pos) {
                             return MouseOutcome::with_commands(vec![AppCommand::ReloadConfig]);
                         }
                         MouseOutcome::ignored()
                     }
                     ActiveModal::StatusPicker { .. } => {
-                        if let Some(idx) = self.clicked_modal_list_index(col, row, count) {
+                        if let Some(idx) = self.clicked_modal_list_index(pos, count) {
                             self.close_modal();
                             return MouseOutcome::with_commands(self.confirm_status_picker(idx));
                         }
                         MouseOutcome::ignored()
                     }
                     ActiveModal::SortPicker { .. } => {
-                        if let Some(idx) = self.clicked_modal_list_index(col, row, count) {
+                        if let Some(idx) = self.clicked_modal_list_index(pos, count) {
                             self.close_modal();
                             return MouseOutcome::with_commands(self.confirm_sort_picker(idx));
                         }
                         MouseOutcome::ignored()
                     }
                     ActiveModal::SearchAdd => {
-                        if rect_contains(self.layout.search_add_media_toggle, col, row) {
+                        if self.layout.search_add_media_toggle.contains(pos) {
                             return MouseOutcome::with_commands(
                                 self.toggle_search_add_media_type(),
                             );
@@ -104,7 +105,7 @@ impl AppState {
                             .search_add_rows
                             .iter()
                             .flatten()
-                            .find_map(|&(rect, idx)| rect_contains(rect, col, row).then_some(idx))
+                            .find_map(|&(rect, idx)| rect.contains(pos).then_some(idx))
                             && idx < self.search_add.results.len()
                         {
                             if self.search_add.selected == idx {
@@ -127,7 +128,7 @@ impl AppState {
                     ActiveModal::RatingPicker { .. } => {
                         let format = self.effective_score_format();
                         if format.uses_choice_picker()
-                            && let Some(idx) = self.clicked_modal_list_index(col, row, count)
+                            && let Some(idx) = self.clicked_modal_list_index(pos, count)
                         {
                             self.close_modal();
                             return MouseOutcome::with_commands(
@@ -196,11 +197,11 @@ impl AppState {
         }
     }
 
-    fn clicked_modal_list_index(&self, col: u16, row: u16, count: usize) -> Option<usize> {
-        if !rect_contains(self.layout.modal_list_area, col, row) {
+    fn clicked_modal_list_index(&self, pos: Position, count: usize) -> Option<usize> {
+        if !self.layout.modal_list_area.contains(pos) {
             return None;
         }
-        let idx = usize::from(row - self.layout.modal_list_area.y);
+        let idx = usize::from(pos.y - self.layout.modal_list_area.y);
         (idx < count).then_some(idx)
     }
 

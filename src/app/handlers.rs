@@ -6,7 +6,7 @@ use std::time::Instant;
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use ratatui::layout::Rect;
+use ratatui::layout::Position;
 
 use crate::config::{
     ANILIST_OAUTH_PIN, DEFAULT_CLIENT_ID, KeymapConfig, ScoreFormatPreference, ThemePalette,
@@ -446,26 +446,26 @@ impl AppState {
             return MouseOutcome::ignored();
         }
 
-        let (col, row) = (mouse.column, mouse.row);
-        if auth.show_custom_client_id && rect_contains(layout.auth_client_id, col, row) {
+        let pos = Position::new(mouse.column, mouse.row);
+        if auth.show_custom_client_id && layout.auth_client_id.contains(pos) {
             if auth.focused != AuthField::ClientId {
                 auth.focused = AuthField::ClientId;
                 return MouseOutcome::redraw();
             }
             return MouseOutcome::ignored();
         }
-        if rect_contains(layout.auth_token, col, row) {
+        if layout.auth_token.contains(pos) {
             if auth.focused != AuthField::Token {
                 auth.focused = AuthField::Token;
                 return MouseOutcome::redraw();
             }
             return MouseOutcome::ignored();
         }
-        if rect_contains(layout.auth_open_url, col, row) {
+        if layout.auth_open_url.contains(pos) {
             auth.focused = AuthField::OpenUrl;
             return MouseOutcome::with_commands(open_auth_url(auth));
         }
-        if rect_contains(layout.auth_submit, col, row) {
+        if layout.auth_submit.contains(pos) {
             auth.focused = AuthField::Submit;
             return MouseOutcome::with_commands(submit_auth_form(auth));
         }
@@ -481,18 +481,18 @@ impl AppState {
             return self.handle_seasonals_mouse(mouse);
         }
 
-        let (col, row) = (mouse.column, mouse.row);
+        let pos = Position::new(mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if rect_contains(self.layout.seasonals_toggle, col, row) {
+                if self.layout.seasonals_toggle.contains(pos) {
                     return MouseOutcome::with_commands(self.open_seasonals());
                 }
 
-                if rect_contains(self.layout.media_toggle, col, row) {
+                if self.layout.media_toggle.contains(pos) {
                     return MouseOutcome::with_commands(self.toggle_media_type());
                 }
 
-                if rect_contains(self.layout.filter_bar, col, row) {
+                if self.layout.filter_bar.contains(pos) {
                     if !self.filter_active {
                         self.filter_active = true;
                         return MouseOutcome::redraw();
@@ -507,7 +507,7 @@ impl AppState {
                 }
 
                 for &(rect, item) in self.layout.compact_tabs.iter().flatten() {
-                    if rect_contains(rect, col, row) {
+                    if rect.contains(pos) {
                         return match item {
                             SidebarItem::Status(status) => {
                                 self.focus = FocusPane::Table;
@@ -520,15 +520,15 @@ impl AppState {
                     }
                 }
 
-                if rect_contains(self.layout.sidebar_lists, col, row) {
-                    let idx = usize::from(row - self.layout.sidebar_lists.y);
+                if self.layout.sidebar_lists.contains(pos) {
+                    let idx = usize::from(pos.y - self.layout.sidebar_lists.y);
                     if let Some(status) = LibraryStatus::from_index(idx) {
                         self.focus = FocusPane::Table;
                         return MouseOutcome::with_commands(self.switch_active_status(status));
                     }
                 }
 
-                if rect_contains(self.layout.sidebar_logout, col, row) {
+                if self.layout.sidebar_logout.contains(pos) {
                     let logout_idx = SidebarItem::ALL.len().saturating_sub(1);
                     if self.focus == FocusPane::Sidebar && self.sidebar_index == logout_idx {
                         return MouseOutcome::with_commands(self.perform_logout());
@@ -538,46 +538,17 @@ impl AppState {
                     return MouseOutcome::redraw();
                 }
 
-                if rect_contains(self.layout.sidebar_pane, col, row) {
-                    if self.focus != FocusPane::Sidebar {
-                        self.focus = FocusPane::Sidebar;
-                        changed = true;
-                    }
-                    return MouseOutcome {
-                        changed,
-                        commands: Vec::new(),
-                    };
+                if self.layout.sidebar_pane.contains(pos) {
+                    return focus_pane_outcome(&mut self.focus, FocusPane::Sidebar, changed);
                 }
 
-                for &(rect, abs_idx) in self.layout.grid_cards.iter().flatten() {
-                    if rect_contains(rect, col, row) {
-                        if self.seasonals.focus != FocusPane::Table {
-                            self.seasonals.focus = FocusPane::Table;
-                            changed = true;
-                        }
-                        if abs_idx < self.seasonals.visible_indices.len()
-                            && self.seasonals.selected != abs_idx
-                        {
-                            self.seasonals.selected = abs_idx;
-                            self.seasonals.description_scroll = 0;
-                            return MouseOutcome::with_commands(
-                                self.ensure_seasonal_covers_commands(),
-                            );
-                        }
-                        return MouseOutcome {
-                            changed,
-                            commands: Vec::new(),
-                        };
-                    }
-                }
-
-                if rect_contains(self.layout.table_rows_area, col, row) {
+                if self.layout.table_rows_area.contains(pos) {
                     if self.focus != FocusPane::Table {
                         self.focus = FocusPane::Table;
                         changed = true;
                     }
                     let target_idx =
-                        self.table_offset + usize::from(row - self.layout.table_rows_area.y);
+                        self.table_offset + usize::from(pos.y - self.layout.table_rows_area.y);
                     if target_idx < self.visible_rows.len() && self.table_selected != target_idx {
                         self.table_selected = target_idx;
                         self.description_scroll = 0;
@@ -589,26 +560,12 @@ impl AppState {
                     };
                 }
 
-                if rect_contains(self.layout.table_pane, col, row) {
-                    if self.focus != FocusPane::Table {
-                        self.focus = FocusPane::Table;
-                        changed = true;
-                    }
-                    return MouseOutcome {
-                        changed,
-                        commands: Vec::new(),
-                    };
+                if self.layout.table_pane.contains(pos) {
+                    return focus_pane_outcome(&mut self.focus, FocusPane::Table, changed);
                 }
 
-                if rect_contains(self.layout.details_pane, col, row) {
-                    if self.focus != FocusPane::Details {
-                        self.focus = FocusPane::Details;
-                        changed = true;
-                    }
-                    return MouseOutcome {
-                        changed,
-                        commands: Vec::new(),
-                    };
+                if self.layout.details_pane.contains(pos) {
+                    return focus_pane_outcome(&mut self.focus, FocusPane::Details, changed);
                 }
 
                 MouseOutcome {
@@ -618,40 +575,21 @@ impl AppState {
             }
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = matches!(mouse.kind, MouseEventKind::ScrollDown);
-                if rect_contains(self.layout.details_pane, col, row) {
-                    if self.selected_item().is_none() {
-                        return MouseOutcome::ignored();
-                    }
-                    let next = if down {
-                        self.description_scroll.saturating_add(1)
-                    } else {
-                        self.description_scroll.saturating_sub(1)
-                    };
-                    if next != self.description_scroll {
-                        self.description_scroll = next;
-                        return MouseOutcome::redraw();
-                    }
-                    return MouseOutcome::ignored();
+                if self.layout.details_pane.contains(pos) {
+                    let has_item = self.selected_item().is_some();
+                    return scroll_description(&mut self.description_scroll, has_item, down);
                 }
 
-                if rect_contains(self.layout.table_pane, col, row) {
-                    if self.visible_rows.is_empty() {
-                        return MouseOutcome::ignored();
-                    }
-                    let next = if down {
-                        (self.table_selected + 1).min(self.visible_rows.len() - 1)
-                    } else {
-                        self.table_selected.saturating_sub(1)
-                    };
-                    if next != self.table_selected {
-                        self.table_selected = next;
+                if self.layout.table_pane.contains(pos) {
+                    if scroll_selection(&mut self.table_selected, self.visible_rows.len(), 1, down)
+                    {
                         self.description_scroll = 0;
                         return MouseOutcome::with_commands(self.ensure_covers_commands());
                     }
                     return MouseOutcome::ignored();
                 }
 
-                if rect_contains(self.layout.sidebar_pane, col, row) {
+                if self.layout.sidebar_pane.contains(pos) {
                     let cur_idx = self.active_status.index();
                     let next_idx = if down {
                         (cur_idx + 1).min(LibraryStatus::ALL.len() - 1)
@@ -1271,13 +1209,54 @@ impl AppState {
     }
 }
 
-pub(super) fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
-    rect.width > 0
-        && rect.height > 0
-        && col >= rect.x
-        && col < rect.x.saturating_add(rect.width)
-        && row >= rect.y
-        && row < rect.y.saturating_add(rect.height)
+pub(super) fn focus_pane_outcome(
+    current: &mut FocusPane,
+    target: FocusPane,
+    already_changed: bool,
+) -> MouseOutcome {
+    let changed = if *current == target {
+        already_changed
+    } else {
+        *current = target;
+        true
+    };
+    MouseOutcome {
+        changed,
+        commands: Vec::new(),
+    }
+}
+
+pub(super) fn scroll_description(scroll: &mut u16, has_item: bool, down: bool) -> MouseOutcome {
+    if !has_item {
+        return MouseOutcome::ignored();
+    }
+    let next = if down {
+        scroll.saturating_add(1)
+    } else {
+        scroll.saturating_sub(1)
+    };
+    if next != *scroll {
+        *scroll = next;
+        return MouseOutcome::redraw();
+    }
+    MouseOutcome::ignored()
+}
+
+pub(super) fn scroll_selection(selected: &mut usize, len: usize, step: usize, down: bool) -> bool {
+    if len == 0 {
+        return false;
+    }
+    let next = if down {
+        (*selected + step).min(len - 1)
+    } else {
+        selected.saturating_sub(step)
+    };
+    if next == *selected {
+        false
+    } else {
+        *selected = next;
+        true
+    }
 }
 
 pub(super) fn open_auth_url(auth: &mut AuthScreenState) -> Vec<AppCommand> {
