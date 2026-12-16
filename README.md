@@ -17,13 +17,14 @@ TUI client for [AniList](https://anilist.co), written in Rust with `ratatui` and
 - Edit progress (`+`/`-`), list status (`a`), ratings (`r`), and personal notes (`n`) with optimistic updates and rollback if a request fails
 - Follow your AniList `scoreFormat` (`9.8/10`, `100`, `10`, `5★`, `3-point smiley`) or change if you need to
 - Render cover art in terminals that support image protocols (Kitty, Ghostty, WezTerm, etc.), with optional adaptive accents pulled from the cover
+- Opt-in episode airing & AniList account notifications (`?` → `n`, or headless `anits notify` / `anits notify --watch`) via Kitty `OSC 99` (`OSC 777`/`9` fallback) and OS-native desktop notifications
 - Themes and full mouse support
 
 ## Under the hood
 
-Cache snapshots use `rkyv` + `lz4_flex` instead of JSON so startup can read your library and browse data straight off disk and render right away while syncing in the background. Frames are wrapped in DEC Mode 2026 synchronized output so image redraws and layout updates don't flicker mid-frame, and the render loop itself does zero I/O. Cover art is fetched and decoded off-thread into a disk + LRU cache, and adaptive cover accents are computed in OKLCH with contrast checks against whatever theme you're using
+Cache snapshots use `rkyv` + `lz4_flex` instead of JSON so startup can read your library and browse data straight off disk and render right away while syncing in the background. `anits` uses `mimalloc` as its global allocator and runs on a single-threaded `current_thread` Tokio event loop—keeping memory overhead tiny while offloading disk I/O and SIMD-accelerated `fast_image_resize` cover scaling to blocking worker threads. Frames are wrapped in DEC Mode 2026 synchronized output so image redraws and layout updates don't flicker mid-frame, and the render loop itself does zero I/O. Cover art is fetched and decoded off-thread into a disk + LRU cache, and adaptive cover accents are computed in OKLCH with contrast checks against whatever theme you're using.
 
-Searching runs on `nucleo-matcher` across preferred, English, and romaji titles, and rapid edits like spamming `+`/`-` are debounced and coalesced on a background queue while the UI updates optimistically and rolls back if something is wrong
+Searching runs on `nucleo-matcher` across preferred, English, and romaji titles, and rapid edits like spamming `+`/`-` are debounced and coalesced on a background queue while the UI updates optimistically and rolls back if something is wrong. Notifications are zero-dependency (no D-Bus or desktop crates): local airing alerts run on cached `nextAiringEpisode` timestamps with 0 API calls, and AniList account alerts use a 2-stage `unreadNotificationCount` pre-check.
 
 ## Installation
 
