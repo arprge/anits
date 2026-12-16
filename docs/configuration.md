@@ -61,6 +61,7 @@ score_format = "point-10-decimal"
 | `theme` | string | `"anilist"` | Theme palette name: `"anilist"`, `"terminal"`, `"catppuccin-mocha"`, `"tokyo-night"`, `"nord"`, `"gruvbox"`, or `"dracula"`. Unknown names warn and fall back to `"anilist"`. Cycle themes with `t` in Help & Settings. |
 | `score_format` | `"auto"`, `"point-10-decimal"`, `"point-100"`, `"point-10"`, `"point-5"`, or `"point-3"` | `"auto"` | Rating display format. `"auto"` follows your AniList `scoreFormat` setting, defaulting to `9.8/10` when none is set. Cycle formats with `s` in Help & Settings. |
 | `adaptive_cover_accent` | boolean | `true` | Extract the accent color from the selected cover image. Toggle with `c` in Help & Settings. |
+| `terminal_tint` | `"off"`, `"theme"`, or `"cover"` | `"off"` | Opt-in `OSC 11`/`OSC 111` dynamic terminal background tinting (restores on exit; supports tmux passthrough). `"theme"` tints the terminal's background to the active theme (ideal for frosted-glass blur); `"cover"` subtly shifts the tint toward the selected cover's OKLCH hue. Cycle with `b` in Help & Settings. |
 | `colors` | table | `{}` | Per-role color overrides on top of the active theme. See [`[ui.colors]`](#uicolors). |
 
 ### [`[ui.colors]`](#uicolors)
