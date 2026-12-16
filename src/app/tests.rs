@@ -2710,3 +2710,52 @@ fn non_latin_layout_shortcuts_and_raw_text_input() {
     state.handle_key(key(KeyCode::Char('р')));
     assert_eq!(state.filter_query, "пр");
 }
+
+#[test]
+fn osc11_and_osc111_formatting_supports_plain_and_tmux_passthrough() {
+    assert_eq!(
+        runtime::format_osc11_set([0x1a, 0x1b, 0x26], false),
+        "\x1b]11;rgb:1a/1b/26\x1b\\"
+    );
+    assert_eq!(runtime::format_osc111_reset(false), "\x1b]111\x1b\\");
+
+    assert_eq!(
+        runtime::format_osc11_set([0x1a, 0x1b, 0x26], true),
+        "\x1bPtmux;\x1b\x1b]11;rgb:1a/1b/26\x1b\x1b\\\x1b\\"
+    );
+    assert_eq!(
+        runtime::format_osc111_reset(true),
+        "\x1bPtmux;\x1b\x1b]111\x1b\x1b\\\x1b\\"
+    );
+}
+
+#[test]
+fn help_modal_b_cycles_terminal_tint_and_persists_config() {
+    use crate::config::{AppConfig, TerminalTintMode};
+
+    let auth = AuthSession {
+        access_token: Some("tok".to_owned()),
+        client_id: None,
+        username: Some("nkaet".to_owned()),
+    };
+    let mut state = AppState::from_config(AppConfig::default(), auth);
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
+    assert_eq!(state.desired_terminal_tint_rgb(), None);
+
+    state.handle_key(key(KeyCode::Char('?')));
+    assert_eq!(state.modal, ActiveModal::Help);
+
+    let cmds = state.handle_key(key(KeyCode::Char('b')));
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Theme);
+    assert!(state.desired_terminal_tint_rgb().is_some());
+    assert!(matches!(cmds.as_slice(), [AppCommand::SaveAppConfig(_)]));
+
+    let cmds = state.handle_key(key(KeyCode::Char('b')));
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Cover);
+    assert!(matches!(cmds.as_slice(), [AppCommand::SaveAppConfig(_)]));
+
+    let cmds = state.handle_key(key(KeyCode::Char('b')));
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
+    assert_eq!(state.desired_terminal_tint_rgb(), None);
+    assert!(matches!(cmds.as_slice(), [AppCommand::SaveAppConfig(_)]));
+}

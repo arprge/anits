@@ -33,6 +33,7 @@ static KEYBOARD_ENHANCEMENT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn restore_terminal() {
+    anits::reset_terminal_background_if_active();
     let mut stdout = io::stdout();
     if KEYBOARD_ENHANCEMENT_ACTIVE.swap(false, Ordering::AcqRel) {
         let _ = execute!(stdout, PopKeyboardEnhancementFlags);

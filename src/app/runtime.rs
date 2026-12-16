@@ -1,8 +1,9 @@
 //! Async event loop, command executor, synchronized crossterm backend, and clipboard helpers.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io;
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossterm::event::{Event as CrosstermEvent, EventStream, KeyEventKind};
@@ -38,6 +39,68 @@ use super::{
     PendingRollback, QUIT_FLUSH_PACE_DELAY, QUIT_FLUSH_TIMEOUT, STARTUP_SNAPSHOT_FRESHNESS_SECS,
     ToastLevel,
 };
+
+static TERMINAL_BG_TINT_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[must_use]
+pub(crate) fn format_osc11_set(rgb: [u8; 3], in_tmux: bool) -> String {
+    let [r, g, b] = rgb;
+    let seq = format!("\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\");
+    if in_tmux {
+        crate::notify::wrap_tmux_passthrough(&seq)
+    } else {
+        seq
+    }
+}
+
+#[must_use]
+pub(crate) fn format_osc111_reset(in_tmux: bool) -> String {
+    let seq = "\x1b]111\x1b\\";
+    if in_tmux {
+        crate::notify::wrap_tmux_passthrough(seq)
+    } else {
+        seq.to_owned()
+    }
+}
+
+/// Resets the terminal's default background color via `OSC 111` if `anits`
+/// emitted `OSC 11` during this session. Idempotent and safe from panic hooks.
+pub fn reset_terminal_background_if_active() {
+    if TERMINAL_BG_TINT_ACTIVE.swap(false, Ordering::AcqRel) {
+        let seq = format_osc111_reset(std::env::var_os("TMUX").is_some());
+        let mut stdout = io::stdout().lock();
+        let _ = stdout.write_all(seq.as_bytes());
+        let _ = stdout.flush();
+    }
+}
+
+struct TerminalTintController {
+    last_rgb: Option<[u8; 3]>,
+}
+
+impl TerminalTintController {
+    fn sync_before_draw(&mut self, target: Option<[u8; 3]>) {
+        let Some(rgb) = target else {
+            return;
+        };
+        if self.last_rgb == Some(rgb) || !io::stdout().is_terminal() {
+            return;
+        }
+        let seq = format_osc11_set(rgb, std::env::var_os("TMUX").is_some());
+        let mut stdout = io::stdout().lock();
+        if stdout.write_all(seq.as_bytes()).is_ok() && stdout.flush().is_ok() {
+            TERMINAL_BG_TINT_ACTIVE.store(true, Ordering::Release);
+            self.last_rgb = Some(rgb);
+        }
+    }
+
+    fn sync_after_draw(&mut self, target: Option<[u8; 3]>) {
+        if target.is_none() && self.last_rgb.is_some() {
+            reset_terminal_background_if_active();
+            self.last_rgb = None;
+        }
+    }
+}
 
 pub(super) enum PersistOp {
     SaveSnapshot {
@@ -408,12 +471,16 @@ pub async fn run_app_with_warnings<B: Backend>(
     let mut tick = tokio::time::interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    let mut terminal_tint = TerminalTintController { last_rgb: None };
     let mut needs_redraw = true;
     let mut should_quit = false;
 
     loop {
         if needs_redraw {
+            let target_tint = state.desired_terminal_tint_rgb();
+            terminal_tint.sync_before_draw(target_tint);
             draw_and_schedule_reencode(terminal, &mut state, &mut ctx)?;
+            terminal_tint.sync_after_draw(target_tint);
             needs_redraw = false;
         }
 
@@ -524,6 +591,7 @@ pub async fn run_app_with_warnings<B: Backend>(
     flush_all_progress_on_quit(&state, &mut ctx).await;
     ctx.persist_tx.take();
     let _ = tokio::time::timeout(Duration::from_secs(1), persist_handle).await;
+    reset_terminal_background_if_active();
     Ok(())
 }
 

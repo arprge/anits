@@ -53,6 +53,7 @@ pub(super) fn render_library_base(
     let show_tab_strip = compact || view.layout_cfg.sidebar == SidebarPlacement::Hidden;
     let top_view = TopBarView {
         palette: view.palette,
+        canvas_bg: view.canvas_bg,
         username: view.username,
         filter_query: view.filter_query,
         filter_active: view.filter_active,
@@ -433,7 +434,7 @@ fn render_tab_strip(
     let palette = view.palette;
     let block = Block::default()
         .padding(Padding::horizontal(1))
-        .style(Style::default().bg(palette.background));
+        .style(Style::default().bg(view.canvas_bg));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 {

@@ -1115,6 +1115,18 @@ impl AppState {
         vec![AppCommand::SaveAppConfig(self.app_config.clone())]
     }
 
+    pub(super) fn cycle_terminal_tint(&mut self) -> Vec<AppCommand> {
+        self.app_config.terminal_tint = self.app_config.terminal_tint.next();
+        self.set_toast(
+            format!(
+                "Terminal Tint (OSC 11): {}",
+                self.app_config.terminal_tint.display_name()
+            ),
+            ToastLevel::Success,
+        );
+        vec![AppCommand::SaveAppConfig(self.app_config.clone())]
+    }
+
     fn switch_active_status(&mut self, status: LibraryStatus) -> Vec<AppCommand> {
         self.active_status = status;
         self.sidebar_index = status.index();

@@ -8,7 +8,7 @@ mod common;
 
 use std::collections::HashMap;
 
-use anits::config::ScoreFormatPreference;
+use anits::config::{ScoreFormatPreference, TerminalTintMode};
 use anits::domain::{
     AnimeItem, BrowseSection, LibraryCollection, LibraryStatus, MediaType, ScoreRaw,
 };
@@ -19,6 +19,7 @@ use common::{
 };
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
+use ratatui::style::Color;
 
 fn make_item(
     id: u32,
@@ -518,4 +519,22 @@ fn help_modal_clamps_displays_sections_and_handles_settings_clicks() {
     assert!(accent_row.width > 0 && accent_row.height == 1);
     let _ = state.handle_mouse(left_click(accent_row.x + 2, accent_row.y));
     assert_ne!(state.config().adaptive_cover_accent, initial_accent);
+
+    // Clicking Terminal Tint row cycles Off -> Theme -> Cover -> Off, and switches canvas bg to Color::Reset when active.
+    let tint_row = state.layout.help_tint_row;
+    assert!(tint_row.width > 0 && tint_row.height == 1);
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
+    let off_buf = render_at(&mut state, 110, 34);
+    assert_eq!(off_buf[(0, 0)].bg, state.palette.background);
+
+    let _ = state.handle_mouse(left_click(tint_row.x + 2, tint_row.y));
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Theme);
+    let theme_tint_buf = render_at(&mut state, 110, 34);
+    assert_eq!(theme_tint_buf[(0, 0)].bg, Color::Reset);
+
+    let _ = state.handle_mouse(left_click(tint_row.x + 2, tint_row.y));
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Cover);
+
+    let _ = state.handle_mouse(left_click(tint_row.x + 2, tint_row.y));
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
 }

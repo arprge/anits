@@ -881,6 +881,53 @@ impl NotificationsConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TerminalTintMode {
+    #[default]
+    Off,
+    Theme,
+    Cover,
+}
+
+impl TerminalTintMode {
+    #[must_use]
+    pub const fn config_key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Theme => "theme",
+            Self::Cover => "cover",
+        }
+    }
+
+    #[must_use]
+    pub fn from_config_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "false" | "disabled" => Some(Self::Off),
+            "theme" => Some(Self::Theme),
+            "cover" | "adaptive" => Some(Self::Cover),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Theme => "Theme",
+            Self::Cover => "Cover Accent",
+        }
+    }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Theme,
+            Self::Theme => Self::Cover,
+            Self::Cover => Self::Off,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     pub theme: String,
@@ -888,6 +935,7 @@ pub struct AppConfig {
     pub sort_by: SortField,
     pub sort_order: SortDirection,
     pub adaptive_cover_accent: bool,
+    pub terminal_tint: TerminalTintMode,
     pub colors: ColorOverrides,
     pub layout: LayoutConfig,
     pub library: LibraryConfig,
@@ -904,6 +952,7 @@ impl Default for AppConfig {
             sort_by: SortField::Updated,
             sort_order: SortField::Updated.default_direction(),
             adaptive_cover_accent: true,
+            terminal_tint: TerminalTintMode::Off,
             colors: ColorOverrides::default(),
             layout: LayoutConfig::default(),
             library: LibraryConfig::default(),
@@ -920,6 +969,7 @@ pub const DEFAULT_CONFIG_TEMPLATE: &str = r##"# anits configuration — changes 
 theme = "anilist"
 score_format = "auto"
 adaptive_cover_accent = true
+terminal_tint = "off"           # off | theme | cover (opt-in OSC 11 terminal background tint)
 
 [ui.colors]
 # Optional per-role hex ("#RRGGBB") or "transparent" overrides on top of the active theme:
@@ -1122,7 +1172,13 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         warn_unknown_keys(
             ui,
             "ui",
-            &["theme", "score_format", "adaptive_cover_accent", "colors"],
+            &[
+                "theme",
+                "score_format",
+                "adaptive_cover_accent",
+                "terminal_tint",
+                "colors",
+            ],
             &mut warnings,
         );
         if let Some(theme) = parse_theme_name(ui, &mut warnings) {
@@ -1139,6 +1195,15 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
         }
         if let Some(adaptive) = parse_bool(ui, "ui", "adaptive_cover_accent", &mut warnings) {
             cfg.adaptive_cover_accent = adaptive;
+        }
+        if let Some(tint) = parse_enum_key(
+            ui,
+            "ui",
+            "terminal_tint",
+            TerminalTintMode::from_config_key,
+            &mut warnings,
+        ) {
+            cfg.terminal_tint = tint;
         }
         if let Some(colors_tbl) = table_section(ui, "colors", &mut warnings) {
             parse_color_overrides(colors_tbl, &mut cfg.colors, &mut warnings);
@@ -1693,6 +1758,9 @@ fn write_runtime_settings(root: &mut Table, cfg: &AppConfig) {
     ui["theme"] = value(cfg.theme.as_str());
     ui["score_format"] = value(cfg.score_format.config_value());
     ui["adaptive_cover_accent"] = value(cfg.adaptive_cover_accent);
+    if cfg.terminal_tint != TerminalTintMode::Off || ui.get("terminal_tint").is_some() {
+        ui["terminal_tint"] = value(cfg.terminal_tint.config_key());
+    }
     ui.remove("sort_by");
     ui.remove("sort_order");
 
@@ -2752,6 +2820,48 @@ unknown_action = "z"
             "unexpected warnings: {reload_warnings:?}"
         );
         assert_eq!(reloaded.keys, cfg.keys);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn terminal_tint_mode_roundtrip_and_config_parsing() {
+        assert_eq!(AppConfig::default().terminal_tint, TerminalTintMode::Off);
+        assert_eq!(
+            TerminalTintMode::Off.next().next().next(),
+            TerminalTintMode::Off
+        );
+
+        let dir = unique_temp_dir("terminal_tint");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        fs::write(
+            &path,
+            "# keep comment\n[ui]\nterminal_tint = \"adaptive\"\n",
+        )
+        .unwrap();
+        let (mut cfg, warnings) = load_app_config_with_warnings_from(&path);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(cfg.terminal_tint, TerminalTintMode::Cover);
+
+        cfg.terminal_tint = TerminalTintMode::Theme;
+        save_app_config_to(&path, &cfg).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# keep comment"));
+        assert!(saved.contains("terminal_tint = \"theme\""));
+
+        let (reloaded, reload_warnings) = load_app_config_with_warnings_from(&path);
+        assert!(reload_warnings.is_empty());
+        assert_eq!(reloaded.terminal_tint, TerminalTintMode::Theme);
+
+        fs::write(&path, "[ui]\nterminal_tint = \"invalid_mode\"\n").unwrap();
+        let (bad_cfg, bad_warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(bad_cfg.terminal_tint, TerminalTintMode::Off);
+        assert!(
+            bad_warnings.iter().any(|w| w.contains("ui.terminal_tint")),
+            "expected warning for invalid terminal_tint, got {bad_warnings:?}"
+        );
 
         let _ = fs::remove_dir_all(dir);
     }

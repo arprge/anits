@@ -67,6 +67,9 @@ impl AppState {
                                 self.toggle_adaptive_cover_accent(),
                             );
                         }
+                        if rect_contains(self.layout.help_tint_row, col, row) {
+                            return MouseOutcome::with_commands(self.cycle_terminal_tint());
+                        }
                         if rect_contains(self.layout.help_notifications_row, col, row) {
                             self.modal = ActiveModal::NotificationSettings;
                             return MouseOutcome::redraw();
@@ -294,6 +297,7 @@ impl AppState {
                 KeyCode::Char('t') => self.cycle_theme(),
                 KeyCode::Char('s') => self.cycle_score_format(),
                 KeyCode::Char('c') => self.toggle_adaptive_cover_accent(),
+                KeyCode::Char('b') => self.cycle_terminal_tint(),
                 KeyCode::Char('n') => {
                     self.modal = ActiveModal::NotificationSettings;
                     Vec::new()

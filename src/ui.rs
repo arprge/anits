@@ -100,6 +100,7 @@ impl<'a> VisibleItems<'a> {
 
 struct SeasonalsView<'a> {
     palette: ThemePalette,
+    canvas_bg: Color,
     spotlight_accent: Color,
     layout_cfg: LayoutConfig,
     browse_columns: &'a [BrowseColumn],
@@ -166,6 +167,7 @@ enum TopBarMode<'a> {
 
 struct TopBarView<'a> {
     palette: ThemePalette,
+    canvas_bg: Color,
     username: Option<&'a str>,
     filter_query: &'a str,
     filter_active: bool,
@@ -177,6 +179,7 @@ struct TopBarView<'a> {
 
 struct LibraryView<'a> {
     palette: ThemePalette,
+    canvas_bg: Color,
     spotlight_accent: Color,
     layout_cfg: LayoutConfig,
     columns: &'a [LibraryColumn],
@@ -206,7 +209,12 @@ struct LibraryView<'a> {
 
 pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
     let root = frame.area();
-    fill_background(frame, root, state.palette);
+    let canvas_bg = if state.desired_terminal_tint_rgb().is_some() {
+        Color::Reset
+    } else {
+        state.palette.background
+    };
+    fill_background(frame, root, canvas_bg, state.palette.text);
     state.pending_reencodes.clear();
     let mut layout = LayoutRegions::default();
 
@@ -258,6 +266,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                         let cfg = state.config();
                         let view = LibraryView {
                             palette,
+                            canvas_bg,
                             spotlight_accent,
                             layout_cfg: cfg.layout,
                             columns: &cfg.library.columns,
@@ -323,6 +332,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                     let cfg = state.config();
                     let view = SeasonalsView {
                         palette,
+                        canvas_bg,
                         spotlight_accent,
                         layout_cfg: cfg.layout,
                         browse_columns: &cfg.browse.columns,
@@ -426,6 +436,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 sort_field: state.sort_field,
                 sort_direction: state.sort_direction,
                 adaptive_cover_accent: adaptive_accent,
+                terminal_tint: state.config().terminal_tint,
                 notifications: state.config().notifications,
                 media_type: modal_media_type,
                 search_add: search_add_view,
@@ -509,8 +520,8 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
         && b.y < a.bottom()
 }
 
-fn fill_background(frame: &mut Frame<'_>, area: Rect, palette: ThemePalette) {
-    let block = Block::default().style(Style::default().bg(palette.background).fg(palette.text));
+fn fill_background(frame: &mut Frame<'_>, area: Rect, canvas_bg: Color, fg: Color) {
+    let block = Block::default().style(Style::default().bg(canvas_bg).fg(fg));
     frame.render_widget(block, area);
 }
 
@@ -995,7 +1006,7 @@ fn render_top_bar(
     }
 
     let palette = view.palette;
-    let bar_style = Style::default().bg(palette.background).fg(palette.text);
+    let bar_style = Style::default().bg(view.canvas_bg).fg(palette.text);
 
     let inner = if area.height >= 2 {
         let block = Block::default()
@@ -2072,10 +2083,10 @@ fn render_toast_or_hint(
     frame: &mut Frame<'_>,
     area: Rect,
     palette: ThemePalette,
+    bar_bg: Color,
     toast: Option<(&str, &ToastLevel)>,
     hint: &str,
 ) {
-    let bar_bg = palette.background;
     if let Some((message, level)) = toast {
         let (prefix, color) = match level {
             ToastLevel::Success => ("  ✓ ", palette.success),
@@ -2124,6 +2135,7 @@ fn render_seasonals_footer(frame: &mut Frame<'_>, area: Rect, view: &SeasonalsVi
             frame,
             area,
             view.palette,
+            view.canvas_bg,
             view.toast,
             "Filter: Type query   Enter/Esc Done",
         );
@@ -2131,7 +2143,7 @@ fn render_seasonals_footer(frame: &mut Frame<'_>, area: Rect, view: &SeasonalsVi
     }
 
     let palette = view.palette;
-    let bar_bg = palette.background;
+    let bar_bg = view.canvas_bg;
     let other_media = view.media_type.toggle().label();
     let other_view = match view.view_mode.toggle() {
         BrowseViewMode::Carousel => "Carousel view",
@@ -2164,7 +2176,7 @@ fn render_seasonals_footer(frame: &mut Frame<'_>, area: Rect, view: &SeasonalsVi
     };
 
     if !show_legend {
-        render_toast_or_hint(frame, area, palette, None, &left_hint);
+        render_toast_or_hint(frame, area, palette, bar_bg, None, &left_hint);
         return;
     }
 
@@ -2268,7 +2280,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
             }
         }
     };
-    render_toast_or_hint(frame, area, view.palette, view.toast, &hint);
+    render_toast_or_hint(frame, area, view.palette, view.canvas_bg, view.toast, &hint);
 }
 
 fn render_horiz_rule(frame: &mut Frame<'_>, area: Rect, color: Color) {

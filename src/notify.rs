@@ -354,7 +354,7 @@ fn sanitize_osc_id(raw: &str) -> String {
     }
 }
 
-fn wrap_tmux_passthrough(seq: &str) -> String {
+pub(crate) fn wrap_tmux_passthrough(seq: &str) -> String {
     let escaped = seq.replace('\x1b', "\x1b\x1b");
     format!("\x1bPtmux;{escaped}\x1b\\")
 }

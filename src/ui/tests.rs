@@ -8,7 +8,9 @@ use ratatui_image::picker::Picker;
 use super::library::render_anime_table;
 use super::*;
 use crate::app::SidebarItem;
-use crate::config::{BrowseColumn, LayoutConfig, LibraryColumn, ScoreFormatPreference};
+use crate::config::{
+    BrowseColumn, LayoutConfig, LibraryColumn, ScoreFormatPreference, TerminalTintMode,
+};
 use crate::domain::{LibraryEntry, Point3Score, ScoreRaw};
 
 use crate::test_support::buffer_to_string;
@@ -80,7 +82,7 @@ fn auth_screen_renders_focused_fields_masked_token_and_error() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_auth_view(f, area, &view, &mut LayoutRegions::default());
         })
         .unwrap();
@@ -109,7 +111,7 @@ fn auth_screen_renders_focused_fields_masked_token_and_error() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_auth_view(f, area, &long_view, &mut LayoutRegions::default());
         })
         .unwrap();
@@ -139,7 +141,7 @@ fn auth_screen_handles_transparent_background_and_submitting_state() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_auth_view(f, area, &view, &mut LayoutRegions::default());
         })
         .unwrap();
@@ -183,6 +185,7 @@ fn library_screen_renders_spotlight_above_table_and_collections_on_right_wide_14
 
     let view = LibraryView {
         palette,
+        canvas_bg: palette.background,
         spotlight_accent: palette.accent,
         layout_cfg: LayoutConfig::default(),
         columns: DEFAULT_LIB_COLS,
@@ -225,7 +228,7 @@ fn library_screen_renders_spotlight_above_table_and_collections_on_right_wide_14
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             cover_rect = render_library_base(
                 f,
                 area,
@@ -297,6 +300,7 @@ fn library_screen_renders_populated_narrow_60x20() {
 
     let view = LibraryView {
         palette,
+        canvas_bg: palette.background,
         spotlight_accent: palette.accent,
         layout_cfg: LayoutConfig::default(),
         columns: DEFAULT_LIB_COLS,
@@ -339,7 +343,7 @@ fn library_screen_renders_populated_narrow_60x20() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             cover_rect = render_library_base(
                 f,
                 area,
@@ -369,6 +373,7 @@ fn library_screen_renders_empty_states_with_and_without_filter() {
 
     let empty_view = LibraryView {
         palette,
+        canvas_bg: palette.background,
         spotlight_accent: palette.accent,
         layout_cfg: LayoutConfig::default(),
         columns: DEFAULT_LIB_COLS,
@@ -406,7 +411,7 @@ fn library_screen_renders_empty_states_with_and_without_filter() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(
                 f,
                 area,
@@ -430,7 +435,7 @@ fn library_screen_renders_empty_states_with_and_without_filter() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(
                 f,
                 area,
@@ -465,6 +470,7 @@ fn modals_status_rating_and_help_render_cleanly() {
         sort_field: SortField::Updated,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        terminal_tint: TerminalTintMode::Off,
         notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
@@ -474,7 +480,7 @@ fn modals_status_rating_and_help_render_cleanly() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_modal(
                 f,
                 area,
@@ -505,6 +511,7 @@ fn modals_status_rating_and_help_render_cleanly() {
         sort_field: SortField::Updated,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        terminal_tint: TerminalTintMode::Off,
         notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
@@ -514,7 +521,7 @@ fn modals_status_rating_and_help_render_cleanly() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_modal(
                 f,
                 area,
@@ -547,6 +554,7 @@ fn modals_status_rating_and_help_render_cleanly() {
         sort_field: SortField::Score,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        terminal_tint: TerminalTintMode::Off,
         notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
@@ -555,7 +563,7 @@ fn modals_status_rating_and_help_render_cleanly() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_modal(
                 f,
                 area,
@@ -574,7 +582,7 @@ fn modals_status_rating_and_help_render_cleanly() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_modal(
                 f,
                 area,
@@ -598,7 +606,7 @@ fn modals_status_rating_and_help_render_cleanly() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_modal(
                 f,
                 area,
@@ -631,6 +639,7 @@ fn footer_toast_renders_all_levels() {
     ] {
         let view = LibraryView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             columns: DEFAULT_LIB_COLS,
@@ -821,13 +830,14 @@ fn extreme_small_terminals_render_without_panic() {
         terminal
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 render_auth_view(f, area, &auth_view, &mut LayoutRegions::default());
             })
             .unwrap();
 
         let lib_view = LibraryView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             columns: DEFAULT_LIB_COLS,
@@ -874,6 +884,7 @@ fn extreme_small_terminals_render_without_panic() {
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            terminal_tint: TerminalTintMode::Off,
             notifications: crate::config::NotificationsConfig::default(),
             media_type: MediaType::Anime,
             search_add: None,
@@ -883,7 +894,7 @@ fn extreme_small_terminals_render_without_panic() {
         terminal
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 render_library_base(
                     f,
                     area,
@@ -1023,6 +1034,7 @@ fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime()
     // Wide layout (140x45) with ongoing_behind_1 selected
     let view = LibraryView {
         palette,
+        canvas_bg: palette.background,
         spotlight_accent: palette.accent,
         layout_cfg: LayoutConfig::default(),
         columns: DEFAULT_LIB_COLS,
@@ -1061,7 +1073,7 @@ fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime()
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(
                 f,
                 area,
@@ -1095,7 +1107,7 @@ fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime()
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(
                 f,
                 area,
@@ -1119,7 +1131,7 @@ fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime()
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(
                 f,
                 area,
@@ -1140,7 +1152,7 @@ fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime()
     narrow_term
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(
                 f,
                 area,
@@ -1176,7 +1188,7 @@ fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime()
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(
                 f,
                 area,
@@ -1208,6 +1220,7 @@ fn cover_area_displays_at_55_cols_grows_at_78_cols_and_has_top_margin() {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         let view = LibraryView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             columns: DEFAULT_LIB_COLS,
@@ -1312,6 +1325,7 @@ fn narrow_tiling_widths_under_57_avoid_clipping_tabs_controls_and_footer() {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         let view = LibraryView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             columns: DEFAULT_LIB_COLS,
@@ -1402,6 +1416,7 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
     ) -> LibraryView<'a> {
         LibraryView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             columns: DEFAULT_LIB_COLS,
@@ -1786,6 +1801,7 @@ fn manga_mode_renders_manga_pill_reading_chapters_and_status_column() {
     let items = [&item];
     let view = LibraryView {
         palette,
+        canvas_bg: palette.background,
         spotlight_accent: palette.accent,
         layout_cfg: LayoutConfig::default(),
         columns: DEFAULT_LIB_COLS,
@@ -1825,7 +1841,7 @@ fn manga_mode_renders_manga_pill_reading_chapters_and_status_column() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(f, area, &view, &mut table_offset, &mut layout);
         })
         .unwrap();
@@ -1855,6 +1871,7 @@ fn notes_render_in_spotlight_and_notes_editor_modal() {
     let items = [&item];
     let view = LibraryView {
         palette,
+        canvas_bg: palette.background,
         spotlight_accent: palette.accent,
         layout_cfg: LayoutConfig::default(),
         columns: DEFAULT_LIB_COLS,
@@ -1894,7 +1911,7 @@ fn notes_render_in_spotlight_and_notes_editor_modal() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(f, area, &view, &mut table_offset, &mut layout);
         })
         .unwrap();
@@ -1916,7 +1933,7 @@ fn notes_render_in_spotlight_and_notes_editor_modal() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_library_base(f, area, &view_without_note, &mut table_offset, &mut layout);
         })
         .unwrap();
@@ -1938,6 +1955,7 @@ fn notes_render_in_spotlight_and_notes_editor_modal() {
         sort_field: SortField::Updated,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        terminal_tint: TerminalTintMode::Off,
         notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
@@ -1946,7 +1964,7 @@ fn notes_render_in_spotlight_and_notes_editor_modal() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_modal(
                 f,
                 area,
@@ -2028,6 +2046,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             let mut layout = LayoutRegions::default();
             let view = SeasonalsView {
                 palette,
+                canvas_bg: palette.background,
                 spotlight_accent: palette.accent,
                 layout_cfg: LayoutConfig::default(),
                 browse_columns: DEFAULT_BROWSE_COLS,
@@ -2062,7 +2081,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             terminal
                 .draw(|f| {
                     let area = f.area();
-                    fill_background(f, area, palette);
+                    fill_background(f, area, palette.background, palette.text);
                     render_seasonals_base(f, area, &view, &mut offset, &mut layout);
                 })
                 .unwrap();
@@ -2137,6 +2156,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
         let mut layout = LayoutRegions::default();
         let manga_view = SeasonalsView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             browse_columns: DEFAULT_BROWSE_COLS,
@@ -2171,7 +2191,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
         terminal
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 render_seasonals_base(f, area, &manga_view, &mut offset, &mut layout);
             })
             .unwrap();
@@ -2188,6 +2208,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
     let mut layout = LayoutRegions::default();
     let loading_view = SeasonalsView {
         palette,
+        canvas_bg: palette.background,
         spotlight_accent: palette.accent,
         layout_cfg: LayoutConfig::default(),
         browse_columns: DEFAULT_BROWSE_COLS,
@@ -2222,7 +2243,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_seasonals_base(f, area, &loading_view, &mut offset, &mut layout);
         })
         .unwrap();
@@ -2255,6 +2276,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            terminal_tint: TerminalTintMode::Off,
             notifications: crate::config::NotificationsConfig::default(),
             media_type: MediaType::Anime,
             search_add: Some(SearchAddView {
@@ -2275,7 +2297,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
         search_term
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 modal_covers = render_modal(
                     f,
                     area,
@@ -2355,6 +2377,7 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
         let mut layout = LayoutRegions::default();
         let view = SeasonalsView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             browse_columns: DEFAULT_BROWSE_COLS,
@@ -2394,7 +2417,7 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
         terminal
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 res = render_seasonals_base(f, area, &view, &mut offset, &mut layout);
             })
             .unwrap();
@@ -2466,6 +2489,7 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
         };
         let view = SeasonalsView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             browse_columns: DEFAULT_BROWSE_COLS,
@@ -2505,7 +2529,7 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
         terminal
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 res = render_seasonals_base(f, area, &view, &mut offset, &mut layout);
             })
             .unwrap();
@@ -2546,6 +2570,7 @@ fn browse_list_view_renders_spotlight_cover_target_across_viewports() {
         let mut layout = LayoutRegions::default();
         let view = SeasonalsView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             browse_columns: DEFAULT_BROWSE_COLS,
@@ -2585,7 +2610,7 @@ fn browse_list_view_renders_spotlight_cover_target_across_viewports() {
         terminal
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 res = render_seasonals_base(f, area, &view, &mut offset, &mut layout);
             })
             .unwrap();
@@ -2639,6 +2664,7 @@ fn browse_true_grid_renders_centered_covers_and_two_line_titles() {
         let mut layout = LayoutRegions::default();
         let view = SeasonalsView {
             palette,
+            canvas_bg: palette.background,
             spotlight_accent: palette.accent,
             layout_cfg: LayoutConfig::default(),
             browse_columns: DEFAULT_BROWSE_COLS,
@@ -2678,7 +2704,7 @@ fn browse_true_grid_renders_centered_covers_and_two_line_titles() {
         terminal
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 res = render_seasonals_base(f, area, &view, &mut offset, &mut layout);
             })
             .unwrap();
@@ -2761,6 +2787,7 @@ fn browse_media_detail_modal_renders_cover_metadata_and_avoids_reencode_ping_pon
             sort_field: SortField::Updated,
             sort_direction: SortDirection::Desc,
             adaptive_cover_accent: true,
+            terminal_tint: TerminalTintMode::Off,
             notifications: crate::config::NotificationsConfig::default(),
             media_type: MediaType::Anime,
             search_add: None,
@@ -2777,7 +2804,7 @@ fn browse_media_detail_modal_renders_cover_metadata_and_avoids_reencode_ping_pon
         terminal
             .draw(|f| {
                 let area = f.area();
-                fill_background(f, area, palette);
+                fill_background(f, area, palette.background, palette.text);
                 modal_covers = render_modal(
                     f,
                     area,
@@ -2913,6 +2940,7 @@ fn browse_layouts_adapt_across_font_aspect_ratios_and_viewports() {
                 let mut layout = LayoutRegions::default();
                 let view = SeasonalsView {
                     palette,
+                    canvas_bg: palette.background,
                     spotlight_accent: palette.accent,
                     layout_cfg: LayoutConfig::default(),
                     browse_columns: DEFAULT_BROWSE_COLS,
@@ -2952,7 +2980,7 @@ fn browse_layouts_adapt_across_font_aspect_ratios_and_viewports() {
                 terminal
                     .draw(|f| {
                         let area = f.area();
-                        fill_background(f, area, palette);
+                        fill_background(f, area, palette.background, palette.text);
                         res = render_seasonals_base(f, area, &view, &mut offset, &mut layout);
                     })
                     .unwrap();
@@ -3009,6 +3037,7 @@ fn browse_layouts_adapt_across_font_aspect_ratios_and_viewports() {
                 sort_field: SortField::Updated,
                 sort_direction: SortDirection::Desc,
                 adaptive_cover_accent: true,
+                terminal_tint: TerminalTintMode::Off,
                 notifications: crate::config::NotificationsConfig::default(),
                 media_type: MediaType::Anime,
                 search_add: None,
@@ -3025,7 +3054,7 @@ fn browse_layouts_adapt_across_font_aspect_ratios_and_viewports() {
             terminal
                 .draw(|f| {
                     let area = f.area();
-                    fill_background(f, area, palette);
+                    fill_background(f, area, palette.background, palette.text);
                     modal_covers = render_modal(
                         f,
                         area,
@@ -3089,6 +3118,7 @@ fn media_detail_modal_long_title_renders_full_width_header_badges_and_aligned_co
         sort_field: SortField::Updated,
         sort_direction: SortDirection::Desc,
         adaptive_cover_accent: true,
+        terminal_tint: TerminalTintMode::Off,
         notifications: crate::config::NotificationsConfig::default(),
         media_type: MediaType::Anime,
         search_add: None,
@@ -3105,7 +3135,7 @@ fn media_detail_modal_long_title_renders_full_width_header_badges_and_aligned_co
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             modal_covers = render_modal(
                 f,
                 area,
@@ -3253,6 +3283,7 @@ fn browse_list_table_renders_custom_popularity_and_year_columns() {
     ];
     let view = SeasonalsView {
         palette,
+        canvas_bg: palette.background,
         spotlight_accent: palette.accent,
         layout_cfg: LayoutConfig::default(),
         browse_columns: &cols,
@@ -3291,7 +3322,7 @@ fn browse_list_table_renders_custom_popularity_and_year_columns() {
     terminal
         .draw(|f| {
             let area = f.area();
-            fill_background(f, area, palette);
+            fill_background(f, area, palette.background, palette.text);
             render_seasonals_base(f, area, &view, &mut offset, &mut layout);
         })
         .unwrap();

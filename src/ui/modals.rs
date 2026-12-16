@@ -11,7 +11,8 @@ use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph, 
 
 use crate::app::{ActiveModal, LayoutRegions};
 use crate::config::{
-    NotificationProtocol, NotificationsConfig, ScoreFormatPreference, ThemePalette,
+    NotificationProtocol, NotificationsConfig, ScoreFormatPreference, TerminalTintMode,
+    ThemePalette,
 };
 use crate::domain::{
     LibraryStatus, MediaId, MediaType, Point3Score, ScoreFormat, ScoreRaw, SortDirection, SortField,
@@ -38,6 +39,7 @@ pub(super) struct ModalContext<'a> {
     pub(super) sort_field: SortField,
     pub(super) sort_direction: SortDirection,
     pub(super) adaptive_cover_accent: bool,
+    pub(super) terminal_tint: TerminalTintMode,
     pub(super) notifications: NotificationsConfig,
     pub(super) media_type: MediaType,
     pub(super) search_add: Option<SearchAddView<'a>>,
@@ -1362,7 +1364,7 @@ fn render_help_modal(
     } else {
         root.width.saturating_sub(2)
     };
-    let modal_height = if modal_width >= 76 { 24 } else { 32 };
+    let modal_height = if modal_width >= 76 { 25 } else { 33 };
     let Some(inner) = render_modal_frame(
         frame,
         root,
@@ -1431,6 +1433,11 @@ fn render_help_modal(
             Span::styled(format!("  {:<18}", "[c]"), key_style),
             Span::styled("Adaptive Cover Accent: ", desc_style),
             Span::styled(accent_label, val_style),
+        ]),
+        Line::from(vec![
+            Span::styled(format!("  {:<18}", "b"), key_style),
+            Span::styled("Terminal Tint (OSC 11): ", desc_style),
+            Span::styled(ctx.terminal_tint.display_name(), val_style),
         ]),
         Line::from(vec![
             Span::styled(format!("  {:<18}", "n"), key_style),
@@ -1506,7 +1513,7 @@ fn render_help_modal(
         );
     }
     if body_area.height > 4 {
-        layout.help_notifications_row = Rect::new(
+        layout.help_tint_row = Rect::new(
             body_area.x,
             body_area.y.saturating_add(4),
             body_area.width,
@@ -1514,9 +1521,17 @@ fn render_help_modal(
         );
     }
     if body_area.height > 5 {
-        layout.help_reload_row = Rect::new(
+        layout.help_notifications_row = Rect::new(
             body_area.x,
             body_area.y.saturating_add(5),
+            body_area.width,
+            1,
+        );
+    }
+    if body_area.height > 6 {
+        layout.help_reload_row = Rect::new(
+            body_area.x,
+            body_area.y.saturating_add(6),
             body_area.width,
             1,
         );
@@ -1524,9 +1539,9 @@ fn render_help_modal(
 
     let two_col = inner.width >= 72;
     if two_col {
-        let [settings_area, rule_area, keys_area] = if body_area.height >= 8 {
+        let [settings_area, rule_area, keys_area] = if body_area.height >= 9 {
             let [s, r, k] = Layout::vertical([
-                Constraint::Length(6),
+                Constraint::Length(7),
                 Constraint::Length(1),
                 Constraint::Min(1),
             ])
@@ -1552,13 +1567,15 @@ fn render_help_modal(
 
             let mut right_lines = Vec::with_capacity(search_lines.len() + 1 + action_lines.len());
             right_lines.extend(search_lines);
-            right_lines.push(Line::raw(""));
+            if keys_area.height >= 14 {
+                right_lines.push(Line::raw(""));
+            }
             right_lines.extend(action_lines);
             frame.render_widget(Paragraph::new(right_lines), right_col);
         }
-    } else if body_area.height >= 30 {
+    } else if body_area.height >= 31 {
         let [settings_area, rule_area, keys_area] = Layout::vertical([
-            Constraint::Length(6),
+            Constraint::Length(7),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -1595,7 +1612,7 @@ fn render_help_modal(
     if hint_area.height > 0 {
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "t Theme   s Rating   c Accent   n Notifications   r Reload   Esc / ? Close",
+                "t Theme  s Rating  c Accent  b Tint  n Notify  r Reload  Esc/? Close",
                 Style::default().fg(palette.muted),
             ))
             .alignment(Alignment::Center),

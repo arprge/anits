@@ -28,7 +28,8 @@ pub mod ui;
 pub use api::AnilistClient;
 pub use app::{
     ActiveModal, AppCommand, AppEvent, AppPage, AppState, FilterScope, FocusPane, LayoutRegions,
-    PasteOutcome, Screen, SyncCrosstermBackend, run_app, run_app_with_warnings,
+    PasteOutcome, Screen, SyncCrosstermBackend, reset_terminal_background_if_active, run_app,
+    run_app_with_warnings,
 };
 pub use config::{load_app_config, load_app_config_with_warnings, load_auth_session};
 pub use domain::{

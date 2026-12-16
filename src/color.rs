@@ -3,7 +3,7 @@
 use image::{DynamicImage, GenericImageView, Pixel};
 use ratatui::style::Color;
 
-use crate::config::ThemePalette;
+use crate::config::{TerminalTintMode, ThemePalette};
 
 const SAMPLE_GRID_COLS: u32 = 24;
 const SAMPLE_GRID_ROWS: u32 = 36;
@@ -14,6 +14,12 @@ const TERMINAL_MAX_HSL_SATURATION: f64 = 0.50;
 const MIN_BG_CONTRAST: f64 = 4.5;
 const MIN_SURFACE_CONTRAST: f64 = 3.0;
 const MIN_ON_ACCENT_CONTRAST: f64 = 3.0;
+const COVER_TINT_DARK_CHROMA: f64 = 0.042;
+const COVER_TINT_LIGHT_CHROMA: f64 = 0.026;
+const COVER_TINT_BLEND: f64 = 0.72;
+const TERMINAL_DARK_TINT_L: f64 = 0.21;
+const TERMINAL_LIGHT_TINT_L: f64 = 0.94;
+const MIN_TINT_TEXT_CONTRAST: f64 = 4.5;
 
 #[inline]
 fn srgb_u8_to_linear(value: u8) -> f64 {
@@ -410,6 +416,130 @@ pub fn adaptive_accent_with_options(
     palette.accent
 }
 
+/// Computes an optional RGB color for `OSC 11` terminal background tinting,
+/// respecting `NO_COLOR` and `COLORFGBG`.
+#[must_use]
+pub fn terminal_tint_rgb(
+    mode: TerminalTintMode,
+    theme_name: &str,
+    palette: ThemePalette,
+    cover_rgb: Option<[u8; 3]>,
+) -> Option<[u8; 3]> {
+    let no_color = !std::env::var_os("NO_COLOR").unwrap_or_default().is_empty();
+    terminal_tint_rgb_with_options(
+        mode,
+        theme_name,
+        palette,
+        cover_rgb,
+        no_color,
+        terminal_is_light_bg(),
+    )
+}
+
+/// Computes an optional RGB color for `OSC 11` terminal background tinting with explicit
+/// `no_color` and `terminal_light_bg` flags for deterministic testing.
+#[must_use]
+pub fn terminal_tint_rgb_with_options(
+    mode: TerminalTintMode,
+    theme_name: &str,
+    palette: ThemePalette,
+    cover_rgb: Option<[u8; 3]>,
+    no_color: bool,
+    terminal_light_bg: bool,
+) -> Option<[u8; 3]> {
+    if mode == TerminalTintMode::Off || no_color {
+        return None;
+    }
+
+    let base_rgb = match palette.background {
+        Color::Rgb(r, g, b) => Some([r, g, b]),
+        _ => match ThemePalette::from_name(theme_name).background {
+            Color::Rgb(r, g, b) => Some([r, g, b]),
+            _ => None,
+        },
+    };
+
+    if mode == TerminalTintMode::Theme {
+        return base_rgb;
+    }
+
+    let Some(cover) = cover_rgb else {
+        return base_rgb;
+    };
+
+    let (orig_l, orig_a, orig_b) = srgb_to_oklab(cover);
+    let (_, cover_c, hue_rad) = oklab_to_oklch(orig_l, orig_a, orig_b);
+    if cover_c < 0.035 {
+        return base_rgb;
+    }
+
+    if let Some(base) = base_rgb {
+        let (base_l, base_a, base_b) = srgb_to_oklab(base);
+        let max_c = if base_l > 0.65 {
+            COVER_TINT_LIGHT_CHROMA
+        } else {
+            COVER_TINT_DARK_CHROMA
+        };
+        let target_c = (cover_c * 0.35).clamp(0.018, max_c);
+        let (_, hue_a, hue_b) = oklch_to_oklab(base_l, target_c, hue_rad);
+
+        let min_text_contrast = if matches!(palette.text, Color::Rgb(_, _, _)) {
+            contrast_ratio_rgb(palette.text, Color::Rgb(base[0], base[1], base[2]))
+                .map_or(MIN_TINT_TEXT_CONTRAST, |c| c.min(MIN_TINT_TEXT_CONTRAST))
+        } else {
+            MIN_TINT_TEXT_CONTRAST
+        };
+
+        let mut blend = COVER_TINT_BLEND;
+        while blend > 0.0 {
+            let cand_a = base_a + (hue_a - base_a) * blend;
+            let cand_b = base_b + (hue_b - base_b) * blend;
+            let (lin_r, lin_g, lin_b) = oklab_to_linear_rgb(base_l, cand_a, cand_b);
+            if is_in_srgb_gamut(lin_r, lin_g, lin_b) {
+                let rgb = [
+                    linear_to_srgb_u8(lin_r),
+                    linear_to_srgb_u8(lin_g),
+                    linear_to_srgb_u8(lin_b),
+                ];
+                let text_ok = !matches!(palette.text, Color::Rgb(_, _, _))
+                    || contrast_ratio_rgb(palette.text, Color::Rgb(rgb[0], rgb[1], rgb[2]))
+                        .is_some_and(|ratio| ratio >= min_text_contrast);
+                if text_ok {
+                    return Some(rgb);
+                }
+            }
+            blend -= 0.08;
+        }
+
+        Some(base)
+    } else {
+        let target_l = if terminal_light_bg {
+            TERMINAL_LIGHT_TINT_L
+        } else {
+            TERMINAL_DARK_TINT_L
+        };
+        let max_c = if terminal_light_bg {
+            COVER_TINT_LIGHT_CHROMA
+        } else {
+            COVER_TINT_DARK_CHROMA
+        };
+        let mut c = (cover_c * 0.35).clamp(0.018, max_c);
+        while c > 0.0 {
+            let (l, a, b) = oklch_to_oklab(target_l, c, hue_rad);
+            let (lin_r, lin_g, lin_b) = oklab_to_linear_rgb(l, a, b);
+            if is_in_srgb_gamut(lin_r, lin_g, lin_b) {
+                return Some([
+                    linear_to_srgb_u8(lin_r),
+                    linear_to_srgb_u8(lin_g),
+                    linear_to_srgb_u8(lin_b),
+                ]);
+            }
+            c = (c - 0.004).max(0.0);
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use image::{ImageBuffer, Rgba, RgbaImage};
@@ -637,5 +767,153 @@ mod tests {
         // Non-RGB colors return None from contrast_ratio_rgb.
         assert_eq!(contrast_ratio_rgb(Color::Reset, anilist.background), None);
         assert_eq!(contrast_ratio_rgb(anilist.accent, Color::Cyan), None);
+    }
+
+    #[test]
+    fn terminal_tint_respects_modes_no_color_wcag_and_terminal_theme() {
+        let tokyo = ThemePalette::from_name("tokyo-night");
+        let Color::Rgb(tr, tg, tb) = tokyo.background else {
+            panic!("tokyo-night background must be RGB");
+        };
+
+        assert_eq!(
+            terminal_tint_rgb_with_options(
+                TerminalTintMode::Off,
+                "tokyo-night",
+                tokyo,
+                Some([255, 0, 0]),
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            terminal_tint_rgb_with_options(
+                TerminalTintMode::Theme,
+                "tokyo-night",
+                tokyo,
+                Some([255, 0, 0]),
+                true,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            terminal_tint_rgb_with_options(
+                TerminalTintMode::Cover,
+                "tokyo-night",
+                tokyo,
+                Some([255, 0, 0]),
+                true,
+                false
+            ),
+            None
+        );
+
+        // Theme mode uses active palette background, falling back to theme base when background is transparent.
+        assert_eq!(
+            terminal_tint_rgb_with_options(
+                TerminalTintMode::Theme,
+                "tokyo-night",
+                tokyo,
+                None,
+                false,
+                false
+            ),
+            Some([tr, tg, tb])
+        );
+        let transparent_tokyo = ThemePalette {
+            background: Color::Reset,
+            ..tokyo
+        };
+        assert_eq!(
+            terminal_tint_rgb_with_options(
+                TerminalTintMode::Theme,
+                "tokyo-night",
+                transparent_tokyo,
+                None,
+                false,
+                false
+            ),
+            Some([tr, tg, tb])
+        );
+
+        // Terminal theme has no RGB background of its own -> None in Theme mode.
+        let terminal = ThemePalette::from_name("terminal");
+        assert_eq!(
+            terminal_tint_rgb_with_options(
+                TerminalTintMode::Theme,
+                "terminal",
+                terminal,
+                None,
+                false,
+                false
+            ),
+            None
+        );
+
+        // Cover mode across all RGB themes + extreme covers maintains >= 4.5:1 text contrast and shifts hue.
+        for &theme in RGB_THEMES {
+            let palette = ThemePalette::from_name(theme);
+            let Color::Rgb(br, bg, bb) = palette.background else {
+                panic!("{theme} background must be RGB");
+            };
+            assert_eq!(
+                terminal_tint_rgb_with_options(
+                    TerminalTintMode::Cover,
+                    theme,
+                    palette,
+                    Some([128, 128, 128]),
+                    false,
+                    false
+                ),
+                Some([br, bg, bb])
+            );
+            for &(cover_rgb, cover_name) in EXTREME_COVERS {
+                let tinted = terminal_tint_rgb_with_options(
+                    TerminalTintMode::Cover,
+                    theme,
+                    palette,
+                    Some(cover_rgb),
+                    false,
+                    false,
+                )
+                .expect("cover tint should return RGB");
+                let ratio =
+                    contrast_ratio_rgb(palette.text, Color::Rgb(tinted[0], tinted[1], tinted[2]))
+                        .expect("RGB contrast");
+                assert!(
+                    ratio >= MIN_TINT_TEXT_CONTRAST,
+                    "{theme}/{cover_name}: text contrast {ratio:.2} < {MIN_TINT_TEXT_CONTRAST}"
+                );
+                assert_ne!(
+                    tinted,
+                    [br, bg, bb],
+                    "{theme}/{cover_name}: expected cover tint to shift background hue"
+                );
+            }
+        }
+
+        // Terminal theme in Cover mode synthesizes subtle dark/light background tint.
+        let dark_term = terminal_tint_rgb_with_options(
+            TerminalTintMode::Cover,
+            "terminal",
+            terminal,
+            Some([235, 135, 35]),
+            false,
+            false,
+        )
+        .expect("dark terminal cover tint");
+        let light_term = terminal_tint_rgb_with_options(
+            TerminalTintMode::Cover,
+            "terminal",
+            terminal,
+            Some([235, 135, 35]),
+            false,
+            true,
+        )
+        .expect("light terminal cover tint");
+        assert!(dark_term[0] > dark_term[2] && dark_term[0] < 90);
+        assert!(light_term[0] > 200 && light_term[1] > 200);
     }
 }

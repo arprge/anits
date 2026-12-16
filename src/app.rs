@@ -11,7 +11,7 @@ use crate::api::RateLimitInfo;
 use crate::cache::{CoverCache, CoverLoaded};
 use crate::config::{
     AppConfig, AuthSession, DEFAULT_CLIENT_ID, DetailsPlacement, ScoreFormatPreference,
-    SidebarPlacement, ThemePalette, oauth_url,
+    SidebarPlacement, TerminalTintMode, ThemePalette, oauth_url,
 };
 use crate::current_unix_secs;
 use crate::domain::{
@@ -29,7 +29,9 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 
-pub use runtime::{SyncCrosstermBackend, run_app, run_app_with_warnings};
+pub use runtime::{
+    SyncCrosstermBackend, reset_terminal_background_if_active, run_app, run_app_with_warnings,
+};
 
 const PROGRESS_DEBOUNCE: Duration = Duration::from_millis(340);
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(450);
@@ -714,6 +716,7 @@ pub struct LayoutRegions {
     pub help_theme_row: Rect,
     pub help_rating_row: Rect,
     pub help_accent_row: Rect,
+    pub help_tint_row: Rect,
     pub help_notifications_row: Rect,
     pub help_reload_row: Rect,
     pub auth_client_id: Rect,
@@ -926,6 +929,25 @@ impl AppState {
     #[must_use]
     pub const fn config(&self) -> &AppConfig {
         &self.app_config
+    }
+
+    #[must_use]
+    pub fn desired_terminal_tint_rgb(&self) -> Option<[u8; 3]> {
+        let mode = self.app_config.terminal_tint;
+        if mode == TerminalTintMode::Off {
+            return None;
+        }
+        let cover_rgb = match self.screen {
+            Screen::Auth(_) => None,
+            Screen::Library => {
+                let selected_id = match self.page {
+                    AppPage::Library => self.selected_item().map(|item| item.id),
+                    AppPage::Seasonals => self.selected_seasonal_item().map(|item| item.id),
+                };
+                selected_id.and_then(|id| self.cover_cache.get_accent(id))
+            }
+        };
+        crate::color::terminal_tint_rgb(mode, self.theme_name(), self.palette, cover_rgb)
     }
 
     pub(crate) fn is_pane_visible(&self, pane: FocusPane) -> bool {
