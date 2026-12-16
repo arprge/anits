@@ -28,21 +28,37 @@ Kitty keyboard protocol support normalizes non-Latin layouts so `hjkl` and short
 
 ## Installation
 
-### Via Cargo (recommended)
+#### Via Cargo 
 
 it's on crates.io, so you can just:
-```bash
-cargo binstall anits
-```
-
-Or compile:
 ```bash
 cargo install anits
 ```
 
+Or binary:
+```bash
+cargo install cargo-binstall
+cargo binstall anits
+```
+---
+
 > [!TIP]
 > If `anits` isn't found after installing, add Cargo's `bin` directory to your `PATH`:
-> `export PATH="$HOME/.cargo/bin:$PATH"` (or `fish_add_path ~/.cargo/bin` in Fish).
+``` bash
+export PATH="$HOME/.cargo/bin:$PATH" 
+```
+fish:
+``` shell
+fish_add_path ~/.cargo/bin
+```
+
+---
+
+#### Standalone binary (without Cargo)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/arprge/anits/main/install.sh | sh
+```
 
 ### Build from source
 
@@ -50,12 +66,6 @@ cargo install anits
 git clone https://github.com/arprge/anits.git
 cd anits
 cargo install --path . --locked
-```
-
-### Standalone binary (without Cargo)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/arprge/anits/main/install.sh | sh
 ```
 
 ## Log in
