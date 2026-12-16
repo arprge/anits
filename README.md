@@ -44,16 +44,14 @@ cd anits
 cargo install --path . --locked
 ```
 
-## AniList Setup
-
-`anits` ships with a built-in AniList OAuth client, so you don't need to register your own app:
+## Log in
 
 1. Launch `anits` and press `Enter` (or `Ctrl+O`) on **Authorize App** to open AniList in your browser
 2. Approve the app, copy the access token shown on AniList's pin page, and paste it into **Access Token**
 3. Press `Enter` to connect and sync your library (tokens last one year)
 
 > [!TIP]
-> Want to use your own AniList OAuth client instead? Press `Ctrl+E` on the login screen (or set `ANILIST_CLIENT_ID`), and set your app's `Redirect URL` in [AniList Developer Settings](https://anilist.co/settings/developer) to `https://anilist.co/api/v2/oauth/pin`.
+> you also can use your own AniList OAuth client instead? Press `Ctrl+E` on the login screen (or set `ANILIST_CLIENT_ID`), and set your app's `Redirect URL` in [AniList Developer Settings](https://anilist.co/settings/developer) to `https://anilist.co/api/v2/oauth/pin`.
 
 ## Keybindings
 
