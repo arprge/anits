@@ -72,8 +72,11 @@ cargo install --path . --locked
 
 1. Launch `anits` and press `Enter` (or `Ctrl+O`) on **Authorize App** to open AniList in your browser
 <img width="600" alt="screenshot_2026-12-17_17-57-28" src="https://github.com/user-attachments/assets/9d548be0-ef08-47df-b158-a81816dbd720" />
+
 2. Approve the app, copy the access token shown on AniList's pin page, and paste it into **Access Token**
+
 <img width="600" alt="screenshot_2026-12-17_17-57-49" src="https://github.com/user-attachments/assets/341efd34-ef20-4adb-91f9-b1cbc977f13c" />
+
 3. Press `Enter` to connect and sync your library (tokens last one year)
 
 > [!TIP]
