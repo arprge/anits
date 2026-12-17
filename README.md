@@ -18,7 +18,7 @@ TUI client for [AniList](https://anilist.co), written in Rust with `ratatui` and
 - Follow your AniList `scoreFormat` (`9.8/10`, `100`, `10`, `5★`, `3-point smiley`) or change if you need to
 - Render cover art in terminals that support image protocols (Kitty, Ghostty, WezTerm, etc.), with optional adaptive accents pulled from the cover
 - Opt-in episode airing & AniList account notifications (`?` → `n`; run `anits notify --watch` in the background to keep alerts working with the terminal closed) via Kitty `OSC 99` and OS-native desktop notifications
-- Themes and full mouse support
+- Themes with transparency and background tint and full mouse support
 
 ## Under the hood
 
