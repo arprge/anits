@@ -1455,10 +1455,10 @@ fn fuzzy_search_ranks_breaks_ties_and_clears_highlights_on_reset() {
 }
 
 #[test]
-fn cached_overview_invalidates_on_mutations_and_time_boundaries() {
+fn overview_reflects_mutations_and_airing_time_boundaries() {
     use crate::domain::NextAiringEpisode;
 
-    let base_now = 1_700_000_040u64; // base_now / 60 == 28_333_334
+    let base_now = 1_700_000_040u64;
     let mut airing = sample_item(
         1,
         "Airing Show",
@@ -1481,51 +1481,35 @@ fn cached_overview_invalidates_on_mutations_and_time_boundaries() {
     assert_eq!(counts[LibraryStatus::Watching.index()], 1);
     assert_eq!(ov1.episodes_watched, 4);
     assert_eq!(ov1.unwatched_episodes, 1);
-    assert!(state.cached_overview.is_some());
 
-    // Same 60s bucket and before next_airing_refresh_at -> cache hit.
-    let (_, ov_hit) = state.overview(base_now + 5);
-    assert_eq!(ov_hit.unwatched_episodes, 1);
-
-    // Crossing next_airing_refresh_at (base_now + 10) misses cache -> 6 aired, 2 unwatched.
+    // Crossing next_airing_refresh_at (base_now + 10) -> 6 aired, 2 unwatched.
     let (_, ov_airing) = state.overview(base_now + 10);
     assert_eq!(ov_airing.unwatched_episodes, 2);
 
-    // Crossing 60s boundary misses cache and updates cached_at_unix.
-    let next_minute = ((base_now / 60) + 1) * 60;
-    let _ = state.overview(next_minute);
-    assert_eq!(
-        state.cached_overview.map(|(_, _, ts)| ts),
-        Some(next_minute)
-    );
-
-    // Optimistic progress mutation invalidates cached_overview.
+    // Optimistic progress mutation updates overview immediately.
     let _ = state.handle_key(key(KeyCode::Char('+')));
-    assert!(state.cached_overview.is_none());
-    let (_, ov_prog) = state.overview(next_minute);
+    let (_, ov_prog) = state.overview(base_now + 10);
     assert_eq!(ov_prog.episodes_watched, 5);
 
-    // Optimistic score update invalidates cached_overview.
+    // Optimistic score update updates overview immediately.
     state.handle_key(key(KeyCode::Char('r')));
     for ch in ['9', '.', '0'] {
         state.handle_key(key(KeyCode::Char(ch)));
     }
     let _ = state.handle_key(key(KeyCode::Enter));
-    assert!(state.cached_overview.is_none());
-    let (_, ov_rated) = state.overview(next_minute);
+    let (_, ov_rated) = state.overview(base_now + 10);
     assert_eq!(ov_rated.rated_count, 1);
 
-    // Optimistic delete invalidates cached_overview.
+    // Optimistic delete updates overview immediately.
     state.handle_key(key(KeyCode::Char('a')));
     for _ in 0..6 {
         state.handle_key(key(KeyCode::Down));
     }
     let del_cmds = state.handle_key(key(KeyCode::Enter));
-    assert!(state.cached_overview.is_none());
-    let (_, ov_deleted) = state.overview(next_minute);
+    let (_, ov_deleted) = state.overview(base_now + 10);
     assert_eq!(ov_deleted.total_titles, 0);
 
-    // Rollback via MutationFailed invalidates cached_overview.
+    // Rollback via MutationFailed restores overview.
     let rollback = match del_cmds.first() {
         Some(AppCommand::DeleteEntry { rollback, .. }) => rollback.clone(),
         other => panic!("expected DeleteEntry, got {other:?}"),
@@ -1540,13 +1524,13 @@ fn cached_overview_invalidates_on_mutations_and_time_boundaries() {
         retry_after_secs: None,
         rate_limit: RateLimitInfo::default(),
     });
-    assert!(state.cached_overview.is_none());
-    let (_, ov_restored) = state.overview(next_minute);
+    let (_, ov_restored) = state.overview(base_now + 10);
     assert_eq!(ov_restored.total_titles, 1);
 
-    // Logout invalidates cached_overview.
+    // Logout clears library and overview.
     let _ = state.perform_logout();
-    assert!(state.cached_overview.is_none());
+    let (_, ov_logged_out) = state.overview(base_now + 10);
+    assert_eq!(ov_logged_out.total_titles, 0);
 }
 
 #[test]

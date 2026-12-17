@@ -268,8 +268,8 @@ fn load_binary_snapshot_for(
     rkyv::deserialize::<LibrarySnapshot, rkyv::rancor::Error>(archived).ok()
 }
 
-/// Validates `.rkyv` header + `archived.username` via `rkyv::access` without deserializing
-/// `LibraryCollection` or rebuilding search indexes, returning `Some(is_fresh)` when valid.
+/// Validates the 32-byte `ANITSRK2` header and checks `saved_at_unix` without reading or
+/// LZ4-decompressing the snapshot payload, returning `Some(is_fresh)` when the header is valid.
 #[must_use]
 pub fn peek_snapshot_freshness_for(
     cache_dir: &Path,
@@ -279,9 +279,28 @@ pub fn peek_snapshot_freshness_for(
     window_secs: u64,
 ) -> Option<bool> {
     let path = binary_snapshot_path_for(cache_dir, username, media_type);
-    let buf = read_aligned_binary_archive(&path, SNAPSHOT_SCHEMA_VERSION)?;
-    let archived = access_verified_snapshot(&buf, username)?;
-    let saved_at = archived.saved_at_unix.to_native();
+    let mut file = std::fs::File::open(&path).ok()?;
+    let file_len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if !(BINARY_SNAPSHOT_HEADER_LEN..=BINARY_SNAPSHOT_HEADER_LEN + MAX_UNCOMPRESSED_SNAPSHOT_BYTES)
+        .contains(&file_len)
+    {
+        return None;
+    }
+
+    let mut header = [0u8; BINARY_SNAPSHOT_HEADER_LEN];
+    file.read_exact(&mut header).ok()?;
+    if &header[0..8] != BINARY_SNAPSHOT_MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(header[8..12].try_into().ok()?);
+    if version != SNAPSHOT_SCHEMA_VERSION {
+        return None;
+    }
+    let flags = u32::from_le_bytes(header[12..16].try_into().ok()?);
+    if !matches!(flags, SNAPSHOT_FLAG_RAW | SNAPSHOT_FLAG_LZ4) {
+        return None;
+    }
+    let saved_at = u64::from_le_bytes(header[16..24].try_into().ok()?);
     Some(now_unix >= saved_at && (now_unix - saved_at) < window_secs)
 }
 
@@ -1344,7 +1363,6 @@ mod tests {
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         std::fs::write(&bin_path, &raw_bytes[..raw_bytes.len() - 8]).expect("write truncated body");
-        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         // 3. Unknown flags rejected
@@ -1361,7 +1379,6 @@ mod tests {
         oversized_lz4[BINARY_SNAPSHOT_HEADER_LEN..BINARY_SNAPSHOT_HEADER_LEN + 4]
             .copy_from_slice(&huge_len.to_le_bytes());
         std::fs::write(&bin_path, &oversized_lz4).expect("write oversized lz4");
-        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         // 5. Bytecheck corruption inside raw rkyv payload rejected safely
@@ -1371,7 +1388,6 @@ mod tests {
             *b = 0xFF;
         }
         std::fs::write(&bin_path, &raw_bytes).expect("write corrupt rkyv payload");
-        assert!(peek_snapshot_freshness(&dir, "Alice", 1_700_000_001, 10).is_none());
         assert!(load_library_snapshot(&dir, "Alice").is_none());
 
         let _ = std::fs::remove_dir_all(dir);

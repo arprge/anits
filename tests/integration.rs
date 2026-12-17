@@ -288,7 +288,6 @@ async fn binary_rkyv_lz4_cache_lifecycle_and_freshness() {
     huge_lz4[BINARY_SNAPSHOT_HEADER_LEN..BINARY_SNAPSHOT_HEADER_LEN + 4]
         .copy_from_slice(&oversized_len.to_le_bytes());
     std::fs::write(&rkyv_path, &huge_lz4).expect("write oversized lz4");
-    assert!(peek_snapshot_freshness(&dir, username, raw_loaded.saved_at_unix + 1, 10).is_none());
     assert!(load_library_snapshot(&dir, username).is_none());
 
     // 3. Corrupt rkyv archive payload (bytecheck rejection)
@@ -297,7 +296,6 @@ async fn binary_rkyv_lz4_cache_lifecycle_and_freshness() {
         *byte = 0xAA;
     }
     std::fs::write(&rkyv_path, &corrupt_payload).expect("write corrupt payload");
-    assert!(peek_snapshot_freshness(&dir, username, raw_loaded.saved_at_unix + 1, 10).is_none());
     assert!(load_library_snapshot(&dir, username).is_none());
 
     // 4. remove_library_snapshot cleans up .rkyv

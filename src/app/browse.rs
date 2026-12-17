@@ -557,7 +557,6 @@ impl AppState {
             }
             self.status_index[media_type.index()].insert(media_id, status);
             if media_type == self.media_type {
-                self.invalidate_overview();
                 self.rebuild_visible_rows();
             }
         } else {
@@ -632,7 +631,6 @@ impl AppState {
 
         if media_type == self.media_type {
             self.description_scroll = 0;
-            self.invalidate_overview();
             self.rebuild_visible_rows();
             self.select_media_id_if_visible(media_id);
             cmds.extend(self.ensure_covers_commands());

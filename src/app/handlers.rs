@@ -1088,7 +1088,6 @@ impl AppState {
         self.table_selected = 0;
         self.table_offset = 0;
         self.description_scroll = 0;
-        self.invalidate_overview();
         self.recompute_next_airing_refresh(current_unix_secs());
         self.rebuild_visible_rows();
         self.set_brief_toast(format!("Switched to {}", next.label()));
@@ -1123,7 +1122,6 @@ impl AppState {
         self.status_index = [HashMap::new(), HashMap::new()];
         self.visible_rows.clear();
         self.visible_title_highlights.clear();
-        self.invalidate_overview();
         self.active_status = self.app_config.library.default_status;
         self.focus = FocusPane::Table;
         self.sidebar_index = self.active_status.index();
@@ -1176,7 +1174,6 @@ impl AppState {
         self.status_index = [HashMap::new(), HashMap::new()];
         self.visible_rows.clear();
         self.visible_title_highlights.clear();
-        self.invalidate_overview();
         self.table_selected = 0;
         self.table_offset = 0;
         self.description_scroll = 0;

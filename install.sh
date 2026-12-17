@@ -61,7 +61,7 @@ install_prebuilt() {
     tmp_dir="$(mktemp -d)"
     trap 'rm -rf "$tmp_dir"' EXIT
 
-    echo "Downloading prebuilt PGO binary (${tag}, ${target})..."
+    echo "Downloading prebuilt binary (${tag}, ${target})..."
     if ! curl -fsSL "${base_url}/${archive}" -o "${tmp_dir}/${archive}"; then
         return 1
     fi

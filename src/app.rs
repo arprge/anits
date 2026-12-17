@@ -804,7 +804,6 @@ pub struct AppState {
     media_loaded: [bool; 2],
     visible_rows: Vec<(LibraryStatus, usize)>,
     search_engine: FuzzySearchEngine,
-    cached_overview: Option<([usize; 6], LibraryOverview, u64)>,
     pending_reencode_accents: HashMap<MediaId, [u8; 3]>,
     session_epoch: u64,
     next_mutation_seq: u64,
@@ -903,7 +902,6 @@ impl AppState {
             media_loaded: [false, false],
             visible_rows: Vec::new(),
             search_engine: FuzzySearchEngine::new(),
-            cached_overview: None,
             pending_reencode_accents: HashMap::new(),
             session_epoch: 0,
             next_mutation_seq: 0,
@@ -977,24 +975,9 @@ impl AppState {
         &self.visible_rows
     }
 
-    pub fn invalidate_overview(&mut self) {
-        self.cached_overview = None;
-    }
-
     #[must_use]
-    pub fn overview(&mut self, now_unix: u64) -> ([usize; 6], LibraryOverview) {
-        if let Some((counts, overview, cached_at_unix)) = self.cached_overview {
-            let airing_crossed = self
-                .next_airing_refresh_at
-                .is_some_and(|refresh_at| cached_at_unix < refresh_at && now_unix >= refresh_at);
-            if !airing_crossed && (now_unix / 60 == cached_at_unix / 60) {
-                return (counts, overview);
-            }
-        }
-
-        let computed = self.library.compute_overview(now_unix);
-        self.cached_overview = Some((computed.0, computed.1, now_unix));
-        computed
+    pub fn overview(&self, now_unix: u64) -> ([usize; 6], LibraryOverview) {
+        self.library.compute_overview(now_unix)
     }
 
     /// Monotonic epoch used to fence stale async responses across logout/re-auth.
@@ -1150,7 +1133,6 @@ impl AppState {
     }
 
     pub fn rebuild_visible_rows(&mut self) {
-        self.invalidate_overview();
         self.sync_status_index(self.media_type);
         self.visible_rows.clear();
         self.visible_title_highlights.clear();
@@ -1265,7 +1247,6 @@ impl AppState {
                 self.library = LibraryCollection::default();
                 self.visible_rows.clear();
                 self.visible_title_highlights.clear();
-                self.invalidate_overview();
                 self.cover_cache.clear();
                 self.pending_reencodes.clear();
                 self.pending_reencode_accents.clear();
@@ -1346,7 +1327,6 @@ impl AppState {
                 }
                 library.rebuild_search_indexes();
                 self.library = library;
-                self.invalidate_overview();
                 self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
                 self.ensure_covers_commands()
@@ -1427,7 +1407,6 @@ impl AppState {
                 }
 
                 self.library = library;
-                self.invalidate_overview();
                 self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
 
@@ -1664,7 +1643,6 @@ impl AppState {
 
                 let mut cmds = Vec::new();
                 if target_media_type == self.media_type {
-                    self.invalidate_overview();
                     self.recompute_next_airing_refresh(current_unix_secs());
                     self.rebuild_visible_rows();
                     if let Some(prev_id) = prev_selected_id {
@@ -1732,7 +1710,6 @@ impl AppState {
                     self.progress_rollback_base.remove(&media_id);
                     self.recently_added_unloaded.remove(&media_id);
                     if target_media_type == self.media_type {
-                        self.invalidate_overview();
                         self.recompute_next_airing_refresh(current_unix_secs());
                     }
                     self.set_toast("Removed from library.".to_owned(), ToastLevel::Success);
@@ -1766,7 +1743,6 @@ impl AppState {
                     self.active_mutations.remove(&media_id);
                     self.progress_rollback_base.remove(&media_id);
                     self.apply_rollback(media_id, rollback);
-                    self.invalidate_overview();
                     self.rebuild_visible_rows();
                     if let Some(prev_id) = prev_selected_id {
                         self.select_media_id_if_visible(prev_id);
@@ -1866,7 +1842,6 @@ impl AppState {
                 if let Some(refresh_at) = self.next_airing_refresh_at {
                     let now = current_unix_secs();
                     if now >= refresh_at {
-                        self.invalidate_overview();
                         self.recompute_next_airing_refresh(now);
                         if self.sort_field == SortField::Unwatched {
                             let prev_selected_id = self.selected_item().map(|item| item.id);

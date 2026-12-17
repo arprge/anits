@@ -592,7 +592,6 @@ impl AppState {
 
         let media_id = item.id;
         item.entry.progress = next;
-        self.invalidate_overview();
 
         let base_progress = *self
             .progress_rollback_base
@@ -641,7 +640,6 @@ impl AppState {
                 let seq = self.next_mutation_seq();
                 self.active_mutations.insert(media_id, seq);
                 if self.media_type == target_mt {
-                    self.invalidate_overview();
                     self.rebuild_visible_rows();
                 }
                 return vec![AppCommand::DeleteEntry {
@@ -695,7 +693,6 @@ impl AppState {
             let seq = self.next_mutation_seq();
             self.active_mutations.insert(media_id, seq);
             self.description_scroll = 0;
-            self.invalidate_overview();
             self.rebuild_visible_rows();
 
             let mut cmds = vec![AppCommand::DeleteEntry {
@@ -770,7 +767,6 @@ impl AppState {
         let media_id = item.id;
         let previous_score = item.entry.score;
         item.entry.score = next_score;
-        self.invalidate_overview();
 
         let previous_progress = self.progress_rollback_base.remove(&media_id);
         let seq = self.next_mutation_seq();

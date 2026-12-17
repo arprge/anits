@@ -72,9 +72,8 @@ fn bench_render_500(c: &mut Criterion) {
     let mut group = c.benchmark_group("render_500_items");
     group.throughput(Throughput::Elements(1));
 
-    group.bench_function("render_500_before_alloc_overview", |b| {
+    group.bench_function("render_500_with_visible_items_alloc", |b| {
         b.iter(|| {
-            state.invalidate_overview();
             let _visible = black_box(state.visible_items());
             terminal
                 .draw(|frame| anits::ui::render(frame, black_box(&mut state)))
@@ -82,12 +81,7 @@ fn bench_render_500(c: &mut Criterion) {
         });
     });
 
-    // Prime cached overview so steady-state iterations exercise zero-alloc cached rendering.
-    terminal
-        .draw(|frame| anits::ui::render(frame, &mut state))
-        .expect("prime render");
-
-    group.bench_function("render_500_after_zero_alloc_cached", |b| {
+    group.bench_function("render_500_steady_state", |b| {
         b.iter(|| {
             terminal
                 .draw(|frame| anits::ui::render(frame, black_box(&mut state)))

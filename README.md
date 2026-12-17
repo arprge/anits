@@ -24,7 +24,7 @@ TUI client for [AniList](https://anilist.co), written in Rust with `ratatui` and
 
 Cache snapshots use `rkyv` + `lz4_flex` for instant startup while syncing in the background, and frames are wrapped in DEC Mode 2026 synchronized output with a zero-I/O, viewport-only render loop. Adaptive cover accents are computed in OKLCH with contrast checks against whatever theme you're using, while cover art is fetched, decoded, and SIMD-resized (`fast_image_resize`) off-thread into a disk + LRU cache that automatically prunes old entries and replaces updated covers by URL hash
 
-Kitty keyboard protocol support normalizes non-Latin layouts so `hjkl` and shortcuts work with Cyrillic and other scripts, opt-in `OSC 11`/`111` dynamically tints translucent terminal backgrounds to the theme or cover accent, and `OSC 99` handles notifications. Memory allocations run on `mimalloc`, release binaries ship with PGO, fuzzy search runs on `nucleo-matcher`, and edits use optimistic updates backed by a background queue
+Kitty keyboard protocol support normalizes non-Latin layouts so `hjkl` and shortcuts work with Cyrillic and other scripts, opt-in `OSC 11`/`111` dynamically tints translucent terminal backgrounds to the theme or cover accent, and `OSC 99` handles notifications. Memory allocations run on `mimalloc`, fuzzy search runs on `nucleo-matcher`, and edits use optimistic updates backed by a background queue
 
 ## Installation
 

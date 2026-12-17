@@ -272,12 +272,49 @@ pub fn extract_cover_accent(img: &DynamicImage) -> Option<[u8; 3]> {
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AdaptiveAccentCacheEntry {
+    cover_rgb: [u8; 3],
+    background: Color,
+    surface: Color,
+    fallback_accent: Color,
+    adapted: Color,
+}
+
+thread_local! {
+    static LAST_ADAPTIVE_ACCENT: std::cell::Cell<Option<AdaptiveAccentCacheEntry>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Adapts a cover RGB accent to harmonize with `palette` while preserving WCAG contrast
 /// and calm TUI saturation, respecting `NO_COLOR`.
 #[must_use]
 pub fn adaptive_accent(cover_rgb: [u8; 3], palette: ThemePalette) -> Color {
     let no_color = !std::env::var_os("NO_COLOR").unwrap_or_default().is_empty();
-    adaptive_accent_with_options(cover_rgb, palette, true, no_color)
+    if no_color {
+        return palette.accent;
+    }
+
+    if let Some(cached) = LAST_ADAPTIVE_ACCENT.with(std::cell::Cell::get)
+        && cached.cover_rgb == cover_rgb
+        && cached.background == palette.background
+        && cached.surface == palette.surface
+        && cached.fallback_accent == palette.accent
+    {
+        return cached.adapted;
+    }
+
+    let adapted = adaptive_accent_with_options(cover_rgb, palette, true, false);
+    LAST_ADAPTIVE_ACCENT.with(|cell| {
+        cell.set(Some(AdaptiveAccentCacheEntry {
+            cover_rgb,
+            background: palette.background,
+            surface: palette.surface,
+            fallback_accent: palette.accent,
+            adapted,
+        }));
+    });
+    adapted
 }
 
 /// Detects whether `COLORFGBG` hints at a light terminal background (ANSI bg index >= 7).
@@ -915,5 +952,32 @@ mod tests {
         .expect("light terminal cover tint");
         assert!(dark_term[0] > dark_term[2] && dark_term[0] < 90);
         assert!(light_term[0] > 200 && light_term[1] > 200);
+    }
+
+    #[test]
+    fn adaptive_accent_cache_updates_on_cover_and_palette_changes() {
+        let nord = ThemePalette::from_name("nord");
+        let dracula = ThemePalette::from_name("dracula");
+
+        let a1 = adaptive_accent([228, 74, 118], nord);
+        let a2 = adaptive_accent([228, 74, 118], nord);
+        assert_eq!(a1, a2);
+        assert_eq!(
+            a1,
+            adaptive_accent_with_options([228, 74, 118], nord, true, false)
+        );
+
+        let b1 = adaptive_accent([45, 190, 120], nord);
+        assert_eq!(
+            b1,
+            adaptive_accent_with_options([45, 190, 120], nord, true, false)
+        );
+        assert_ne!(a1, b1);
+
+        let c1 = adaptive_accent([45, 190, 120], dracula);
+        assert_eq!(
+            c1,
+            adaptive_accent_with_options([45, 190, 120], dracula, true, false)
+        );
     }
 }
