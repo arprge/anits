@@ -348,10 +348,13 @@ fn deserializes_explicit_null_arrays_in_graphql_payload() {
     }"#;
 
     let envelope: GraphQlEnvelope<FullLibraryData> = serde_json::from_str(fixture).unwrap();
-    assert!(envelope.errors.is_empty());
+    assert_eq!(envelope.errors.len(), 0);
     let lib = build_library_collection(envelope.data.unwrap());
     assert_eq!(lib.count_for(LibraryStatus::Watching), 1);
-    assert!(lib.items_for(LibraryStatus::Watching)[0].genres.is_empty());
+    assert_eq!(
+        lib.items_for(LibraryStatus::Watching)[0].genres,
+        [] as [String; 0]
+    );
 }
 
 #[test]
@@ -465,7 +468,7 @@ impl MockServer {
                             let resp = http_json_response(status, extra_headers, &body);
                             let _ = stream.write_all(resp.as_bytes());
                             let _ = stream.flush();
-                        }
+                        },
                     }
                 }
             }
@@ -610,9 +613,7 @@ async fn multi_chunk_fetch_paces_requests_and_merges_chunks() {
     assert_eq!(lib.total_count(), 2);
     assert!(
         elapsed >= CHUNK_PACE_DELAY,
-        "expected >= {:?} pacing between chunks, got {:?}",
-        CHUNK_PACE_DELAY,
-        elapsed
+        "expected >= {CHUNK_PACE_DELAY:?} pacing between chunks, got {elapsed:?}"
     );
     let _ = server.join();
 }
@@ -910,7 +911,7 @@ async fn search_media_handles_anime_and_manga_and_empty_query() {
         .search_media("   ", MediaType::Anime, None)
         .await
         .unwrap();
-    assert!(empty.is_empty());
+    assert_eq!(empty, []);
 
     let results = client
         .search_media("Berserk", MediaType::Manga, None)
@@ -926,8 +927,8 @@ async fn search_media_handles_anime_and_manga_and_empty_query() {
     assert_eq!(results[0].average_score, Some(94));
     assert_eq!(
         results[0].cover_url.as_deref(),
-        Some("https://example.com/med.jpg"),
-        "search_media should prefer compact medium covers for fast Add modal thumbnails"
+        Some("https://example.com/large.jpg"),
+        "search_media should share large cover URLs with Browse Grid for Details modal"
     );
     let _ = server.join();
 }
@@ -1063,11 +1064,11 @@ async fn fetch_browse_anime_decodes_all_five_sections_in_single_request() {
     assert!(raw_req.contains("\"nextSeason\":\"WINTER\""));
     assert!(raw_req.contains("\"nextYear\":2027"));
 
-    assert_eq!(bundle.trending[0].title, "Trending Anime");
-    assert_eq!(bundle.this_season[0].title, "This Season Anime");
-    assert_eq!(bundle.next_season[0].title, "Next Season Anime");
-    assert_eq!(bundle.popular[0].title, "Popular Anime");
-    assert_eq!(bundle.top_rated[0].title, "Top Rated Anime");
+    assert_eq!(bundle.bundle.trending[0].title, "Trending Anime");
+    assert_eq!(bundle.bundle.this_season[0].title, "This Season Anime");
+    assert_eq!(bundle.bundle.next_season[0].title, "Next Season Anime");
+    assert_eq!(bundle.bundle.popular[0].title, "Popular Anime");
+    assert_eq!(bundle.bundle.top_rated[0].title, "Top Rated Anime");
     let _ = server.join();
 }
 
@@ -1151,12 +1152,94 @@ async fn fetch_browse_manga_decodes_three_sections() {
         .await
         .expect("browse manga succeeds");
 
-    assert_eq!(bundle.trending[0].media_type, MediaType::Manga);
-    assert_eq!(bundle.trending[0].episodes, Some(120));
-    assert!(bundle.this_season.is_empty());
-    assert!(bundle.next_season.is_empty());
-    assert_eq!(bundle.popular[0].title, "One Piece");
-    assert_eq!(bundle.top_rated[0].title, "Berserk");
+    assert_eq!(bundle.bundle.trending[0].media_type, MediaType::Manga);
+    assert_eq!(bundle.bundle.trending[0].episodes, Some(120));
+    assert_eq!(bundle.bundle.this_season, []);
+    assert_eq!(bundle.bundle.next_season, []);
+    assert_eq!(bundle.bundle.popular[0].title, "One Piece");
+    assert_eq!(bundle.bundle.top_rated[0].title, "Berserk");
+    let _ = server.join();
+}
+
+#[tokio::test]
+async fn fetch_browse_page_decodes_items_and_page_info() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use crate::domain::{BrowsePageInfo, BrowseSection};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let (req_tx, req_rx) = std::sync::mpsc::channel::<String>();
+
+    let page_resp = r#"{
+      "data": {
+        "Page": {
+          "pageInfo": {"currentPage": 2, "lastPage": 4, "total": 90, "hasNextPage": true},
+          "media": [{
+            "id": 201,
+            "type": "ANIME",
+            "format": "TV",
+            "season": "FALL",
+            "seasonYear": 2026,
+            "title": { "userPreferred": "Second Page Hit", "english": null, "romaji": null },
+            "siteUrl": null,
+            "episodes": 12,
+            "description": null,
+            "status": "RELEASING",
+            "nextAiringEpisode": null,
+            "averageScore": 81,
+            "popularity": 123,
+            "genres": [],
+            "coverImage": null
+          }]
+        }
+      }
+    }"#;
+
+    let server = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let _ = req_tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let resp = http_json_response("200 OK", "", page_resp);
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let client = AnilistClient::with_endpoint(format!("http://{addr}/graphql")).unwrap();
+    let page = client
+        .fetch_browse_page(
+            MediaType::Anime,
+            BrowseSection::ThisSeason,
+            AnimeSeason::Fall,
+            2026,
+            std::num::NonZeroU32::new(2).unwrap(),
+            None,
+        )
+        .await
+        .expect("browse page succeeds");
+
+    let raw_req = req_rx.recv().unwrap();
+    assert!(raw_req.contains("\"page\":2"), "request: {raw_req}");
+    assert!(raw_req.contains("\"perPage\":25"), "request: {raw_req}");
+    assert!(
+        raw_req.contains("\"season\":\"FALL\""),
+        "request: {raw_req}"
+    );
+    assert!(raw_req.contains("POPULARITY_DESC"), "request: {raw_req}");
+
+    assert_eq!(page.items[0].title, "Second Page Hit");
+    assert_eq!(
+        page.info,
+        BrowsePageInfo {
+            current_page: 2,
+            last_page: Some(4),
+            total: Some(90),
+            has_next_page: true,
+        }
+    );
     let _ = server.join();
 }
 
@@ -1269,6 +1352,51 @@ async fn transport_failure_resets_http_pool_and_recovers_on_subsequent_retry() {
         .fetch_browse_manga(None)
         .await
         .expect("subsequent retry after outage must recover");
-    assert!(bundle.trending.is_empty());
+    assert_eq!(bundle.bundle.trending, []);
     assert_eq!(server.finish().len(), 3);
+}
+
+#[tokio::test]
+async fn fetch_browse_page_omits_unused_season_variables_for_non_seasonal_sections() {
+    let page_body = r#"{
+      "data": {
+        "Page": {
+          "pageInfo": { "currentPage": 2, "lastPage": 200, "total": 5000, "hasNextPage": true },
+          "media": []
+        }
+      }
+    }"#;
+    let server = MockServer::start(vec![MockReply::ok(page_body), MockReply::ok(page_body)]);
+    let client = server.client();
+
+    client
+        .fetch_browse_page(
+            MediaType::Anime,
+            BrowseSection::Trending,
+            AnimeSeason::Spring,
+            2026,
+            NonZeroU32::new(2).unwrap(),
+            None,
+        )
+        .await
+        .expect("trending page fetch");
+
+    client
+        .fetch_browse_page(
+            MediaType::Anime,
+            BrowseSection::ThisSeason,
+            AnimeSeason::Spring,
+            2026,
+            NonZeroU32::new(2).unwrap(),
+            None,
+        )
+        .await
+        .expect("seasonal page fetch");
+
+    let recorded = server.finish();
+    assert_eq!(recorded.len(), 2);
+    assert!(!recorded[0].contains("$season"));
+    assert!(!recorded[0].contains("$seasonYear"));
+    assert!(recorded[1].contains("$season: MediaSeason!"));
+    assert!(recorded[1].contains("$seasonYear: Int!"));
 }

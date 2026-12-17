@@ -1,0 +1,12 @@
+# Clippy configuration. Lint levels live in Cargo.toml [lints.clippy];
+# this file only carries thresholds (see "Strictness" in .agents/AGENTS.md).
+msrv = "1.100"
+
+# Default is 100; too_many_lines is warn-tier in Cargo.toml, so this threshold
+# decides which functions get flagged in editor/CI output.
+too-many-lines-threshold = 100
+
+# Functions with more arguments need an explicit #[allow(..., reason = "...")].
+too-many-arguments-threshold = 7
+
+cognitive-complexity-threshold = 30

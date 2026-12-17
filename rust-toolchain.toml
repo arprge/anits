@@ -1,0 +1,6 @@
+# Pinned toolchain so local, agent, and CI builds use identical rustc/clippy/
+# rustfmt versions. Keep in sync with rust-version (MSRV) in Cargo.toml.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

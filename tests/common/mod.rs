@@ -135,7 +135,10 @@ pub(crate) fn populate_browse(state: &mut AppState, item_count: usize) {
         media_type: MediaType::Anime,
         season: state.seasonals.season,
         year: state.seasonals.year,
-        bundle,
+        fetch: anits::domain::BrowseFetch {
+            bundle,
+            page_infos: anits::domain::BrowsePageInfos::default(),
+        },
         rate_limit: anits::RateLimitInfo::default(),
     });
     assert_eq!(state.seasonals.view_mode, BrowseViewMode::Carousel);

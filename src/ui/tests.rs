@@ -164,7 +164,7 @@ fn library_screen_renders_spotlight_above_table_and_collections_on_right_wide_14
     let palette = ThemePalette::from_name("catppuccin-mocha");
 
     let item1 = make_item(
-        154587,
+        154_587,
         "Frieren: Beyond Journey's End",
         Some("Sousou no Frieren"),
         LibraryStatus::Watching,
@@ -288,7 +288,7 @@ fn library_screen_renders_populated_narrow_60x20() {
     let palette = ThemePalette::from_name("nord");
 
     let item1 = make_item(
-        154587,
+        154_587,
         "Frieren",
         None,
         LibraryStatus::Watching,
@@ -596,7 +596,8 @@ fn modals_status_rating_and_help_render_cleanly() {
     let help_buf = buffer_to_string(terminal.backend());
     assert!(help_buf.contains("Help & Settings"));
     assert!(help_buf.contains("Theme: AniList"));
-    assert!(help_buf.contains("Auto (AniList: default 9.8/10)"));
+    assert!(help_buf.contains("Transparent bg:"));
+    assert!(help_buf.contains("Auto (9.8/10)"));
     assert!(help_buf.contains("Navigation"));
     assert!(help_buf.contains("Search & Sync"));
     assert!(help_buf.contains("Library Actions"));
@@ -715,7 +716,7 @@ fn cover_slot_tracks_loading_missing_sizing_and_ready_states() {
         })
         .unwrap();
     assert_eq!(last_cover, cover_area);
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
     assert!(buffer_to_string(terminal.backend()).contains("Loading..."));
 
     // 2. Failed download placeholder (e.g. offline / network error)
@@ -803,7 +804,7 @@ fn cover_slot_tracks_loading_missing_sizing_and_ready_states() {
             );
         })
         .unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -1206,7 +1207,7 @@ fn unwatched_episodes_render_for_ongoing_only_and_never_clutter_finished_anime()
 fn cover_area_displays_at_55_cols_grows_at_78_cols_and_has_top_margin() {
     let palette = ThemePalette::from_name("anilist");
     let item = make_item(
-        154587,
+        154_587,
         "Frieren",
         None,
         LibraryStatus::Watching,
@@ -1465,7 +1466,7 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
                 &view,
                 &mut offset,
                 &mut LayoutRegions::default(),
-            )
+            );
         })
         .unwrap();
     assert_eq!(offset, 1);
@@ -1480,7 +1481,7 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
                 &view,
                 &mut offset,
                 &mut LayoutRegions::default(),
-            )
+            );
         })
         .unwrap();
     assert_eq!(offset, 12);
@@ -1501,7 +1502,7 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
                 &view,
                 &mut offset,
                 &mut LayoutRegions::default(),
-            )
+            );
         })
         .unwrap();
     assert_eq!(offset, 20);
@@ -1514,7 +1515,7 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
                 &view,
                 &mut offset,
                 &mut LayoutRegions::default(),
-            )
+            );
         })
         .unwrap();
     assert_eq!(offset, 20);
@@ -1529,7 +1530,7 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
                 &view,
                 &mut offset,
                 &mut LayoutRegions::default(),
-            )
+            );
         })
         .unwrap();
     assert_eq!(offset, 5);
@@ -1548,7 +1549,7 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
                 &view,
                 &mut offset,
                 &mut LayoutRegions::default(),
-            )
+            );
         })
         .unwrap();
     assert_eq!(offset, 0);
@@ -1564,7 +1565,7 @@ fn anime_table_viewport_window_handles_scrolling_shrinking_and_tiny_heights() {
             &view,
             &mut offset,
             &mut LayoutRegions::default(),
-        )
+        );
     })
     .unwrap();
     assert_eq!(offset, 0);
@@ -1630,7 +1631,7 @@ fn mouse_interactions_support_click_scroll_modals_compact_tabs_and_ignore_hover(
         state.layout.table_pane.y + 1,
     ));
     assert!(!moved.changed);
-    assert!(moved.commands.is_empty());
+    assert_eq!(moved.commands, []);
 
     // Click a visible table row (row index 2 -> item 2).
     let rows = state.layout.table_rows_area;
@@ -2060,6 +2061,9 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
                 view_mode,
                 season: AnimeSeason::Fall,
                 year: 2026,
+                page: 1,
+                page_info: crate::domain::BrowsePageInfo::default(),
+                page_loading: None,
                 loading: false,
                 error: None,
                 sync_tick: 0,
@@ -2170,6 +2174,9 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             view_mode: BrowseViewMode::List,
             season: AnimeSeason::Fall,
             year: 2026,
+            page: 1,
+            page_info: crate::domain::BrowsePageInfo::default(),
+            page_loading: None,
             loading: false,
             error: None,
             sync_tick: 0,
@@ -2222,6 +2229,9 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
         view_mode: BrowseViewMode::Carousel,
         season: AnimeSeason::Winter,
         year: 2027,
+        page: 1,
+        page_info: crate::domain::BrowsePageInfo::default(),
+        page_loading: None,
         loading: true,
         error: None,
         sync_tick: 1,
@@ -2311,7 +2321,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
 
         if w >= 60 {
             let sbuf = buffer_to_string(search_term.backend());
-            assert!(sbuf.contains("Add to Planning · 2 results"));
+            assert!(sbuf.contains("Search & Add · 2 results"));
             assert!(sbuf.contains("Seasonal Hit One"));
             assert!(sbuf.contains("✓ Planning"));
             assert!(sbuf.contains("2026 TV"));
@@ -2321,7 +2331,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
                 "{w}x{h}: expected 2 cover thumbnails"
             );
             for &(_, thumb) in &modal_covers {
-                assert_eq!((thumb.width, thumb.height), (4, 2));
+                assert_eq!((thumb.width, thumb.height), (6, 4));
             }
             assert!(search_layout.search_add_rows[0].is_some());
             assert!(search_layout.search_add_rows[1].is_some());
@@ -2391,6 +2401,9 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
             view_mode: BrowseViewMode::Carousel,
             season: AnimeSeason::Fall,
             year: 2026,
+            page: 1,
+            page_info: crate::domain::BrowsePageInfo::default(),
+            page_loading: None,
             loading: false,
             error: None,
             sync_tick: 0,
@@ -2503,6 +2516,9 @@ fn browse_carousel_covers_are_centered_large_and_tightly_framed() {
             view_mode: BrowseViewMode::Carousel,
             season: AnimeSeason::Fall,
             year: 2026,
+            page: 1,
+            page_info: crate::domain::BrowsePageInfo::default(),
+            page_loading: None,
             loading: false,
             error: None,
             sync_tick: 0,
@@ -2584,6 +2600,9 @@ fn browse_list_view_renders_spotlight_cover_target_across_viewports() {
             view_mode: BrowseViewMode::List,
             season: AnimeSeason::Fall,
             year: 2026,
+            page: 1,
+            page_info: crate::domain::BrowsePageInfo::default(),
+            page_loading: None,
             loading: false,
             error: None,
             sync_tick: 0,
@@ -2678,6 +2697,9 @@ fn browse_true_grid_renders_centered_covers_and_two_line_titles() {
             view_mode: BrowseViewMode::Grid,
             season: AnimeSeason::Fall,
             year: 2026,
+            page: 1,
+            page_info: crate::domain::BrowsePageInfo::default(),
+            page_loading: None,
             loading: false,
             error: None,
             sync_tick: 0,
@@ -2849,12 +2871,15 @@ fn browse_media_detail_modal_renders_cover_metadata_and_avoids_reencode_ping_pon
             media_type: MediaType::Anime,
             season: state.seasonals.season,
             year: state.seasonals.year,
-            bundle: crate::domain::BrowseBundle {
-                trending: grid_items.clone(),
-                this_season: vec![],
-                next_season: vec![],
-                popular: vec![],
-                top_rated: vec![],
+            fetch: crate::domain::BrowseFetch {
+                bundle: crate::domain::BrowseBundle {
+                    trending: grid_items.clone(),
+                    this_season: vec![],
+                    next_season: vec![],
+                    popular: vec![],
+                    top_rated: vec![],
+                },
+                page_infos: crate::domain::BrowsePageInfos::default(),
             },
             rate_limit: RateLimitInfo::default(),
         });
@@ -2954,6 +2979,9 @@ fn browse_layouts_adapt_across_font_aspect_ratios_and_viewports() {
                     view_mode,
                     season: AnimeSeason::Fall,
                     year: 2026,
+                    page: 1,
+                    page_info: crate::domain::BrowsePageInfo::default(),
+                    page_loading: None,
                     loading: false,
                     error: None,
                     sync_tick: 0,
@@ -3297,6 +3325,9 @@ fn browse_list_table_renders_custom_popularity_and_year_columns() {
         view_mode: BrowseViewMode::List,
         season: AnimeSeason::Winter,
         year: 2024,
+        page: 1,
+        page_info: crate::domain::BrowsePageInfo::default(),
+        page_loading: None,
         loading: false,
         error: None,
         sync_tick: 0,

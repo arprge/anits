@@ -21,7 +21,7 @@ fn synthetic_cover_image(width: u32, height: u32) -> DynamicImage {
 fn bench_extract_cover_accent(c: &mut Criterion) {
     let cover = synthetic_cover_image(460, 650);
     c.bench_function("color/extract_cover_accent_460x650", |b| {
-        b.iter(|| extract_cover_accent(black_box(&cover)))
+        b.iter(|| extract_cover_accent(black_box(&cover)));
     });
 }
 
@@ -44,7 +44,7 @@ fn bench_adaptive_accent(c: &mut Criterion) {
         group.bench_function(name, |b| {
             b.iter(|| {
                 adaptive_accent_with_options(black_box(cover_rgb), black_box(palette), true, false)
-            })
+            });
         });
     }
     group.finish();

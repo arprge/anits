@@ -126,12 +126,15 @@ fn bench_render_browse(c: &mut Criterion) {
         media_type: MediaType::Anime,
         season: state.seasonals.season,
         year: state.seasonals.year,
-        bundle: BrowseBundle {
-            trending: catalog_items.clone(),
-            this_season: catalog_items.clone(),
-            next_season: vec![],
-            popular: catalog_items.clone(),
-            top_rated: catalog_items,
+        fetch: anits::domain::BrowseFetch {
+            bundle: BrowseBundle {
+                trending: catalog_items.clone(),
+                this_season: catalog_items.clone(),
+                next_season: vec![],
+                popular: catalog_items.clone(),
+                top_rated: catalog_items,
+            },
+            page_infos: anits::domain::BrowsePageInfos::default(),
         },
         rate_limit: anits::RateLimitInfo::default(),
     });

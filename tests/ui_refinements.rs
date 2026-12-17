@@ -520,12 +520,20 @@ fn help_modal_clamps_displays_sections_and_handles_settings_clicks() {
     let _ = state.handle_mouse(left_click(accent_row.x + 2, accent_row.y));
     assert_ne!(state.config().adaptive_cover_accent, initial_accent);
 
-    // Clicking Terminal Tint row cycles Off -> Theme -> Cover -> Off, and switches canvas bg to Color::Reset when active.
+    // When transparent background is off, Terminal Tint row is hidden.
+    assert_eq!(state.layout.help_tint_row, Rect::default());
+
+    // Turn Transparent bg On, then clicking Terminal Tint row cycles Off -> Theme -> Cover -> Off.
+    let transparent_row = state.layout.help_transparent_row;
+    assert!(transparent_row.width > 0 && transparent_row.height == 1);
+    let _ = state.handle_mouse(left_click(transparent_row.x + 2, transparent_row.y));
+    let _ = render_at(&mut state, 110, 34);
+
     let tint_row = state.layout.help_tint_row;
     assert!(tint_row.width > 0 && tint_row.height == 1);
     assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
     let off_buf = render_at(&mut state, 110, 34);
-    assert_eq!(off_buf[(0, 0)].bg, state.palette.background);
+    assert_eq!(off_buf[(0, 0)].bg, Color::Reset);
 
     let _ = state.handle_mouse(left_click(tint_row.x + 2, tint_row.y));
     assert_eq!(state.config().terminal_tint, TerminalTintMode::Theme);
@@ -537,4 +545,11 @@ fn help_modal_clamps_displays_sections_and_handles_settings_clicks() {
 
     let _ = state.handle_mouse(left_click(tint_row.x + 2, tint_row.y));
     assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
+
+    // Turning Transparent bg back Off hides Terminal Tint row and restores opaque bg.
+    let transparent_row = state.layout.help_transparent_row;
+    let _ = state.handle_mouse(left_click(transparent_row.x + 2, transparent_row.y));
+    let opaque_buf = render_at(&mut state, 110, 34);
+    assert_eq!(opaque_buf[(0, 0)].bg, state.palette.background);
+    assert_eq!(state.layout.help_tint_row, Rect::default());
 }

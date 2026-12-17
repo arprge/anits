@@ -106,11 +106,11 @@ fn list_switching_keys_1_to_6_and_sidebar_logout() {
     let cmds = state.handle_key(key(KeyCode::Enter));
     assert!(matches!(state.screen, Screen::Auth(_)));
     assert!(state.username.is_none());
-    assert!(state.library.is_empty());
+    assert_eq!(state.library.total_count(), 0);
     assert_eq!(state.visible_len(), 0);
     if let Screen::Auth(auth) = &state.screen {
         assert_eq!(auth.client_id, "cid-999");
-        assert!(auth.token.is_empty());
+        assert_eq!(auth.token, "");
     } else {
         panic!("expected Auth screen after logout");
     }
@@ -148,7 +148,7 @@ fn local_filter_searches_current_and_all_lists_including_alt_title() {
     // Clear and search "meshi" (Planning alt_title) in CurrentList -> 0 hits, then Ctrl+A -> 1 hit.
     state.handle_key(key(KeyCode::Esc));
     assert!(!state.filter_active);
-    assert!(state.filter_query.is_empty());
+    assert_eq!(state.filter_query, "");
     assert_eq!(state.visible_len(), 2);
 
     state.handle_key(key(KeyCode::Char('/')));
@@ -168,7 +168,7 @@ fn local_filter_searches_current_and_all_lists_including_alt_title() {
 
     // Esc outside typing clears non-empty filter.
     state.handle_key(key(KeyCode::Esc));
-    assert!(state.filter_query.is_empty());
+    assert_eq!(state.filter_query, "");
     assert_eq!(state.visible_len(), 4);
 }
 
@@ -194,7 +194,7 @@ fn optimistic_progress_clamps_preserves_rollback_and_recovers_on_failure() {
         ] => {
             assert_eq!(*id, media_id(2));
             rollback.clone()
-        }
+        },
         other => panic!("unexpected commands: {other:?}"),
     };
     // Rapid burst preserves original pre-burst progress (4) for rollback.
@@ -245,11 +245,11 @@ fn optimistic_progress_clamps_preserves_rollback_and_recovers_on_failure() {
 
     // Clamp upper bound on Steins;Gate (24 / 24) and lower bound at 0 on Planning (0 / 24).
     state.handle_key(key(KeyCode::Char('3')));
-    assert!(state.handle_key(key(KeyCode::Char('+'))).is_empty());
+    assert_eq!(state.handle_key(key(KeyCode::Char('+'))), []);
     assert_eq!(state.selected_item().unwrap().entry.progress, 24);
 
     state.handle_key(key(KeyCode::Char('2')));
-    assert!(state.handle_key(key(KeyCode::Char('-'))).is_empty());
+    assert_eq!(state.handle_key(key(KeyCode::Char('-'))), []);
     assert_eq!(state.selected_item().unwrap().entry.progress, 0);
 }
 
@@ -345,7 +345,7 @@ fn remove_from_library_optimistic_delete_and_rollback_restoration() {
             assert_eq!(*id, media_id(2));
             assert_eq!(*eid, entry_id(1002));
             rollback.clone()
-        }
+        },
         other => panic!("expected DeleteEntry, got {other:?}"),
     };
 
@@ -413,7 +413,7 @@ fn rating_picker_sets_and_clears_decimal_point3_and_point5_with_rollback() {
             assert_eq!(*id, media_id(1));
             assert_eq!(raw.get(), 87);
             rollback.clone()
-        }
+        },
         other => panic!("expected SaveScore(87), got {other:?}"),
     };
 
@@ -585,9 +585,9 @@ fn auth_screen_validation_field_cycling_and_submission() {
     // Ctrl+U clears Client ID; Ctrl+O with empty Client ID shows inline error.
     state.handle_key(ctrl('u'));
     let cmds = state.handle_key(ctrl('o'));
-    assert!(cmds.is_empty());
+    assert_eq!(cmds, []);
     if let Screen::Auth(auth) = &state.screen {
-        assert!(auth.client_id.is_empty());
+        assert_eq!(auth.client_id, "");
         assert!(auth.error.is_some());
     }
 
@@ -604,7 +604,7 @@ fn auth_screen_validation_field_cycling_and_submission() {
     state.handle_key(ctrl('u'));
     for ch in "123q".chars() {
         let cmds = state.handle_key(key(KeyCode::Char(ch)));
-        assert!(cmds.is_empty());
+        assert_eq!(cmds, []);
     }
     state.handle_key(key(KeyCode::Backspace));
     if let Screen::Auth(auth) = &state.screen {
@@ -641,7 +641,7 @@ fn auth_screen_validation_field_cycling_and_submission() {
     // Try Submit with blank token -> error.
     state.handle_key(key(KeyCode::Enter)); // Submit (token blank)
     let bad_submit = state.handle_key(key(KeyCode::Enter));
-    assert!(bad_submit.is_empty());
+    assert_eq!(bad_submit, []);
     if let Screen::Auth(auth) = &state.screen {
         assert!(!auth.submitting);
         assert!(auth.error.is_some());
@@ -761,7 +761,7 @@ fn auth_submit_extracts_token_from_callback_url_and_explains_grant_errors() {
     auth.submitting = false;
     auth.token = "https://anilist.co/api/v2/oauth/pin".to_owned();
     let cmds = submit_auth_form(&mut auth);
-    assert!(cmds.is_empty());
+    assert_eq!(cmds, []);
     assert!(
         auth.error
             .as_deref()
@@ -771,7 +771,7 @@ fn auth_submit_extracts_token_from_callback_url_and_explains_grant_errors() {
     auth.submitting = false;
     auth.token = "https://anilist.co/api/v2/oauth/pin#error=unsupported_grant_type".to_owned();
     let cmds = submit_auth_form(&mut auth);
-    assert!(cmds.is_empty());
+    assert_eq!(cmds, []);
     assert!(!auth.submitting);
     assert!(
         auth.error
@@ -800,7 +800,7 @@ fn focus_cycling_help_modal_description_scroll_refresh_and_view_url() {
 
     state.handle_key(key(KeyCode::Char('?')));
     assert_eq!(state.modal, ActiveModal::Help);
-    assert!(state.handle_key(key(KeyCode::Char('+'))).is_empty());
+    assert_eq!(state.handle_key(key(KeyCode::Char('+'))), []);
     state.handle_key(key(KeyCode::Char('?')));
     assert_eq!(state.modal, ActiveModal::None);
 
@@ -827,11 +827,11 @@ fn focus_cycling_help_modal_description_scroll_refresh_and_view_url() {
 
     state.handle_key(key(KeyCode::Char('j')));
     let missing_cmds = state.handle_key(key(KeyCode::Char('o')));
-    assert!(missing_cmds.is_empty());
+    assert_eq!(missing_cmds, []);
     assert_eq!(state.active_toast().unwrap().level, ToastLevel::Warning);
 
     let missing_copy_cmds = state.handle_key(key(KeyCode::Char('y')));
-    assert!(missing_copy_cmds.is_empty());
+    assert_eq!(missing_copy_cmds, []);
     assert_eq!(state.active_toast().unwrap().level, ToastLevel::Warning);
 
     let refresh_cmds = state.handle_key(key(KeyCode::Char('R')));
@@ -843,7 +843,7 @@ fn focus_cycling_help_modal_description_scroll_refresh_and_view_url() {
 
     let dup_refresh_cmds = state.handle_key(key(KeyCode::Char('R')));
     assert!(state.syncing);
-    assert!(dup_refresh_cmds.is_empty());
+    assert_eq!(dup_refresh_cmds, []);
 
     let old_epoch = state.session_epoch();
     let auth_cmds = state.apply_event(AppEvent::LibraryLoadFailed {
@@ -854,7 +854,7 @@ fn focus_cycling_help_modal_description_scroll_refresh_and_view_url() {
         rate_limit: RateLimitInfo::default(),
     });
     assert!(!state.syncing);
-    assert!(state.library.is_empty());
+    assert_eq!(state.library.total_count(), 0);
     assert_eq!(state.visible_len(), 0);
     assert!(matches!(
         state.screen,
@@ -902,7 +902,7 @@ fn stale_session_events_are_dropped_after_logout_or_reauth() {
         is_auth_error: true,
         rate_limit: RateLimitInfo::default(),
     });
-    assert!(stale_err.is_empty());
+    assert_eq!(stale_err, []);
     assert!(matches!(
         &state.screen,
         Screen::Auth(auth) if auth.token == "x" && auth.error.is_none()
@@ -914,8 +914,8 @@ fn stale_session_events_are_dropped_after_logout_or_reauth() {
         library: sample_library(),
         rate_limit: RateLimitInfo::default(),
     });
-    assert!(stale_load.is_empty());
-    assert!(state.library.is_empty());
+    assert_eq!(stale_load, []);
+    assert_eq!(state.library.total_count(), 0);
 
     state.apply_event(AppEvent::AuthSucceeded {
         client_id: "cid-new".to_owned(),
@@ -925,36 +925,34 @@ fn stale_session_events_are_dropped_after_logout_or_reauth() {
     });
     let new_epoch = state.session_epoch();
     assert_ne!(new_epoch, auth_epoch);
-    assert!(state.library.is_empty());
+    assert_eq!(state.library.total_count(), 0);
 
-    assert!(
-        state
-            .apply_event(AppEvent::SnapshotLoaded {
-                epoch: old_epoch,
-                media_type: MediaType::Anime,
-                library: sample_library(),
-            })
-            .is_empty()
+    assert_eq!(
+        state.apply_event(AppEvent::SnapshotLoaded {
+            epoch: old_epoch,
+            media_type: MediaType::Anime,
+            library: sample_library(),
+        }),
+        []
     );
-    assert!(state.library.is_empty());
+    assert_eq!(state.library.total_count(), 0);
 
-    assert!(
-        state
-            .apply_event(AppEvent::EntrySaved {
-                epoch: old_epoch,
-                media_id: media_id(1),
-                entry: LibraryEntry {
-                    id: Some(entry_id(1001)),
-                    status: LibraryStatus::Completed,
-                    progress: 28,
-                    score: None,
-                },
-                rollback: old_rollback,
-                rate_limit: RateLimitInfo::default(),
-            })
-            .is_empty()
+    assert_eq!(
+        state.apply_event(AppEvent::EntrySaved {
+            epoch: old_epoch,
+            media_id: media_id(1),
+            entry: LibraryEntry {
+                id: Some(entry_id(1001)),
+                status: LibraryStatus::Completed,
+                progress: 28,
+                score: None,
+            },
+            rollback: old_rollback,
+            rate_limit: RateLimitInfo::default(),
+        }),
+        []
     );
-    assert!(state.library.is_empty());
+    assert_eq!(state.library.total_count(), 0);
 
     let snap_cmds = state.apply_event(AppEvent::SnapshotLoaded {
         epoch: new_epoch,
@@ -962,7 +960,7 @@ fn stale_session_events_are_dropped_after_logout_or_reauth() {
         library: sample_library(),
     });
     assert_eq!(state.visible_len(), 2);
-    assert!(!snap_cmds.is_empty());
+    assert_ne!(snap_cmds, []);
 }
 
 #[test]
@@ -1163,7 +1161,7 @@ fn pop_next_persist_op_coalesces_snapshots_and_respects_remove_barrier() {
             assert_eq!(media_type, MediaType::Anime);
             assert_eq!(library, lib_b);
             assert!(prune_covers);
-        }
+        },
         _ => panic!("expected coalesced SaveSnapshot"),
     }
     assert!(pop_next_persist_op(&mut queue).is_none());
@@ -1303,7 +1301,7 @@ fn bracketed_paste_populates_auth_token_and_filter_in_single_event() {
         "  https://anilist.co/api/v2/oauth/pin#access_token=\r\ntok-abc-123&token_type=Bearer  \n";
     let outcome = auth_state.handle_paste(pasted_url);
     assert!(outcome.changed);
-    assert!(outcome.commands.is_empty());
+    assert_eq!(outcome.commands, []);
     if let Screen::Auth(ref auth) = auth_state.screen {
         assert_eq!(
             auth.token,
@@ -1380,7 +1378,7 @@ fn bracketed_paste_populates_auth_token_and_filter_in_single_event() {
     assert_eq!(lib_state.description_scroll, 0);
     assert_eq!(lib_state.visible_len(), 1);
     assert_eq!(lib_state.selected_item().map(|i| i.id), Some(media_id(1)));
-    assert!(!lib_outcome.commands.is_empty());
+    assert_ne!(lib_outcome.commands, []);
 }
 
 #[test]
@@ -1420,29 +1418,29 @@ fn fuzzy_search_ranks_breaks_ties_and_clears_highlights_on_reset() {
     );
 
     let mut state = authenticated_state(LibraryCollection::from_lists(lists));
-    assert!(state.visible_title_highlights.is_empty());
+    assert_eq!(state.visible_title_highlights.len(), 0);
 
     // Fuzzy query matches Frieren via subsequence "frrn".
     state.filter_query = "frrn".to_owned();
     state.rebuild_visible_rows();
     assert_eq!(state.visible_rows().len(), 1);
     assert_eq!(state.visible_title_highlights.len(), 1);
-    assert!(!state.visible_title_highlights[0].is_empty());
+    assert_ne!(state.visible_title_highlights[0], [] as [u32; 0]);
     assert_eq!(state.selected_item().map(|i| i.id), Some(media_id(1)));
 
     // Clearing filter query clears visible_title_highlights.
     state.filter_query.clear();
     state.rebuild_visible_rows();
     assert_eq!(state.visible_rows().len(), 3);
-    assert!(state.visible_title_highlights.is_empty());
+    assert_eq!(state.visible_title_highlights.len(), 0);
 
     // Populating highlights again then logging out clears visible_title_highlights.
     state.filter_query = "bocchi".to_owned();
     state.rebuild_visible_rows();
     assert_eq!(state.visible_title_highlights.len(), 1);
     let _ = state.perform_logout();
-    assert!(state.visible_rows().is_empty());
-    assert!(state.visible_title_highlights.is_empty());
+    assert_eq!(state.visible_rows(), []);
+    assert_eq!(state.visible_title_highlights.len(), 0);
 
     // AuthSucceeded after re-auth also keeps highlights empty.
     let _ = state.apply_event(AppEvent::AuthSucceeded {
@@ -1451,7 +1449,7 @@ fn fuzzy_search_ranks_breaks_ties_and_clears_highlights_on_reset() {
         username: "nkaet".to_owned(),
         rate_limit: RateLimitInfo::default(),
     });
-    assert!(state.visible_title_highlights.is_empty());
+    assert_eq!(state.visible_title_highlights.len(), 0);
 }
 
 #[test]
@@ -1713,7 +1711,7 @@ fn notes_editor_saves_pastes_clears_and_rolls_back_on_failure() {
             assert_eq!(*id, media_id(1));
             assert_eq!(notes.as_deref(), Some("Watch ep 10\nagain"));
             rollback.clone()
-        }
+        },
         other => panic!("expected SaveNotes, got {other:?}"),
     };
 
@@ -1754,7 +1752,7 @@ fn open_loaded_browse_state() -> (AppState, u64, Vec<AppCommand>) {
             assert_eq!(*year, state.seasonals.year);
             assert!(!*force);
             *request_seq
-        }
+        },
         other => panic!("expected FetchBrowse, got {other:?}"),
     };
 
@@ -1771,12 +1769,15 @@ fn open_loaded_browse_state() -> (AppState, u64, Vec<AppCommand>) {
         media_type: MediaType::Anime,
         season: cur_season,
         year: cur_year,
-        bundle: BrowseBundle {
-            trending: vec![trending1],
-            this_season: vec![item1, item2],
-            next_season: vec![],
-            popular: vec![popular1],
-            top_rated: vec![],
+        fetch: BrowseFetch {
+            bundle: BrowseBundle {
+                trending: vec![trending1],
+                this_season: vec![item1, item2],
+                next_season: vec![],
+                popular: vec![popular1],
+                top_rated: vec![],
+            },
+            page_infos: crate::domain::BrowsePageInfos::default(),
         },
         rate_limit: RateLimitInfo::default(),
     });
@@ -1799,7 +1800,7 @@ fn browse_open_section_switching_caching_and_season_stepping() {
     assert_eq!(state.seasonals.section, BrowseSection::Popular);
     assert!(pop_cmds.iter().all(|c| !matches!(
         c,
-        AppCommand::FetchBrowse { .. } | AppCommand::FetchSeasonals { .. }
+        AppCommand::FetchBrowse { .. } | AppCommand::FetchBrowsePage { .. }
     )));
     assert_eq!(state.selected_seasonal_item().unwrap().id, media_id(803));
 
@@ -1807,23 +1808,23 @@ fn browse_open_section_switching_caching_and_season_stepping() {
     assert_eq!(state.seasonals.section, BrowseSection::ThisSeason);
     assert!(season_cmds.iter().all(|c| !matches!(
         c,
-        AppCommand::FetchBrowse { .. } | AppCommand::FetchSeasonals { .. }
+        AppCommand::FetchBrowse { .. } | AppCommand::FetchBrowsePage { .. }
     )));
     assert_eq!(state.seasonals.visible_indices, vec![0, 1]);
 
     // First ']' hits next_season pre-populated by BrowseLoaded with zero API calls;
-    // second ']' steps beyond next_season and emits FetchSeasonals; stepping back hits cache.
+    // second ']' steps beyond next_season and emits FetchBrowsePage; stepping back hits cache.
     let cached_next_cmds = state.handle_key(key(KeyCode::Char(']')));
     assert!(!state.seasonals.loading);
     assert!(
         cached_next_cmds
             .iter()
-            .all(|c| !matches!(c, AppCommand::FetchSeasonals { .. }))
+            .all(|c| !matches!(c, AppCommand::FetchBrowsePage { .. }))
     );
     let next_cmds = state.handle_key(key(KeyCode::Char(']')));
     assert!(matches!(
         next_cmds.as_slice(),
-        [AppCommand::FetchSeasonals { .. }]
+        [AppCommand::FetchBrowsePage { .. }]
     ));
     let _ = state.handle_key(key(KeyCode::Char('[')));
     let back_cmds = state.handle_key(key(KeyCode::Char('[')));
@@ -1831,12 +1832,148 @@ fn browse_open_section_switching_caching_and_season_stepping() {
     assert!(
         back_cmds
             .iter()
-            .all(|c| !matches!(c, AppCommand::FetchSeasonals { .. }))
+            .all(|c| !matches!(c, AppCommand::FetchBrowsePage { .. }))
     );
 
     // Esc with empty filter returns to Library.
     state.handle_key(key(KeyCode::Esc));
     assert_eq!(state.page, AppPage::Library);
+}
+
+#[test]
+fn browse_page_switch_fetches_caches_and_resets_selection() {
+    use crate::domain::{BrowsePage, BrowsePageInfo};
+
+    let (mut state, epoch, _) = open_loaded_browse_state();
+    state.seasonals.page_info = BrowsePageInfo {
+        current_page: 1,
+        last_page: Some(2),
+        total: Some(2),
+        has_next_page: true,
+    };
+    if let Some(cached) = state
+        .seasonals
+        .page_cache
+        .get_mut(&state.seasonals.page_key(1))
+    {
+        cached.info = state.seasonals.page_info;
+    }
+
+    let cmds = state.handle_key(key(KeyCode::Char('>')));
+    let req_seq = match cmds.as_slice() {
+        [
+            AppCommand::FetchBrowsePage {
+                media_type,
+                section,
+                page,
+                request_seq,
+                ..
+            },
+        ] => {
+            assert_eq!(*media_type, MediaType::Anime);
+            assert_eq!(*section, BrowseSection::Trending);
+            assert_eq!(*page, 2);
+            *request_seq
+        },
+        other => panic!("expected FetchBrowsePage, got {other:?}"),
+    };
+    assert_eq!(state.seasonals.page_loading, Some(2));
+    assert_eq!(state.seasonals.page, 1);
+
+    let page2_item = sample_catalog_media(804, "Page Two Hit", MediaType::Anime);
+    let loaded_page = BrowsePage {
+        items: vec![page2_item],
+        info: BrowsePageInfo {
+            current_page: 2,
+            last_page: Some(2),
+            total: Some(2),
+            has_next_page: false,
+        },
+    };
+    let season = state.seasonals.season;
+    let year = state.seasonals.year;
+
+    // A stale response is cached but must not switch the visible page.
+    let stale_cmds = state.apply_event(AppEvent::BrowsePageLoaded {
+        epoch,
+        request_seq: req_seq + 99,
+        media_type: MediaType::Anime,
+        section: BrowseSection::Trending,
+        season,
+        year,
+        page: loaded_page.clone(),
+        rate_limit: RateLimitInfo::default(),
+    });
+    assert_eq!(stale_cmds, []);
+    assert_eq!(state.seasonals.page, 1);
+
+    let _ = state.apply_event(AppEvent::BrowsePageLoaded {
+        epoch,
+        request_seq: req_seq,
+        media_type: MediaType::Anime,
+        section: BrowseSection::Trending,
+        season,
+        year,
+        page: loaded_page,
+        rate_limit: RateLimitInfo::default(),
+    });
+    assert_eq!(state.seasonals.page, 2);
+    assert_eq!(state.seasonals.page_loading, None);
+    assert_eq!(state.selected_seasonal_item().unwrap().id, media_id(804));
+
+    // No next page at the end; prev/next now serve from the page cache.
+    assert_eq!(state.handle_key(key(KeyCode::Char('>'))), []);
+    let prev_cmds = state.handle_key(key(KeyCode::Char('<')));
+    assert!(
+        prev_cmds
+            .iter()
+            .all(|c| !matches!(c, AppCommand::FetchBrowsePage { .. }))
+    );
+    assert_eq!(state.seasonals.page, 1);
+    assert_eq!(state.selected_seasonal_item().unwrap().id, media_id(800));
+
+    let next_cmds = state.handle_key(key(KeyCode::Char('>')));
+    assert!(
+        next_cmds
+            .iter()
+            .all(|c| !matches!(c, AppCommand::FetchBrowsePage { .. }))
+    );
+    assert_eq!(state.seasonals.page, 2);
+
+    // Prev at the first page is a no-op (after returning to page 1).
+    let _ = state.handle_key(key(KeyCode::Char('<')));
+    assert_eq!(state.seasonals.page, 1);
+    assert_eq!(state.handle_key(key(KeyCode::Char('<'))), []);
+}
+
+#[test]
+fn browse_page_failure_keeps_current_page() {
+    use crate::domain::BrowsePageInfo;
+
+    let (mut state, epoch, _) = open_loaded_browse_state();
+    state.seasonals.page_info = BrowsePageInfo {
+        current_page: 1,
+        last_page: Some(2),
+        total: Some(2),
+        has_next_page: true,
+    };
+    let cmds = state.handle_key(key(KeyCode::Char('>')));
+    let req_seq = match cmds.as_slice() {
+        [AppCommand::FetchBrowsePage { request_seq, .. }] => *request_seq,
+        other => panic!("expected FetchBrowsePage, got {other:?}"),
+    };
+
+    let _ = state.apply_event(AppEvent::SeasonalsLoadFailed {
+        epoch,
+        request_seq: req_seq,
+        error: "boom".to_owned(),
+        is_auth_error: false,
+        rate_limit: RateLimitInfo::default(),
+    });
+    assert_eq!(state.seasonals.page, 1);
+    assert_eq!(state.seasonals.page_loading, None);
+    assert_eq!(state.seasonals.error.as_deref(), Some("boom"));
+    assert_eq!(state.selected_seasonal_item().unwrap().id, media_id(800));
 }
 
 #[test]
@@ -1909,13 +2046,13 @@ fn browse_quick_add_status_picker_and_rollback() {
             assert_eq!(*id, media_id(801));
             assert_eq!(*status, LibraryStatus::Planning);
             rollback.clone()
-        }
+        },
         other => panic!("expected AddEntry, got {other:?}"),
     };
 
     // Pressing 'p' again warns without duplicating mutation.
     let dup_cmds = state.handle_key(key(KeyCode::Char('p')));
-    assert!(dup_cmds.is_empty());
+    assert_eq!(dup_cmds, []);
     assert!(
         state
             .active_toast()
@@ -1992,17 +2129,20 @@ fn browse_manga_mode_sort_discover_and_refresh() {
         media_type: MediaType::Manga,
         season: cur_season,
         year: cur_year,
-        bundle: BrowseBundle {
-            trending: vec![manga1],
-            this_season: vec![],
-            next_season: vec![],
-            popular: vec![],
-            top_rated: vec![],
+        fetch: BrowseFetch {
+            bundle: BrowseBundle {
+                trending: vec![manga1],
+                this_season: vec![],
+                next_season: vec![],
+                popular: vec![],
+                top_rated: vec![],
+            },
+            page_infos: crate::domain::BrowsePageInfos::default(),
         },
         rate_limit: RateLimitInfo::default(),
     });
     // Pressing '4' in Manga mode does nothing since Manga has only 3 sections.
-    assert!(state.handle_key(key(KeyCode::Char('4'))).is_empty());
+    assert_eq!(state.handle_key(key(KeyCode::Char('4'))), []);
     assert_eq!(state.seasonals.section, BrowseSection::Trending);
 
     // Quick-add 'p' adds manga to Manga Planning (not Anime), even when Anime library was open before.
@@ -2039,23 +2179,26 @@ fn browse_manga_mode_sort_discover_and_refresh() {
         media_type: MediaType::Manga,
         season: cur_season,
         year: cur_year,
-        bundle: BrowseBundle {
-            trending: vec![
-                CatalogMedia {
-                    average_score: Some(72),
-                    popularity: Some(10_000),
-                    ..sample_catalog_media(905, "Zulu Manga", MediaType::Manga)
-                },
-                CatalogMedia {
-                    average_score: Some(95),
-                    popularity: Some(50_000),
-                    ..sample_catalog_media(906, "Alpha Manga", MediaType::Manga)
-                },
-            ],
-            this_season: vec![],
-            next_season: vec![],
-            popular: vec![],
-            top_rated: vec![],
+        fetch: BrowseFetch {
+            bundle: BrowseBundle {
+                trending: vec![
+                    CatalogMedia {
+                        average_score: Some(72),
+                        popularity: Some(10_000),
+                        ..sample_catalog_media(905, "Zulu Manga", MediaType::Manga)
+                    },
+                    CatalogMedia {
+                        average_score: Some(95),
+                        popularity: Some(50_000),
+                        ..sample_catalog_media(906, "Alpha Manga", MediaType::Manga)
+                    },
+                ],
+                this_season: vec![],
+                next_season: vec![],
+                popular: vec![],
+                top_rated: vec![],
+            },
+            page_infos: crate::domain::BrowsePageInfos::default(),
         },
         rate_limit: RateLimitInfo::default(),
     });
@@ -2097,7 +2240,8 @@ fn search_add_modal_searches_adds_to_planning_guards_duplicates_and_respects_unl
     let paste = state.handle_paste("Frie");
     assert!(paste.changed);
     assert_eq!(state.search_add.query, "Frie");
-    state.search_add.debounce_deadline = Some(Instant::now() - Duration::from_secs(1));
+    state.search_add.debounce_deadline =
+        Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
     let tick_cmds = state.apply_event(AppEvent::Tick);
     let seq1 = match tick_cmds.as_slice() {
         [
@@ -2110,7 +2254,7 @@ fn search_add_modal_searches_adds_to_planning_guards_duplicates_and_respects_unl
             assert_eq!(query, "Frie");
             assert_eq!(*media_type, MediaType::Anime);
             *request_seq
-        }
+        },
         other => panic!("expected debounced SearchMedia, got {other:?}"),
     };
 
@@ -2123,7 +2267,7 @@ fn search_add_modal_searches_adds_to_planning_guards_duplicates_and_respects_unl
         results: vec![sample_catalog_media(999, "Stale Show", MediaType::Anime)],
         rate_limit: RateLimitInfo::default(),
     });
-    assert!(state.search_add.results.is_empty());
+    assert_eq!(state.search_add.results, []);
 
     // Matching response populates results: index 0 is already in Watching (id=1), index 1 is new (id=901).
     let existing_in_lib = sample_catalog_media(1, "Frieren", MediaType::Anime);
@@ -2138,21 +2282,26 @@ fn search_add_modal_searches_adds_to_planning_guards_duplicates_and_respects_unl
     });
     assert_eq!(state.search_add.results.len(), 2);
 
-    // Pressing Enter on already-in-library item does not overwrite or emit AddEntry.
-    let existing_cmds = state.handle_key(key(KeyCode::Enter));
-    assert!(existing_cmds.is_empty());
-    assert!(
-        state
-            .active_toast()
-            .unwrap()
-            .message
-            .contains("already in Watching")
+    // Pressing Enter opens MediaDetail for the selected result; Esc returns to SearchAdd.
+    let detail_cmds = state.handle_key(key(KeyCode::Enter));
+    assert_eq!(detail_cmds, []);
+    assert_eq!(state.modal, ActiveModal::MediaDetail { scroll: 0 });
+    assert_eq!(
+        state.selected_detail_media().map(|m| m.id),
+        Some(media_id(1))
     );
-
-    // Move down to new item and press Enter -> adds to Planning and keeps modal open.
-    state.handle_key(key(KeyCode::Down));
-    let add_anime_cmds = state.handle_key(key(KeyCode::Enter));
+    state.handle_key(key(KeyCode::Esc));
     assert_eq!(state.modal, ActiveModal::SearchAdd);
+
+    // Move down to new item, press Enter -> MediaDetail, then 'a' -> StatusPicker,
+    // and Enter confirms adding to Planning.
+    state.handle_key(key(KeyCode::Down));
+    state.handle_key(key(KeyCode::Enter));
+    assert_eq!(state.modal, ActiveModal::MediaDetail { scroll: 0 });
+    state.handle_key(key(KeyCode::Char('a')));
+    assert!(matches!(state.modal, ActiveModal::StatusPicker { .. }));
+    let add_anime_cmds = state.handle_key(key(KeyCode::Enter));
+    assert_eq!(state.modal, ActiveModal::None);
     assert_eq!(
         state.library_status_for(MediaType::Anime, media_id(901)),
         Some(LibraryStatus::Planning)
@@ -2168,8 +2317,11 @@ fn search_add_modal_searches_adds_to_planning_guards_duplicates_and_respects_unl
         ] if *id == media_id(901)
     ));
 
-    // Tab switches SearchAdd to Manga and triggers search; adding a Manga when Manga is
-    // unloaded must NOT save a partial Manga snapshot on EntrySaved!
+    // Re-open SearchAdd, enter a query; Tab switches SearchAdd to Manga and triggers search;
+    // adding a Manga when Manga is unloaded must NOT save a partial Manga snapshot on EntrySaved!
+    state.handle_key(key(KeyCode::Char('A')));
+    assert_eq!(state.modal, ActiveModal::SearchAdd);
+    state.handle_paste("Frie");
     let tab_cmds = state.handle_key(key(KeyCode::Tab));
     assert_eq!(state.search_add.media_type, MediaType::Manga);
     let seq2 = match tab_cmds.as_slice() {
@@ -2191,7 +2343,9 @@ fn search_add_modal_searches_adds_to_planning_guards_duplicates_and_respects_unl
         results: vec![new_manga],
         rate_limit: RateLimitInfo::default(),
     });
-    let add_manga_cmds = state.handle_key(key(KeyCode::Enter));
+    state.handle_key(key(KeyCode::Enter));
+    assert_eq!(state.modal, ActiveModal::MediaDetail { scroll: 0 });
+    let add_manga_cmds = state.handle_key(key(KeyCode::Char('p')));
     let manga_rollback = match add_manga_cmds.as_slice() {
         [
             AppCommand::AddEntry {
@@ -2202,7 +2356,7 @@ fn search_add_modal_searches_adds_to_planning_guards_duplicates_and_respects_unl
         ] => {
             assert_eq!(*id, media_id(40001));
             rollback.clone()
-        }
+        },
         other => panic!("expected Manga AddEntry, got {other:?}"),
     };
     assert_eq!(
@@ -2233,7 +2387,11 @@ fn search_add_modal_searches_adds_to_planning_guards_duplicates_and_respects_unl
         "unloaded Manga must never overwrite disk snapshot with a 1-item partial library"
     );
 
-    // Tab back to Anime hits the LRU cache for "Frie" with zero API calls (only cover prefetch).
+    // Re-open SearchAdd, enter "Frie" -> hits the LRU cache for Anime with zero API calls;
+    // Tab to Manga also hits the LRU cache for "Frie", then Tab back to Anime hits it too.
+    state.handle_key(key(KeyCode::Char('A')));
+    state.handle_paste("Frie");
+    let _ = state.handle_key(key(KeyCode::Tab));
     let cached_tab_cmds = state.handle_key(key(KeyCode::Tab));
     assert!(
         !cached_tab_cmds
@@ -2279,12 +2437,15 @@ fn browse_grid_clicks_card_beyond_24_and_prefetches_up_to_32() {
         media_type: MediaType::Anime,
         season: cur_season,
         year: cur_year,
-        bundle: BrowseBundle {
-            trending: items,
-            this_season: vec![],
-            next_season: vec![],
-            popular: vec![],
-            top_rated: vec![],
+        fetch: BrowseFetch {
+            bundle: BrowseBundle {
+                trending: items,
+                this_season: vec![],
+                next_season: vec![],
+                popular: vec![],
+                top_rated: vec![],
+            },
+            page_infos: crate::domain::BrowsePageInfos::default(),
         },
         rate_limit: RateLimitInfo::default(),
     });
@@ -2310,7 +2471,7 @@ fn browse_grid_clicks_card_beyond_24_and_prefetches_up_to_32() {
         [AppCommand::EnsureCovers(targets)] => {
             // Visible 4-card shelf + 4 lookahead cards = 8 prefetched covers.
             assert_eq!(targets.len(), 8);
-        }
+        },
         other => panic!("expected EnsureCovers with 8 targets, got {other:?}"),
     }
 }
@@ -2333,12 +2494,15 @@ fn browse_true_grid_2d_navigation_prefetch_and_media_detail_modal() {
         media_type: MediaType::Anime,
         season: cur_season,
         year: cur_year,
-        bundle: BrowseBundle {
-            trending: items,
-            this_season: vec![],
-            next_season: vec![],
-            popular: vec![],
-            top_rated: vec![],
+        fetch: BrowseFetch {
+            bundle: BrowseBundle {
+                trending: items,
+                this_season: vec![],
+                next_season: vec![],
+                popular: vec![],
+                top_rated: vec![],
+            },
+            page_infos: crate::domain::BrowsePageInfos::default(),
         },
         rate_limit: RateLimitInfo::default(),
     });
@@ -2353,7 +2517,7 @@ fn browse_true_grid_2d_navigation_prefetch_and_media_detail_modal() {
                 "expected multi-row Grid prefetch (>=15) on 't', got {}",
                 targets.len()
             );
-        }
+        },
         other => panic!("expected EnsureCovers on 't', got {other:?}"),
     }
 
@@ -2367,7 +2531,7 @@ fn browse_true_grid_2d_navigation_prefetch_and_media_detail_modal() {
     // 2D navigation: Down moves by `cols`, Up moves back by `cols`.
     let down_cmds = state.handle_key(key(KeyCode::Down));
     assert_eq!(state.seasonals.selected, cols);
-    assert!(!down_cmds.is_empty());
+    assert_ne!(down_cmds, []);
     state.handle_key(key(KeyCode::Up));
     assert_eq!(state.seasonals.selected, 0);
 
@@ -2498,12 +2662,15 @@ fn intuitive_shortcuts_and_nvim_half_page_scroll_work_across_library_browse_and_
         media_type: MediaType::Anime,
         season: state.seasonals.season,
         year: state.seasonals.year,
-        bundle: BrowseBundle {
-            trending: catalog,
-            this_season: vec![],
-            next_season: vec![],
-            popular: vec![],
-            top_rated: vec![],
+        fetch: BrowseFetch {
+            bundle: BrowseBundle {
+                trending: catalog,
+                this_season: vec![],
+                next_season: vec![],
+                popular: vec![],
+                top_rated: vec![],
+            },
+            page_infos: crate::domain::BrowsePageInfos::default(),
         },
         rate_limit: RateLimitInfo::default(),
     });
@@ -2627,7 +2794,7 @@ fn custom_keymap_overrides_library_and_browse_bindings() {
     });
 
     // Old 'q' no longer quits; custom 'x' and global Ctrl+C safety net both quit.
-    assert!(state.handle_key(key(KeyCode::Char('q'))).is_empty());
+    assert_eq!(state.handle_key(key(KeyCode::Char('q'))), []);
     assert_eq!(
         state.handle_key(key(KeyCode::Char('x'))),
         vec![AppCommand::Quit]
@@ -2729,6 +2896,16 @@ fn help_modal_b_cycles_terminal_tint_and_persists_config() {
     state.handle_key(key(KeyCode::Char('?')));
     assert_eq!(state.modal, ActiveModal::Help);
 
+    // Without transparent background, 'b' does not enable terminal tint.
+    let cmds = state.handle_key(key(KeyCode::Char('b')));
+    assert_eq!(cmds, []);
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
+    assert_eq!(state.desired_terminal_tint_rgb(), None);
+
+    // Turn transparent background on, then cycle terminal tint Off -> Theme -> Cover -> Off.
+    let _ = state.handle_key(key(KeyCode::Char('T')));
+    assert_eq!(state.palette.background, ratatui::style::Color::Reset);
+
     let cmds = state.handle_key(key(KeyCode::Char('b')));
     assert_eq!(state.config().terminal_tint, TerminalTintMode::Theme);
     assert!(state.desired_terminal_tint_rgb().is_some());
@@ -2738,8 +2915,163 @@ fn help_modal_b_cycles_terminal_tint_and_persists_config() {
     assert_eq!(state.config().terminal_tint, TerminalTintMode::Cover);
     assert!(matches!(cmds.as_slice(), [AppCommand::SaveAppConfig(_)]));
 
+    // Turning transparent background back off resets terminal tint to Off.
+    let _ = state.handle_key(key(KeyCode::Char('T')));
+    assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
+    assert_eq!(state.desired_terminal_tint_rgb(), None);
+
+    let _ = state.handle_key(key(KeyCode::Char('T')));
+    let _ = state.handle_key(key(KeyCode::Char('b')));
+    let _ = state.handle_key(key(KeyCode::Char('b')));
     let cmds = state.handle_key(key(KeyCode::Char('b')));
     assert_eq!(state.config().terminal_tint, TerminalTintMode::Off);
     assert_eq!(state.desired_terminal_tint_rgb(), None);
     assert!(matches!(cmds.as_slice(), [AppCommand::SaveAppConfig(_)]));
+}
+
+#[test]
+fn help_modal_t_toggles_transparent_background_except_on_terminal_theme() {
+    use ratatui::style::Color;
+
+    use crate::config::AppConfig;
+
+    let auth = AuthSession {
+        access_token: Some("tok".to_owned()),
+        client_id: None,
+        username: Some("nkaet".to_owned()),
+    };
+    let mut state = AppState::from_config(AppConfig::default(), auth.clone());
+    let themed_bg = state.palette.background;
+    assert_ne!(themed_bg, Color::Reset);
+    assert_eq!(state.config().colors.background, None);
+
+    state.handle_key(key(KeyCode::Char('?')));
+    assert_eq!(state.modal, ActiveModal::Help);
+
+    let cmds = state.handle_key(key(KeyCode::Char('T')));
+    assert_eq!(state.config().colors.background, Some(Color::Reset));
+    assert_eq!(state.palette.background, Color::Reset);
+    assert!(matches!(
+        cmds.as_slice(),
+        [AppCommand::SaveAppConfig(cfg)] if cfg.colors.background == Some(Color::Reset)
+    ));
+    assert_eq!(
+        state.active_toast().map(|t| t.message.as_str()),
+        Some("Transparent background: On")
+    );
+
+    let cmds = state.handle_key(key(KeyCode::Char('T')));
+    assert_eq!(state.config().colors.background, None);
+    assert_eq!(state.palette.background, themed_bg);
+    assert!(matches!(cmds.as_slice(), [AppCommand::SaveAppConfig(_)]));
+
+    let cfg = AppConfig {
+        theme: "terminal".to_owned(),
+        ..AppConfig::default()
+    };
+    let mut term_state = AppState::from_config(cfg, auth);
+    assert_eq!(term_state.palette.background, Color::Reset);
+    term_state.handle_key(key(KeyCode::Char('?')));
+    let cmds = term_state.handle_key(key(KeyCode::Char('T')));
+    assert_eq!(cmds, []);
+    assert_eq!(term_state.config().colors.background, None);
+    assert_eq!(term_state.palette.background, Color::Reset);
+}
+
+#[test]
+fn browse_manga_pagination_works_regardless_of_previous_anime_season() {
+    use crate::domain::{BrowsePage, BrowsePageInfo, BrowsePageInfos};
+
+    let mut state = authenticated_state(sample_library());
+    state.handle_key(key(KeyCode::Char('b')));
+    // Switch to NextSeason in Anime so seasonals.season/year differs from current season.
+    state.handle_key(key(KeyCode::Char('3')));
+    let prev_season = state.seasonals.season;
+    let prev_year = state.seasonals.year;
+
+    // Switch to Manga ('m') and receive Manga BrowseLoaded with has_next_page = true.
+    let cmds = state.handle_key(key(KeyCode::Char('m')));
+    let request_seq = cmds
+        .iter()
+        .find_map(|c| match c {
+            AppCommand::FetchBrowse { request_seq, .. } => Some(*request_seq),
+            _ => None,
+        })
+        .expect("FetchBrowse(Manga)");
+
+    let manga_p1 = sample_catalog_media(501, "Manga Page 1", MediaType::Manga);
+    let manga_p2 = sample_catalog_media(502, "Manga Page 2", MediaType::Manga);
+    state.apply_event(AppEvent::BrowseLoaded {
+        epoch: state.session_epoch(),
+        request_seq,
+        media_type: MediaType::Manga,
+        season: AnimeSeason::Winter,
+        year: 2020,
+        fetch: BrowseFetch {
+            bundle: BrowseBundle {
+                trending: vec![manga_p1],
+                this_season: vec![],
+                next_season: vec![],
+                popular: vec![],
+                top_rated: vec![],
+            },
+            page_infos: BrowsePageInfos {
+                trending: BrowsePageInfo {
+                    current_page: 1,
+                    last_page: Some(200),
+                    total: Some(5000),
+                    has_next_page: true,
+                },
+                ..BrowsePageInfos::default()
+            },
+        },
+        rate_limit: RateLimitInfo::default(),
+    });
+    assert!(state.seasonals.page_info.next_page().is_some());
+
+    // Pressing '>' fetches page 2 for Manga even though seasonals.season/year was prev_season/prev_year.
+    let next_cmds = state.handle_key(key(KeyCode::Char('>')));
+    let page_seq = match next_cmds.as_slice() {
+        [
+            AppCommand::FetchBrowsePage {
+                media_type: MediaType::Manga,
+                section: BrowseSection::Trending,
+                page: 2,
+                request_seq,
+                ..
+            },
+        ] => *request_seq,
+        other => panic!("expected FetchBrowsePage(Manga, 2), got {other:?}"),
+    };
+
+    state.apply_event(AppEvent::BrowsePageLoaded {
+        epoch: state.session_epoch(),
+        request_seq: page_seq,
+        media_type: MediaType::Manga,
+        section: BrowseSection::Trending,
+        season: prev_season,
+        year: prev_year,
+        page: BrowsePage {
+            items: vec![manga_p2],
+            info: BrowsePageInfo {
+                current_page: 2,
+                last_page: Some(200),
+                total: Some(5000),
+                has_next_page: false,
+            },
+        },
+        rate_limit: RateLimitInfo::default(),
+    });
+    assert_eq!(state.seasonals.page, 2);
+    assert_eq!(state.seasonals.current_items()[0].title, "Manga Page 2");
+
+    // Pressing '<' returns to cached Manga Page 1 with zero API calls.
+    let prev_cmds = state.handle_key(key(KeyCode::Char('<')));
+    assert!(
+        !prev_cmds
+            .iter()
+            .any(|c| matches!(c, AppCommand::FetchBrowsePage { .. }))
+    );
+    assert_eq!(state.seasonals.page, 1);
+    assert_eq!(state.seasonals.current_items()[0].title, "Manga Page 1");
 }
