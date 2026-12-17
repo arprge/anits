@@ -601,7 +601,7 @@ fn modals_status_rating_and_help_render_cleanly() {
     assert!(help_buf.contains("Search & Sync"));
     assert!(help_buf.contains("Library Actions"));
     assert!(help_buf.contains("o / y"));
-    assert!(help_buf.contains("Close"));
+    assert!(help_buf.contains("Clear / back / close"));
 
     terminal
         .draw(|f| {

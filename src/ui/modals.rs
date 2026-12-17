@@ -1364,7 +1364,7 @@ fn render_help_modal(
     } else {
         root.width.saturating_sub(2)
     };
-    let modal_height = if modal_width >= 76 { 25 } else { 33 };
+    let modal_height = if modal_width >= 76 { 25 } else { 34 };
     let Some(inner) = render_modal_frame(
         frame,
         root,
@@ -1420,33 +1420,33 @@ fn render_help_modal(
     let settings_lines = vec![
         Line::styled("Settings (press key to cycle)", section_style),
         Line::from(vec![
-            Span::styled(format!("  {:<18}", "t"), key_style),
+            Span::styled(format!("  {:<18}", "[t]"), key_style),
             Span::styled("Theme: ", desc_style),
             Span::styled(theme_label, val_style),
         ]),
         Line::from(vec![
-            Span::styled(format!("  {:<18}", "s"), key_style),
-            Span::styled("Rating system: ", desc_style),
+            Span::styled(format!("  {:<18}", "[s]"), key_style),
+            Span::styled("Score format: ", desc_style),
             Span::styled(rating_label, val_style),
         ]),
         Line::from(vec![
             Span::styled(format!("  {:<18}", "[c]"), key_style),
-            Span::styled("Adaptive Cover Accent: ", desc_style),
+            Span::styled("Cover accent: ", desc_style),
             Span::styled(accent_label, val_style),
         ]),
         Line::from(vec![
-            Span::styled(format!("  {:<18}", "b"), key_style),
-            Span::styled("Terminal Tint (OSC 11): ", desc_style),
+            Span::styled(format!("  {:<18}", "[b]"), key_style),
+            Span::styled("Background tint: ", desc_style),
             Span::styled(ctx.terminal_tint.display_name(), val_style),
         ]),
         Line::from(vec![
-            Span::styled(format!("  {:<18}", "n"), key_style),
+            Span::styled(format!("  {:<18}", "(n)"), key_style),
             Span::styled("Notifications: ", desc_style),
             Span::styled(notif_label, val_style),
         ]),
         Line::from(vec![
-            Span::styled(format!("  {:<18}", "r"), key_style),
-            Span::styled("Reload config: ", desc_style),
+            Span::styled(format!("  {:<18}", "[r]"), key_style),
+            Span::styled("Reload config from ", desc_style),
             Span::styled("config.toml", val_style),
         ]),
     ];
@@ -1482,11 +1482,7 @@ fn render_help_modal(
         help_row("?, q / Ctrl+C", "Toggle help / Quit"),
     ];
 
-    let [body_area, hint_area] = if inner.height >= 4 {
-        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner)
-    } else {
-        [inner, Rect::default()]
-    };
+    let body_area = inner;
 
     if body_area.height > 1 {
         layout.help_theme_row = Rect::new(
@@ -1608,17 +1604,6 @@ fn render_help_modal(
             body_area,
         );
     }
-
-    if hint_area.height > 0 {
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                "t Theme  s Rating  c Accent  b Tint  n Notify  r Reload  Esc/? Close",
-                Style::default().fg(palette.muted),
-            ))
-            .alignment(Alignment::Center),
-            hint_area,
-        );
-    }
 }
 
 fn render_notification_settings_modal(
@@ -1629,7 +1614,7 @@ fn render_notification_settings_modal(
     layout: &mut LayoutRegions,
 ) {
     let modal_width = root.width.saturating_sub(4).clamp(40, 74);
-    let modal_height = 17;
+    let modal_height = 16;
     let Some(inner) = render_modal_frame(
         frame,
         root,
@@ -1657,7 +1642,7 @@ fn render_notification_settings_modal(
     let on_off = |b: bool| if b { "On" } else { "Off" };
     let proto_label = if cfg.protocol == NotificationProtocol::Auto {
         let resolved = resolve_protocol(cfg.protocol, true);
-        format!("Auto ({})", resolved.display_name())
+        format!("Auto → {}", resolved.display_name())
     } else {
         cfg.protocol.display_name().to_owned()
     };
@@ -1665,71 +1650,55 @@ fn render_notification_settings_modal(
     let row = |k: &'static str, label: &'static str, val: String| -> Line<'static> {
         Line::from(vec![
             Span::styled(format!("  {k:<8}"), key_style),
-            Span::styled(format!("{label:<28}"), desc_style),
+            Span::styled(format!("{label:<26}"), desc_style),
             Span::styled(val, val_style),
         ])
     };
 
     let lines = vec![
-        Line::styled(
-            "Delivery & Triggers (auto-saved to config.toml)",
-            section_style,
-        ),
-        row("e", "Notifications:", on_off(cfg.enabled).to_owned()),
-        row("p", "Protocol:", proto_label),
+        Line::from(vec![
+            Span::styled("Delivery", section_style),
+            Span::styled("  · changes save automatically", muted_style),
+        ]),
+        row("[e]", "Notifications:", on_off(cfg.enabled).to_owned()),
+        row("[p]", "Delivery method:", proto_label),
         row(
-            "a",
-            "Local airing alerts (0 API):",
-            on_off(cfg.local_airing).to_owned(),
-        ),
-        row(
-            "l",
-            "Airing lists:",
-            cfg.airing_lists.display_name().to_owned(),
-        ),
-        row(
-            "c",
-            "AniList account alerts:",
-            on_off(cfg.anilist_account).to_owned(),
-        ),
-        row(
-            "i",
-            "AniList poll interval:",
-            format!("{} min", cfg.poll_interval_mins),
-        ),
-        row(
-            "u",
+            "[u]",
             "Only when unfocused:",
             on_off(cfg.only_when_unfocused).to_owned(),
         ),
         Line::raw(""),
+        Line::styled("Alert sources", section_style),
+        row(
+            "[a]",
+            "New episode alerts:",
+            on_off(cfg.local_airing).to_owned(),
+        ),
+        row(
+            "[l]",
+            "Track airing from:",
+            cfg.airing_lists.display_name().to_owned(),
+        ),
+        row(
+            "[A]",
+            "AniList inbox alerts:",
+            on_off(cfg.anilist_account).to_owned(),
+        ),
+        row(
+            "[i]",
+            "Check AniList every:",
+            format!("{} min", cfg.poll_interval_mins),
+        ),
+        Line::raw(""),
         Line::from(vec![
-            Span::styled(format!("  {:<8}", "t"), key_style),
+            Span::styled(format!("  {:<8}", "[t]"), key_style),
             Span::styled("Send test notification", desc_style),
         ]),
-        Line::raw(""),
         Line::styled(
-            "  Headless CLI: `anits notify` (cron/systemd) or `anits notify --watch`",
+            "  CLI: anits notify  |  anits notify --watch",
             muted_style,
         ),
     ];
 
-    let [body_area, hint_area] = if inner.height >= 4 {
-        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner)
-    } else {
-        [inner, Rect::default()]
-    };
-
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
-
-    if hint_area.height > 0 {
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                "Press key to toggle/cycle   t Test   Esc / Backspace Back",
-                muted_style,
-            ))
-            .alignment(Alignment::Center),
-            hint_area,
-        );
-    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }

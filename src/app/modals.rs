@@ -320,28 +320,28 @@ impl AppState {
                     }
                     KeyCode::Char('p') => {
                         cfg.protocol = cfg.protocol.next();
-                        format!("Notification protocol: {}", cfg.protocol.display_name())
+                        format!("Delivery method: {}", cfg.protocol.display_name())
                     }
                     KeyCode::Char('a') => {
                         cfg.local_airing = !cfg.local_airing;
-                        format!("Local airing alerts: {}", on_off(cfg.local_airing))
+                        format!("New episode alerts: {}", on_off(cfg.local_airing))
                     }
                     KeyCode::Char('l') => {
                         cfg.airing_lists = cfg.airing_lists.next();
-                        format!("Airing lists: {}", cfg.airing_lists.display_name())
+                        format!("Track airing from: {}", cfg.airing_lists.display_name())
                     }
-                    KeyCode::Char('c') => {
+                    KeyCode::Char('A') => {
                         cfg.anilist_account = !cfg.anilist_account;
-                        format!("AniList account alerts: {}", on_off(cfg.anilist_account))
+                        format!("AniList inbox alerts: {}", on_off(cfg.anilist_account))
                     }
                     KeyCode::Char('i') => {
                         cfg.poll_interval_mins = cfg.next_poll_interval_mins();
-                        format!("AniList poll interval: {}m", cfg.poll_interval_mins)
+                        format!("Check AniList every: {} min", cfg.poll_interval_mins)
                     }
                     KeyCode::Char('u') => {
                         cfg.only_when_unfocused = !cfg.only_when_unfocused;
                         format!(
-                            "Notify only when unfocused: {}",
+                            "Only when unfocused: {}",
                             on_off(cfg.only_when_unfocused)
                         )
                     }
