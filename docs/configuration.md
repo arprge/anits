@@ -4,7 +4,7 @@ All settings live in `~/.config/anits/config.toml` (created on first run). Every
 
 If a field has a typo or bad value, `anits` skips it, shows a warning, and loads the rest. Out-of-range numbers get clamped.
 
-To reload edits without restarting, press <kbd>?</kbd> then <kbd>r</kbd>. Changing theme (<kbd>t</kbd>), rating format (<kbd>s</kbd>), cover accent (<kbd>c</kbd>), or sort order in the UI writes straight back to `config.toml` and keeps your comments.
+To reload edits without restarting, press <kbd>?</kbd> then <kbd>r</kbd>. Changing theme (<kbd>t</kbd>), rating format (<kbd>s</kbd>), cover accent (<kbd>c</kbd>), background tint (<kbd>b</kbd>), transparent background (<kbd>T</kbd>), notification settings (<kbd>n</kbd>), or sort order in the UI writes straight back to `config.toml` and keeps your comments.
 
 `anits` also stores:
 
@@ -46,6 +46,7 @@ default_view = "grid"
 | [`[layout]`](#layout) | Sidebar, details pane, and borders. |
 | [`[library]`](#library) | Startup list, sorting, and table columns. |
 | [`[browse]`](#browse) | Browse defaults and list-view columns. |
+| [`[notifications]`](#notifications) | Episode airing and AniList account alerts. |
 | [`[keys]`](#keys) | Custom keybindings (`Ctrl+C` always quits). |
 
 ### [`[ui]`](#ui)
@@ -66,7 +67,7 @@ score_format = "point-10-decimal"
 
 ### [`[ui.colors]`](#uicolors)
 
-Each role accepts a color string (`"#RRGGBB"` or `"transparent"`) and overrides that role of the active theme. All roles are unset by default.
+Each role accepts a color string (`"#RRGGBB"`, `"transparent"`, or `"none"`) and overrides that role of the active theme. All roles are unset by default.
 
 ```toml
 [ui.colors]
@@ -76,7 +77,7 @@ background = "transparent"
 
 | Key | Description |
 | --- | --- |
-| `background` | Base background. |
+| `background` | Base background. Set it to `"transparent"` to keep your terminal's own background. Toggling `T` (Transparent bg) in Help & Settings writes/removes this override; the toggle is hidden on the `"terminal"` theme, which is always transparent. |
 | `surface` | Raised panel and chrome. |
 | `text` | Primary content. |
 | `muted` | Secondary text, hints, and labels. |
@@ -171,3 +172,25 @@ half_page_down = "ctrl+d"
 | `browse_refresh` | <kbd>r</kbd>, <kbd>R</kbd> | Refresh Browse catalog. |
 | `browse_quick_add` / `browse_status_picker` / `browse_detail` | <kbd>p</kbd> / <kbd>a</kbd> / <kbd>i</kbd>, <kbd>Ctrl</kbd>+<kbd>i</kbd> | Quick-add to Planning, pick status, or open detail modal. |
 | `browse_season_prev` / `browse_season_next` / `browse_season_current` | <kbd>[</kbd> / <kbd>]</kbd> / <kbd>0</kbd> | Step to previous, next, or current season. |
+| `browse_page_prev` / `browse_page_next` | <kbd>&lt;</kbd> / <kbd>&gt;</kbd> | Previous / next Browse page (25 items per page). |
+
+### [`[notifications]`](#notifications)
+
+Opt-in alerts, configured in Help & Settings (`?` → `n`); changes there save straight back here. In-app alerts only fire while `anits` is open — to keep them working with the terminal closed, run `anits notify --watch` in the background (or `anits notify` on a cron/systemd timer). Headless runs use native OS notifications when `protocol` is `"auto"`.
+
+```toml
+[notifications]
+enabled = true
+protocol = "auto"
+poll_interval_mins = 15
+```
+
+| Key | Type / accepted values | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Master switch for all alerts. Toggle with `e` in Notification Settings. |
+| `protocol` | `"auto"`, `"osc99"`, `"osc777"`, `"osc9"`, or `"native"` | `"auto"` | Delivery method. `"auto"` picks a terminal protocol in the TUI and native OS notifications headless. Cycle with `p`. |
+| `local_airing` | boolean | `true` | New-episode alerts from cached airing times (no API calls for this check). Toggle with `a`. |
+| `airing_lists` | `"watching"`, `"active"`, or `"all"` | `"watching"` | Lists tracked for airing alerts: `"watching"` = Watching & Repeating, `"active"` adds Paused, `"all"` adds Planning. Cycle with `l`. |
+| `anilist_account` | boolean | `true` | AniList inbox alerts (new followers, messages, likes, and similar). Toggle with `A`. |
+| `poll_interval_mins` | integer, 5–120 (clamped) | `15` | How often AniList inbox alerts are checked. `i` cycles the presets 5, 10, 15, 30, 60. |
+| `only_when_unfocused` | boolean | `true` | Only notify when the terminal is unfocused, on terminals that support focus-aware delivery (OSC 99). Toggle with `u`. |

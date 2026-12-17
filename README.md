@@ -5,10 +5,10 @@ TUI client for [AniList](https://anilist.co), written in Rust with `ratatui` and
 ## Preview
 
 ![fuzzy](assets/screenshots/search.png)
-![add](assets/screenshots/main.png)
-![Help and settings modal](assets/screenshots/keybind.png)
+![add](assets/screenshots/add.png)
+![Help and settings modal](assets/screenshots/settings.png)
 ![Browse](assets/screenshots/browse.png)
-
+![Grid](assets/screenshots/noti.png)
 ## Features 
 
 - Manage anilist anime and manga lists
@@ -17,7 +17,7 @@ TUI client for [AniList](https://anilist.co), written in Rust with `ratatui` and
 - Edit progress (`+`/`-`), list status (`a`), ratings (`r`), and personal notes (`n`) with optimistic updates and rollback if a request fails
 - Follow your AniList `scoreFormat` (`9.8/10`, `100`, `10`, `5★`, `3-point smiley`) or change if you need to
 - Render cover art in terminals that support image protocols (Kitty, Ghostty, WezTerm, etc.), with optional adaptive accents pulled from the cover
-- Opt-in episode airing & AniList account notifications (`?` → `n`, or `anits notify`) via Kitty `OSC 99` and OS-native desktop notifications
+- Opt-in episode airing & AniList account notifications (`?` → `n`; run `anits notify --watch` in the background to keep alerts working with the terminal closed) via Kitty `OSC 99` and OS-native desktop notifications
 - Themes and full mouse support
 
 ## Under the hood
