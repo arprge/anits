@@ -15,9 +15,10 @@ use crate::config::{
 };
 use crate::current_unix_secs;
 use crate::domain::{
-    AnimeItem, AnimeSeason, BrowseBundle, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia,
-    EntryId, LibraryCollection, LibraryEntry, LibraryOverview, LibraryStatus, MediaId, MediaType,
-    Point3Score, ScoreFormat, ScoreRaw, ScoreUpdate, SortDirection, SortField,
+    AnimeItem, AnimeSeason, BrowseBundle, BrowseFetch, BrowsePage, BrowsePageInfo, BrowseSection,
+    BrowseSort, BrowseViewMode, CatalogMedia, EntryId, LibraryCollection, LibraryEntry,
+    LibraryOverview, LibraryStatus, MediaId, MediaType, Point3Score, ScoreFormat, ScoreRaw,
+    ScoreUpdate, SortDirection, SortField,
 };
 use crate::search::FuzzySearchEngine;
 
@@ -121,6 +122,39 @@ pub enum AppPage {
     Seasonals,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BrowsePageKey {
+    media_type: MediaType,
+    section: BrowseSection,
+    season: AnimeSeason,
+    year: i32,
+    page: u32,
+}
+
+impl BrowsePageKey {
+    fn new(
+        media_type: MediaType,
+        section: BrowseSection,
+        season: AnimeSeason,
+        year: i32,
+        page: u32,
+    ) -> Self {
+        let (norm_season, norm_year) =
+            if media_type == MediaType::Anime && section.supports_season_step() {
+                (season, year)
+            } else {
+                (AnimeSeason::Winter, 0)
+            };
+        Self {
+            media_type,
+            section,
+            season: norm_season,
+            year: norm_year,
+            page,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SeasonalsState {
     pub media_type: MediaType,
@@ -131,9 +165,13 @@ pub struct SeasonalsState {
     anime_bundle_season: Option<(AnimeSeason, i32)>,
     anime_bundle: Option<BrowseBundle>,
     manga_bundle: Option<BrowseBundle>,
-    cache: HashMap<(AnimeSeason, i32), Vec<CatalogMedia>>,
+    page_cache: HashMap<BrowsePageKey, BrowsePage>,
+    pub page: u32,
+    pub page_info: BrowsePageInfo,
+    pub page_loading: Option<u32>,
     pub loading: bool,
     pub error: Option<String>,
+    pub detail_open: bool,
     request_seq: u64,
     pub selected: usize,
     pub offset: usize,
@@ -176,9 +214,13 @@ impl SeasonalsState {
             anime_bundle_season: None,
             anime_bundle: None,
             manga_bundle: None,
-            cache: HashMap::new(),
+            page_cache: HashMap::new(),
+            page: 1,
+            page_info: BrowsePageInfo::default(),
+            page_loading: None,
             loading: false,
             error: None,
+            detail_open: false,
             request_seq: 0,
             selected: 0,
             offset: 0,
@@ -223,32 +265,74 @@ impl SeasonalsState {
         }
     }
 
+    fn page_key(&self, page: u32) -> BrowsePageKey {
+        BrowsePageKey::new(self.media_type, self.section, self.season, self.year, page)
+    }
+
+    fn cached_page(&self, key: &BrowsePageKey) -> Option<&BrowsePage> {
+        self.page_cache.get(key)
+    }
+
+    fn store_bundle_pages(
+        &mut self,
+        media_type: MediaType,
+        season: AnimeSeason,
+        year: i32,
+        fetch: &BrowseFetch,
+    ) {
+        for &section in BrowseSection::sections_for(media_type) {
+            let (key_season, key_year) = match section {
+                BrowseSection::NextSeason => season.next(year),
+                _ => (season, year),
+            };
+            let key = BrowsePageKey::new(media_type, section, key_season, key_year, 1);
+            self.page_cache.insert(
+                key,
+                BrowsePage {
+                    items: fetch.bundle.items_for(section).to_vec(),
+                    info: fetch.page_infos.for_section(section),
+                },
+            );
+        }
+    }
+
+    fn reset_page(&mut self) {
+        self.page = 1;
+        self.page_loading = None;
+        self.page_info = self
+            .cached_page(&self.page_key(1))
+            .map_or_else(BrowsePageInfo::default, |page| page.info);
+    }
+
     #[must_use]
     pub fn section_count(&self, section: BrowseSection) -> Option<usize> {
         if self.media_type == MediaType::Anime
             && section == self.section
             && section.supports_season_step()
         {
+            if let Some(page) = self.cached_page(&self.page_key(1)) {
+                return Some(page.items.len());
+            }
             if let Some(items) = self.anime_bundle_season_items(self.season, self.year) {
                 return Some(items.len());
             }
-            if let Some(cached) = self.cache.get(&(self.season, self.year)) {
-                return Some(cached.len());
-            }
         }
-        self.bundle_for(self.media_type)
-            .map(|bundle| bundle.items_for(section).len())
+        if let Some(bundle) = self.bundle_for(self.media_type) {
+            return Some(bundle.items_for(section).len());
+        }
+        None
     }
 
     #[must_use]
     pub fn current_items(&self) -> &[CatalogMedia] {
-        if self.media_type == MediaType::Anime && self.section.supports_season_step() {
-            if let Some(items) = self.anime_bundle_season_items(self.season, self.year) {
-                return items;
-            }
-            if let Some(cached) = self.cache.get(&(self.season, self.year)) {
-                return cached.as_slice();
-            }
+        if let Some(page) = self.cached_page(&self.page_key(self.page)) {
+            return &page.items;
+        }
+        if self.media_type == MediaType::Anime
+            && self.section.supports_season_step()
+            && let Some(items) = self.anime_bundle_season_items(self.season, self.year)
+        {
+            return items;
         }
         self.bundle_for(self.media_type)
             .map_or(&[], |bundle| bundle.items_for(self.section))
@@ -256,8 +340,8 @@ impl SeasonalsState {
 
     #[must_use]
     pub fn is_cached(&self, season: AnimeSeason, year: i32) -> bool {
-        self.anime_bundle_season_items(season, year).is_some()
-            || self.cache.contains_key(&(season, year))
+        let key = BrowsePageKey::new(MediaType::Anime, BrowseSection::ThisSeason, season, year, 1);
+        self.anime_bundle_season_items(season, year).is_some() || self.cached_page(&key).is_some()
     }
 
     #[must_use]
@@ -275,7 +359,10 @@ impl SeasonalsState {
         self.anime_bundle_season = None;
         self.anime_bundle = None;
         self.manga_bundle = None;
-        self.cache.clear();
+        self.page_cache.clear();
+        self.page = 1;
+        self.page_info = BrowsePageInfo::default();
+        self.page_loading = None;
         self.loading = false;
         self.error = None;
         self.request_seq = self.request_seq.wrapping_add(1);
@@ -296,6 +383,7 @@ impl SeasonalsState {
 pub struct SearchAddState {
     pub media_type: MediaType,
     pub query: String,
+    pub cursor: usize,
     last_searched_query: String,
     last_searched_type: MediaType,
     cache: LruCache<(MediaType, String), Vec<CatalogMedia>>,
@@ -304,6 +392,7 @@ pub struct SearchAddState {
     pub offset: usize,
     pub loading: bool,
     pub error: Option<String>,
+    pub detail_open: bool,
     request_seq: u64,
     debounce_deadline: Option<Instant>,
 }
@@ -314,6 +403,7 @@ impl SearchAddState {
         Self {
             media_type,
             query: String::new(),
+            cursor: 0,
             last_searched_query: String::new(),
             last_searched_type: media_type,
             cache: LruCache::new(SEARCH_CACHE_CAP),
@@ -322,6 +412,7 @@ impl SearchAddState {
             offset: 0,
             loading: false,
             error: None,
+            detail_open: false,
             request_seq: 0,
             debounce_deadline: None,
         }
@@ -330,6 +421,7 @@ impl SearchAddState {
     fn reset(&mut self, media_type: MediaType) {
         self.media_type = media_type;
         self.query.clear();
+        self.cursor = 0;
         self.last_searched_query.clear();
         self.last_searched_type = media_type;
         self.results.clear();
@@ -356,6 +448,147 @@ impl SearchAddState {
         let trimmed = self.query.trim();
         !trimmed.is_empty()
             && (trimmed != self.last_searched_query || self.media_type != self.last_searched_type)
+    }
+
+    fn clamped_cursor(&self) -> usize {
+        let mut idx = self.cursor.min(self.query.len());
+        while idx > 0 && !self.query.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
+    }
+
+    pub(crate) fn insert_char(&mut self, ch: char) {
+        let pos = self.clamped_cursor();
+        self.query.insert(pos, ch);
+        self.cursor = pos + ch.len_utf8();
+    }
+
+    pub(crate) fn insert_str(&mut self, text: &str) {
+        let pos = self.clamped_cursor();
+        self.query.insert_str(pos, text);
+        self.cursor = pos + text.len();
+    }
+
+    pub(crate) fn backspace(&mut self) -> bool {
+        let pos = self.clamped_cursor();
+        if pos == 0 {
+            return false;
+        }
+        let prev = self.query[..pos]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(idx, _)| idx);
+        self.query.drain(prev..pos);
+        self.cursor = prev;
+        true
+    }
+
+    pub(crate) fn delete(&mut self) -> bool {
+        let pos = self.clamped_cursor();
+        if pos >= self.query.len() {
+            return false;
+        }
+        let next = pos + self.query[pos..].chars().next().map_or(0, char::len_utf8);
+        self.query.drain(pos..next);
+        self.cursor = pos;
+        true
+    }
+
+    pub(crate) fn move_left(&mut self) {
+        let pos = self.clamped_cursor();
+        if pos > 0 {
+            self.cursor = self.query[..pos]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(idx, _)| idx);
+        }
+    }
+
+    pub(crate) fn move_right(&mut self) {
+        let pos = self.clamped_cursor();
+        if pos < self.query.len() {
+            self.cursor = pos + self.query[pos..].chars().next().map_or(0, char::len_utf8);
+        }
+    }
+
+    pub(crate) fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub(crate) fn move_end(&mut self) {
+        self.cursor = self.query.len();
+    }
+
+    pub(crate) fn move_word_left(&mut self) {
+        let mut pos = self.clamped_cursor();
+        while pos > 0 {
+            let Some((prev, ch)) = self.query[..pos].char_indices().next_back() else {
+                break;
+            };
+            if !ch.is_whitespace() {
+                break;
+            }
+            pos = prev;
+        }
+        while pos > 0 {
+            let Some((prev, ch)) = self.query[..pos].char_indices().next_back() else {
+                break;
+            };
+            if ch.is_whitespace() {
+                break;
+            }
+            pos = prev;
+        }
+        self.cursor = pos;
+    }
+
+    pub(crate) fn move_word_right(&mut self) {
+        let mut pos = self.clamped_cursor();
+        while pos < self.query.len() {
+            let Some(ch) = self.query[pos..].chars().next() else {
+                break;
+            };
+            if !ch.is_whitespace() {
+                break;
+            }
+            pos += ch.len_utf8();
+        }
+        while pos < self.query.len() {
+            let Some(ch) = self.query[pos..].chars().next() else {
+                break;
+            };
+            if ch.is_whitespace() {
+                break;
+            }
+            pos += ch.len_utf8();
+        }
+        self.cursor = pos;
+    }
+
+    pub(crate) fn delete_word_before(&mut self) -> bool {
+        let end = self.clamped_cursor();
+        if end == 0 {
+            return false;
+        }
+        self.move_word_left();
+        let start = self.cursor;
+        self.query.drain(start..end);
+        true
+    }
+
+    pub(crate) fn kill_to_end(&mut self) -> bool {
+        let pos = self.clamped_cursor();
+        if pos >= self.query.len() {
+            return false;
+        }
+        self.query.truncate(pos);
+        true
+    }
+
+    pub(crate) fn clear_query(&mut self) {
+        self.query.clear();
+        self.cursor = 0;
     }
 }
 
@@ -393,7 +626,7 @@ impl AuthField {
                 } else {
                     Self::OpenUrl
                 }
-            }
+            },
         }
     }
 
@@ -407,7 +640,7 @@ impl AuthField {
                 } else {
                     Self::Submit
                 }
-            }
+            },
             Self::Token => Self::OpenUrl,
             Self::Submit => Self::Token,
         }
@@ -527,9 +760,12 @@ pub enum AppCommand {
         request_seq: u64,
         force: bool,
     },
-    FetchSeasonals {
+    FetchBrowsePage {
+        media_type: MediaType,
+        section: BrowseSection,
         season: AnimeSeason,
         year: i32,
+        page: u32,
         request_seq: u64,
     },
     SearchMedia {
@@ -617,15 +853,17 @@ pub enum AppEvent {
         media_type: MediaType,
         season: AnimeSeason,
         year: i32,
-        bundle: BrowseBundle,
+        fetch: BrowseFetch,
         rate_limit: RateLimitInfo,
     },
-    SeasonalsLoaded {
+    BrowsePageLoaded {
         epoch: u64,
         request_seq: u64,
+        media_type: MediaType,
+        section: BrowseSection,
         season: AnimeSeason,
         year: i32,
-        items: Vec<CatalogMedia>,
+        page: BrowsePage,
         rate_limit: RateLimitInfo,
     },
     SeasonalsLoadFailed {
@@ -697,6 +935,8 @@ pub struct LayoutRegions {
     pub seasonals_toggle: Rect,
     pub season_prev_btn: Rect,
     pub season_next_btn: Rect,
+    pub browse_page_prev_btn: Rect,
+    pub browse_page_next_btn: Rect,
     pub search_add_media_toggle: Rect,
     pub search_add_rows: [Option<(Rect, usize)>; 12],
     pub filter_bar: Rect,
@@ -717,6 +957,7 @@ pub struct LayoutRegions {
     pub help_rating_row: Rect,
     pub help_accent_row: Rect,
     pub help_tint_row: Rect,
+    pub help_transparent_row: Rect,
     pub help_notifications_row: Rect,
     pub help_reload_row: Rect,
     pub auth_client_id: Rect,
@@ -795,6 +1036,7 @@ pub struct AppState {
     pub toast: Option<Toast>,
     pub last_cover_area: Rect,
     pub pending_reencodes: Vec<(MediaId, Rect)>,
+    pub visible_cover_ids: Vec<MediaId>,
     pub cover_cache: CoverCache,
     pub layout: LayoutRegions,
     pub visible_title_highlights: Vec<Vec<u32>>,
@@ -893,6 +1135,7 @@ impl AppState {
             toast: None,
             last_cover_area: Rect::default(),
             pending_reencodes: Vec::new(),
+            visible_cover_ids: Vec::new(),
             cover_cache: CoverCache::default(),
             layout: LayoutRegions::default(),
             visible_title_highlights: Vec::new(),
@@ -931,6 +1174,9 @@ impl AppState {
 
     #[must_use]
     pub fn desired_terminal_tint_rgb(&self) -> Option<[u8; 3]> {
+        if self.palette.background != ratatui::style::Color::Reset {
+            return None;
+        }
         let mode = self.app_config.terminal_tint;
         if mode == TerminalTintMode::Off {
             return None;
@@ -943,7 +1189,7 @@ impl AppState {
                     AppPage::Seasonals => self.selected_seasonal_item().map(|item| item.id),
                 };
                 selected_id.and_then(|id| self.cover_cache.get_accent(id))
-            }
+            },
         };
         crate::color::terminal_tint_rgb(mode, self.theme_name(), self.palette, cover_rgb)
     }
@@ -954,7 +1200,7 @@ impl AppState {
             FocusPane::Sidebar => self.app_config.layout.sidebar != SidebarPlacement::Hidden,
             FocusPane::Details => {
                 self.app_config.layout.details_position != DetailsPlacement::Hidden
-            }
+            },
         }
     }
 
@@ -1077,7 +1323,22 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn selected_detail_media(&self) -> Option<&CatalogMedia> {
+        if self.search_add.detail_open {
+            self.search_add.selected_media()
+        } else {
+            self.selected_seasonal_item()
+        }
+    }
+
+    #[must_use]
     pub fn status_picker_current_status(&self) -> Option<LibraryStatus> {
+        if self.search_add.detail_open {
+            return self
+                .search_add
+                .selected_media()
+                .and_then(|media| self.library_status_for(media.media_type, media.id));
+        }
         match self.page {
             AppPage::Library => self.selected_item().map(|item| item.entry.status),
             AppPage::Seasonals => self
@@ -1087,9 +1348,13 @@ impl AppState {
     }
 
     fn selected_site_url(&mut self) -> Option<String> {
-        let url_opt = match self.page {
-            AppPage::Library => self.selected_item()?.site_url.clone(),
-            AppPage::Seasonals => self.selected_seasonal_item()?.site_url.clone(),
+        let url_opt = if self.search_add.detail_open {
+            self.search_add.selected_media()?.site_url.clone()
+        } else {
+            match self.page {
+                AppPage::Library => self.selected_item()?.site_url.clone(),
+                AppPage::Seasonals => self.selected_seasonal_item()?.site_url.clone(),
+            }
         };
         if let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) {
             return Some(url);
@@ -1116,7 +1381,7 @@ impl AppState {
                 } else {
                     LibraryStatus::ALL.len()
                 }
-            }
+            },
             ActiveModal::RatingPicker { .. } => match self.effective_score_format() {
                 ScoreFormat::Point3 => Point3Score::ALL.len() + 1,
                 ScoreFormat::Point5 => 6,
@@ -1155,7 +1420,7 @@ impl AppState {
                     if self.sort_direction == SortDirection::Asc {
                         self.visible_rows.reverse();
                     }
-                }
+                },
                 field => {
                     let direction = self.sort_direction;
                     let now_unix = if field == SortField::Unwatched {
@@ -1172,14 +1437,14 @@ impl AppState {
                             ) {
                                 (Some(a), Some(b)) => {
                                     field.compare_items_at(a, b, direction, now_unix)
-                                }
+                                },
                                 _ => status_a
                                     .index()
                                     .cmp(&status_b.index())
                                     .then_with(|| idx_a.cmp(&idx_b)),
                             }
                         });
-                }
+                },
             }
         } else {
             let mut hits = self
@@ -1201,7 +1466,7 @@ impl AppState {
                     ) {
                         (Some(item_a), Some(item_b)) => {
                             sort_field.compare_items_at(item_a, item_b, sort_direction, now_unix)
-                        }
+                        },
                         _ => a
                             .status
                             .index()
@@ -1283,7 +1548,7 @@ impl AppState {
                     AppCommand::SaveAuthSession(self.auth_session.clone()),
                     AppCommand::FetchLibrary(self.media_type),
                 ]
-            }
+            },
             AppEvent::AuthFailed { error, rate_limit } => {
                 self.rate_limit = rate_limit;
                 if let Screen::Auth(auth) = &mut self.screen {
@@ -1292,7 +1557,7 @@ impl AppState {
                     auth.error = Some(error);
                 }
                 Vec::new()
-            }
+            },
             AppEvent::SnapshotLoaded {
                 epoch,
                 media_type,
@@ -1330,7 +1595,7 @@ impl AppState {
                 self.recompute_next_airing_refresh(current_unix_secs());
                 self.rebuild_visible_rows();
                 self.ensure_covers_commands()
-            }
+            },
             AppEvent::LibraryLoaded {
                 epoch,
                 media_type,
@@ -1420,7 +1685,7 @@ impl AppState {
                 }];
                 cmds.extend(self.ensure_covers_commands());
                 cmds
-            }
+            },
             AppEvent::LibraryLoadFailed {
                 epoch,
                 media_type: _,
@@ -1440,25 +1705,27 @@ impl AppState {
                 }
                 self.set_toast(error, ToastLevel::Error);
                 Vec::new()
-            }
+            },
             AppEvent::BrowseLoaded {
                 epoch,
                 request_seq,
                 media_type,
                 season,
                 year,
-                bundle,
+                fetch,
                 rate_limit,
             } => {
                 if epoch != self.session_epoch {
                     return Vec::new();
                 }
                 self.rate_limit = rate_limit;
+                self.seasonals
+                    .store_bundle_pages(media_type, season, year, &fetch);
                 if media_type == MediaType::Anime {
                     self.seasonals.anime_bundle_season = Some((season, year));
-                    self.seasonals.anime_bundle = Some(bundle);
+                    self.seasonals.anime_bundle = Some(fetch.bundle);
                 } else {
-                    self.seasonals.manga_bundle = Some(bundle);
+                    self.seasonals.manga_bundle = Some(fetch.bundle);
                 }
                 if request_seq != self.seasonals.request_seq
                     || self.seasonals.media_type != media_type
@@ -1467,6 +1734,7 @@ impl AppState {
                 }
                 self.seasonals.loading = false;
                 self.seasonals.error = None;
+                self.seasonals.reset_page();
                 self.seasonals.selected = 0;
                 self.seasonals.offset = 0;
                 self.seasonals.description_scroll = 0;
@@ -1476,29 +1744,41 @@ impl AppState {
                 } else {
                     Vec::new()
                 }
-            }
-            AppEvent::SeasonalsLoaded {
+            },
+            AppEvent::BrowsePageLoaded {
                 epoch,
                 request_seq,
+                media_type,
+                section,
                 season,
                 year,
-                items,
+                page,
                 rate_limit,
             } => {
                 if epoch != self.session_epoch {
                     return Vec::new();
                 }
                 self.rate_limit = rate_limit;
-                self.seasonals.cache.insert((season, year), items);
-                if request_seq != self.seasonals.request_seq
-                    || self.seasonals.media_type != MediaType::Anime
-                    || self.seasonals.season != season
-                    || self.seasonals.year != year
+                let key =
+                    BrowsePageKey::new(media_type, section, season, year, page.info.current_page);
+                self.seasonals.page_cache.insert(key, page.clone());
+                if request_seq != self.seasonals.request_seq {
+                    return Vec::new();
+                }
+                let active_key = self
+                    .seasonals
+                    .page_key(self.seasonals.page_loading.unwrap_or(self.seasonals.page));
+                if media_type != self.seasonals.media_type
+                    || section != self.seasonals.section
+                    || key != active_key
                 {
                     return Vec::new();
                 }
                 self.seasonals.loading = false;
                 self.seasonals.error = None;
+                self.seasonals.page_loading = None;
+                self.seasonals.page = page.info.current_page;
+                self.seasonals.page_info = page.info;
                 self.seasonals.selected = 0;
                 self.seasonals.offset = 0;
                 self.seasonals.description_scroll = 0;
@@ -1508,7 +1788,7 @@ impl AppState {
                 } else {
                     Vec::new()
                 }
-            }
+            },
             AppEvent::SeasonalsLoadFailed {
                 epoch,
                 request_seq,
@@ -1529,10 +1809,11 @@ impl AppState {
                     return Vec::new();
                 }
                 self.seasonals.loading = false;
+                self.seasonals.page_loading = None;
                 self.seasonals.error = Some(error.clone());
                 self.set_toast(error, ToastLevel::Error);
                 Vec::new()
-            }
+            },
             AppEvent::MediaSearchLoaded {
                 epoch,
                 request_seq,
@@ -1560,7 +1841,7 @@ impl AppState {
                 self.search_add.selected = 0;
                 self.search_add.offset = 0;
                 self.ensure_search_add_covers_commands()
-            }
+            },
             AppEvent::MediaSearchFailed {
                 epoch,
                 request_seq,
@@ -1583,7 +1864,7 @@ impl AppState {
                 self.search_add.loading = false;
                 self.search_add.error = Some(error);
                 Vec::new()
-            }
+            },
             AppEvent::EntrySaved {
                 epoch,
                 media_id,
@@ -1666,7 +1947,7 @@ impl AppState {
                     );
                 }
                 cmds
-            }
+            },
             AppEvent::NotesSaved {
                 epoch,
                 media_id,
@@ -1693,7 +1974,7 @@ impl AppState {
                     media_type: self.media_type,
                     prune_covers: false,
                 }]
-            }
+            },
             AppEvent::EntryDeleted {
                 epoch,
                 media_id,
@@ -1723,7 +2004,7 @@ impl AppState {
                     }
                 }
                 Vec::new()
-            }
+            },
             AppEvent::MutationFailed {
                 epoch,
                 media_id,
@@ -1770,7 +2051,7 @@ impl AppState {
                     return self.ensure_covers_commands();
                 }
                 Vec::new()
-            }
+            },
             AppEvent::Notice { message, level } => {
                 if let Screen::Auth(auth) = &mut self.screen {
                     auth.error = Some(message);
@@ -1778,7 +2059,7 @@ impl AppState {
                     self.set_toast(message, level);
                 }
                 Vec::new()
-            }
+            },
             AppEvent::ConfigReloaded { config, warnings } => {
                 let prev_sort = (self.sort_field, self.sort_direction);
                 self.app_config = config;
@@ -1816,7 +2097,7 @@ impl AppState {
                     self.set_toast(msg, ToastLevel::Warning);
                 }
                 cmds
-            }
+            },
             AppEvent::CoverLoaded(loaded) => {
                 if let Ok(proto) = loaded.result {
                     let accent = loaded
@@ -1829,7 +2110,7 @@ impl AppState {
                     self.cover_cache.mark_failed(loaded.media_id);
                 }
                 Vec::new()
-            }
+            },
             AppEvent::Tick => {
                 if self.syncing || self.seasonals.loading || self.search_add.loading {
                     self.sync_tick = self.sync_tick.wrapping_add(1);
@@ -1862,7 +2143,7 @@ impl AppState {
                     }
                 }
                 Vec::new()
-            }
+            },
         }
     }
 
@@ -1874,7 +2155,7 @@ impl AppState {
                 if let Some(item) = self.library.get_mut(media_id) {
                     item.entry.progress = previous_progress;
                 }
-            }
+            },
             PendingRollback::Status {
                 media_type,
                 previous_status,
@@ -1889,7 +2170,7 @@ impl AppState {
                     lib.restore_item(previous_status, previous_index, item);
                 }
                 self.status_index[media_type.index()].insert(media_id, previous_status);
-            }
+            },
             PendingRollback::Score {
                 previous_score,
                 previous_progress,
@@ -1901,7 +2182,7 @@ impl AppState {
                         item.entry.progress = previous_progress;
                     }
                 }
-            }
+            },
             PendingRollback::Notes { previous_notes, .. } => {
                 if let Some(item) = self.library.get_mut(media_id) {
                     item.notes = previous_notes;
@@ -1910,7 +2191,7 @@ impl AppState {
                 {
                     item.notes = previous_notes;
                 }
-            }
+            },
             PendingRollback::Delete {
                 media_type,
                 previous_status,
@@ -1922,7 +2203,7 @@ impl AppState {
                     lib.restore_item(previous_status, previous_index, *item);
                 }
                 self.status_index[media_type.index()].insert(media_id, previous_status);
-            }
+            },
             PendingRollback::Add {
                 media_type,
                 inserted_locally,
@@ -1933,7 +2214,7 @@ impl AppState {
                 if inserted_locally && let Some(lib) = self.library_for_mut(media_type) {
                     lib.remove_item(media_id);
                 }
-            }
+            },
         }
     }
 
@@ -1982,7 +2263,7 @@ impl AppState {
                 let start = self.seasonals.offset.min(total.saturating_sub(1));
                 let end = (start + cols * 2).min(total).min(start + 32);
                 self.collect_seasonal_cover_range(items, start, end)
-            }
+            },
             BrowseViewMode::Grid => {
                 if total == 0 {
                     return Vec::new();
@@ -1993,7 +2274,7 @@ impl AppState {
                 let start = (row_offset * cols).min(total.saturating_sub(1));
                 let end = ((row_offset + rows + 1) * cols).min(total).min(start + 32);
                 self.collect_seasonal_cover_range(items, start, end)
-            }
+            },
             BrowseViewMode::List => {
                 Self::prefetch_cover_window(total, self.seasonals.selected, |visible_idx| {
                     let &idx = self.seasonals.visible_indices.get(visible_idx)?;
@@ -2001,7 +2282,7 @@ impl AppState {
                     let url = item.cover_url.as_ref().filter(|u| !u.trim().is_empty())?;
                     Some((item.id, url.clone()))
                 })
-            }
+            },
         }
     }
 

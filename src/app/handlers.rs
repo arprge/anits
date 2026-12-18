@@ -1,12 +1,12 @@
 //! Keyboard, mouse, paste input handlers and library mutation actions for `AppState`.
 
 use std::collections::HashMap;
-use std::time::Instant;
 
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Position;
+use ratatui::style::Color;
 
 use crate::config::{
     ANILIST_OAUTH_PIN, DEFAULT_CLIENT_ID, KeymapConfig, ScoreFormatPreference, ThemePalette,
@@ -19,7 +19,7 @@ use crate::domain::{
 
 use super::{
     ActiveModal, AppCommand, AppPage, AppState, AuthField, AuthScreenState, FilterScope, FocusPane,
-    MouseOutcome, PasteOutcome, SEARCH_DEBOUNCE, Screen, SidebarItem, ToastLevel,
+    MouseOutcome, PasteOutcome, Screen, SidebarItem, ToastLevel,
 };
 
 /// Maps non-ASCII characters from common non-Latin keyboard layouts (Cyrillic
@@ -220,7 +220,7 @@ impl AppState {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left)
             | MouseEventKind::ScrollDown
-            | MouseEventKind::ScrollUp => {}
+            | MouseEventKind::ScrollUp => {},
             _ => return MouseOutcome::ignored(),
         }
 
@@ -249,7 +249,7 @@ impl AppState {
                             changed: true,
                             commands: Vec::new(),
                         }
-                    }
+                    },
                     AuthField::Token | AuthField::OpenUrl | AuthField::Submit => {
                         auth.focused = AuthField::Token;
                         auth.token.push_str(trimmed);
@@ -258,9 +258,9 @@ impl AppState {
                             changed: true,
                             commands: Vec::new(),
                         }
-                    }
+                    },
                 }
-            }
+            },
             Screen::Library => {
                 if self.modal == ActiveModal::NotesEditor {
                     let sanitized = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -279,14 +279,11 @@ impl AppState {
                     if trimmed.is_empty() {
                         return PasteOutcome::default();
                     }
-                    self.search_add.query.push_str(trimmed);
-                    self.search_add.error = None;
-                    if self.search_add.query.trim().len() >= 2 {
-                        self.search_add.debounce_deadline = Some(Instant::now() + SEARCH_DEBOUNCE);
-                    }
+                    self.search_add.insert_str(trimmed);
+                    let commands = self.on_search_add_query_edited();
                     return PasteOutcome {
                         changed: true,
-                        commands: Vec::new(),
+                        commands,
                     };
                 }
                 if self.modal != ActiveModal::None {
@@ -308,7 +305,7 @@ impl AppState {
                             changed: true,
                             commands: self.ensure_covers_commands(),
                         }
-                    }
+                    },
                     AppPage::Seasonals => {
                         if !self.seasonals.filter_active {
                             return PasteOutcome::default();
@@ -320,9 +317,9 @@ impl AppState {
                             changed: true,
                             commands: self.ensure_seasonal_covers_commands(),
                         }
-                    }
+                    },
                 }
-            }
+            },
         }
     }
 
@@ -361,12 +358,12 @@ impl AppState {
                 AuthField::ClientId => {
                     auth.client_id.clear();
                     auth.error = None;
-                }
+                },
                 AuthField::Token => {
                     auth.token.clear();
                     auth.error = None;
-                }
-                AuthField::OpenUrl | AuthField::Submit => {}
+                },
+                AuthField::OpenUrl | AuthField::Submit => {},
             }
             return Vec::new();
         }
@@ -375,17 +372,17 @@ impl AppState {
             KeyCode::Tab | KeyCode::Down => {
                 auth.focused = auth.focused.next(auth.show_custom_client_id);
                 Vec::new()
-            }
+            },
             KeyCode::BackTab | KeyCode::Up => {
                 auth.focused = auth.focused.prev(auth.show_custom_client_id);
                 Vec::new()
-            }
+            },
             KeyCode::Esc => vec![AppCommand::Quit],
             KeyCode::Enter => match auth.focused {
                 AuthField::ClientId => {
                     auth.focused = auth.focused.next(auth.show_custom_client_id);
                     Vec::new()
-                }
+                },
                 AuthField::OpenUrl => open_auth_url(auth),
                 AuthField::Token => {
                     if !auth.client_id.trim().is_empty() && !auth.token.trim().is_empty() {
@@ -394,7 +391,7 @@ impl AppState {
                         auth.focused = auth.focused.next(auth.show_custom_client_id);
                         Vec::new()
                     }
-                }
+                },
                 AuthField::Submit => submit_auth_form(auth),
             },
             KeyCode::Backspace => {
@@ -402,33 +399,33 @@ impl AppState {
                     AuthField::ClientId => {
                         auth.client_id.pop();
                         auth.error = None;
-                    }
+                    },
                     AuthField::Token => {
                         auth.token.pop();
                         auth.error = None;
-                    }
-                    AuthField::OpenUrl | AuthField::Submit => {}
+                    },
+                    AuthField::OpenUrl | AuthField::Submit => {},
                 }
                 Vec::new()
-            }
+            },
             KeyCode::Char(ch) if !has_ctrl && !has_alt => match auth.focused {
                 AuthField::ClientId => {
                     auth.client_id.push(ch);
                     auth.error = None;
                     Vec::new()
-                }
+                },
                 AuthField::Token => {
                     auth.token.push(ch);
                     auth.error = None;
                     Vec::new()
-                }
+                },
                 AuthField::OpenUrl | AuthField::Submit => {
                     if ch == 'q' {
                         vec![AppCommand::Quit]
                     } else {
                         Vec::new()
                     }
-                }
+                },
             },
             _ => Vec::new(),
         }
@@ -512,10 +509,10 @@ impl AppState {
                             SidebarItem::Status(status) => {
                                 self.focus = FocusPane::Table;
                                 MouseOutcome::with_commands(self.switch_active_status(status))
-                            }
+                            },
                             SidebarItem::LogOut => {
                                 MouseOutcome::with_commands(self.perform_logout())
-                            }
+                            },
                         };
                     }
                 }
@@ -572,7 +569,7 @@ impl AppState {
                     changed,
                     commands: Vec::new(),
                 }
-            }
+            },
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = matches!(mouse.kind, MouseEventKind::ScrollDown);
                 if self.layout.details_pane.contains(pos) {
@@ -604,7 +601,7 @@ impl AppState {
                 }
 
                 MouseOutcome::ignored()
-            }
+            },
             _ => MouseOutcome::ignored(),
         }
     }
@@ -711,19 +708,19 @@ impl AppState {
                             .and_then(|score| Point3Score::ALL.iter().position(|&s| s == score))
                             .unwrap_or(0);
                         self.modal = ActiveModal::RatingPicker { selected };
-                    }
+                    },
                     ScoreFormat::Point5 => {
                         let selected = item.entry.score.map_or(0, |raw| {
                             usize::from(5u8.saturating_sub(ScoreFormat::raw_to_point5(raw)))
                         });
                         self.modal = ActiveModal::RatingPicker { selected };
-                    }
+                    },
                     ScoreFormat::Point10Decimal | ScoreFormat::Point10 | ScoreFormat::Point100 => {
                         self.rating_input = format.format_input_initial(item.entry.score);
                         self.rating_input_error = None;
                         self.clear_rating_input_on_edit = true;
                         self.modal = ActiveModal::RatingPicker { selected: 0 };
-                    }
+                    },
                 }
             }
             return Vec::new();
@@ -774,15 +771,15 @@ impl AppState {
                         return self.ensure_covers_commands();
                     }
                     return Vec::new();
-                }
+                },
                 KeyCode::Char(c @ '1'..='6') => {
                     let idx = (c as usize) - ('1' as usize);
                     if let Some(status) = LibraryStatus::from_index(idx) {
                         return self.switch_active_status(status);
                     }
                     return Vec::new();
-                }
-                _ => {}
+                },
+                _ => {},
             }
         }
 
@@ -801,7 +798,7 @@ impl AppState {
                     };
                 }
                 Vec::new()
-            }
+            },
             FocusPane::Table | FocusPane::Sidebar => {
                 let len = self.visible_rows.len();
                 if len == 0 {
@@ -818,7 +815,7 @@ impl AppState {
                     return self.ensure_covers_commands();
                 }
                 Vec::new()
-            }
+            },
         }
     }
 
@@ -868,14 +865,14 @@ impl AppState {
                         Some(SidebarItem::Status(status)) => {
                             self.focus = FocusPane::Table;
                             self.switch_active_status(status)
-                        }
+                        },
                         Some(SidebarItem::LogOut) => self.perform_logout(),
                         None => Vec::new(),
                     }
                 } else {
                     Vec::new()
                 }
-            }
+            },
             FocusPane::Table => {
                 if is_down {
                     if self.table_selected + 1 < self.visible_rows.len() {
@@ -916,7 +913,7 @@ impl AppState {
                 } else {
                     Vec::new()
                 }
-            }
+            },
             FocusPane::Details => {
                 if is_down {
                     self.description_scroll = self.description_scroll.saturating_add(1);
@@ -926,7 +923,7 @@ impl AppState {
                     self.description_scroll = 0;
                 }
                 Vec::new()
-            }
+            },
         }
     }
 
@@ -941,17 +938,17 @@ impl AppState {
                     self.description_scroll = 0;
                     self.rebuild_visible_rows();
                     self.ensure_covers_commands()
-                }
+                },
                 KeyCode::Char('n') => {
                     self.filter_active = false;
                     self.focus = self.focus.next();
                     Vec::new()
-                }
+                },
                 KeyCode::Char('p') => {
                     self.filter_active = false;
                     self.focus = self.focus.prev();
                     Vec::new()
-                }
+                },
                 _ => Vec::new(),
             };
         }
@@ -967,12 +964,12 @@ impl AppState {
                 self.description_scroll = 0;
                 self.rebuild_visible_rows();
                 self.ensure_covers_commands()
-            }
+            },
             KeyCode::Enter | KeyCode::Tab => {
                 self.filter_active = false;
                 self.focus = FocusPane::Table;
                 Vec::new()
-            }
+            },
             KeyCode::Backspace => {
                 if self.filter_query.pop().is_some() {
                     self.description_scroll = 0;
@@ -980,13 +977,13 @@ impl AppState {
                     return self.ensure_covers_commands();
                 }
                 Vec::new()
-            }
+            },
             KeyCode::Char(ch) => {
                 self.filter_query.push(ch);
                 self.description_scroll = 0;
                 self.rebuild_visible_rows();
                 self.ensure_covers_commands()
-            }
+            },
             _ => Vec::new(),
         }
     }
@@ -1053,7 +1050,32 @@ impl AppState {
         vec![AppCommand::SaveAppConfig(self.app_config.clone())]
     }
 
+    pub(super) fn toggle_transparent_background(&mut self) -> Vec<AppCommand> {
+        if ThemePalette::is_terminal_theme(&self.app_config.theme) {
+            return Vec::new();
+        }
+        let transparent = self.app_config.colors.background == Some(Color::Reset);
+        self.app_config.colors.background = if transparent {
+            self.app_config.terminal_tint = crate::config::TerminalTintMode::Off;
+            None
+        } else {
+            Some(Color::Reset)
+        };
+        self.palette = ThemePalette::from_config(&self.app_config);
+        self.set_toast(
+            format!(
+                "Transparent background: {}",
+                if transparent { "Off" } else { "On" }
+            ),
+            ToastLevel::Success,
+        );
+        vec![AppCommand::SaveAppConfig(self.app_config.clone())]
+    }
+
     pub(super) fn cycle_terminal_tint(&mut self) -> Vec<AppCommand> {
+        if self.palette.background != Color::Reset {
+            return Vec::new();
+        }
         self.app_config.terminal_tint = self.app_config.terminal_tint.next();
         self.set_toast(
             format!(

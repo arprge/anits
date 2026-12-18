@@ -8,8 +8,8 @@ use ratatui::layout::Position;
 use crate::config::KeymapConfig;
 use crate::current_unix_secs;
 use crate::domain::{
-    AnimeSeason, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia, LibraryEntry,
-    LibraryStatus, MediaId, MediaType,
+    AnimeSeason, BrowsePageInfo, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia,
+    LibraryEntry, LibraryStatus, MediaId, MediaType,
 };
 
 use super::handlers::{focus_pane_outcome, scroll_description, scroll_selection};
@@ -39,6 +39,16 @@ impl AppState {
                 if self.layout.season_next_btn.contains(pos) {
                     self.seasonals.filter_active = false;
                     return MouseOutcome::with_commands(self.step_season(1));
+                }
+
+                if self.layout.browse_page_prev_btn.contains(pos) {
+                    self.seasonals.filter_active = false;
+                    return MouseOutcome::with_commands(self.browse_page_delta(-1));
+                }
+
+                if self.layout.browse_page_next_btn.contains(pos) {
+                    self.seasonals.filter_active = false;
+                    return MouseOutcome::with_commands(self.browse_page_delta(1));
                 }
 
                 if self.layout.filter_bar.contains(pos) {
@@ -148,7 +158,7 @@ impl AppState {
                     changed,
                     commands: Vec::new(),
                 }
-            }
+            },
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = matches!(mouse.kind, MouseEventKind::ScrollDown);
                 if self.layout.details_pane.contains(pos)
@@ -196,7 +206,7 @@ impl AppState {
                 }
 
                 MouseOutcome::ignored()
-            }
+            },
             _ => MouseOutcome::ignored(),
         }
     }
@@ -214,6 +224,7 @@ impl AppState {
         self.seasonals.description_scroll = 0;
         self.seasonals.selected = 0;
         self.seasonals.offset = 0;
+        self.seasonals.reset_page();
         if self.seasonals.has_bundle(self.seasonals.media_type) {
             self.seasonals.loading = false;
             self.seasonals.error = None;
@@ -248,6 +259,7 @@ impl AppState {
         self.seasonals.selected = 0;
         self.seasonals.offset = 0;
         self.seasonals.description_scroll = 0;
+        self.seasonals.reset_page();
         self.set_brief_toast(format!("Browse: {}", next.label()));
         if self.seasonals.has_bundle(next) {
             self.seasonals.loading = false;
@@ -269,17 +281,18 @@ impl AppState {
             BrowseSection::ThisSeason => {
                 self.seasonals.season = cur_season;
                 self.seasonals.year = cur_year;
-            }
+            },
             BrowseSection::NextSeason => {
                 let (next_s, next_y) = cur_season.next(cur_year);
                 self.seasonals.season = next_s;
                 self.seasonals.year = next_y;
-            }
-            BrowseSection::Trending | BrowseSection::Popular | BrowseSection::TopRated => {}
+            },
+            BrowseSection::Trending | BrowseSection::Popular | BrowseSection::TopRated => {},
         }
         self.seasonals.selected = 0;
         self.seasonals.offset = 0;
         self.seasonals.description_scroll = 0;
+        self.seasonals.reset_page();
         if self.seasonals.has_bundle(self.seasonals.media_type) {
             self.seasonals.loading = false;
             self.seasonals.error = None;
@@ -310,13 +323,19 @@ impl AppState {
         self.seasonals.request_seq = self.seasonals.request_seq.wrapping_add(1);
         let request_seq = self.seasonals.request_seq;
         self.seasonals.loading = true;
+        self.seasonals.page_loading = None;
+        self.seasonals.page = 1;
+        self.seasonals.page_info = BrowsePageInfo::default();
         self.seasonals.error = None;
         if force {
+            self.seasonals
+                .page_cache
+                .retain(|key, _| key.media_type != media_type);
             match media_type {
                 MediaType::Anime => {
                     self.seasonals.anime_bundle_season = None;
                     self.seasonals.anime_bundle = None;
-                }
+                },
                 MediaType::Manga => self.seasonals.manga_bundle = None,
             }
         }
@@ -361,16 +380,18 @@ impl AppState {
             std::cmp::Ordering::Equal => {
                 self.seasonals.section = BrowseSection::ThisSeason;
                 AnimeSeason::current_from_unix(current_unix_secs())
-            }
+            },
         };
         self.seasonals.season = next_season;
         self.seasonals.year = next_year;
         self.seasonals.selected = 0;
         self.seasonals.offset = 0;
         self.seasonals.description_scroll = 0;
+        self.seasonals.reset_page();
         if self.seasonals.is_cached(next_season, next_year) {
             self.seasonals.request_seq = self.seasonals.request_seq.wrapping_add(1);
             self.seasonals.loading = false;
+            self.seasonals.page_loading = None;
             self.seasonals.error = None;
             self.rebuild_seasonal_visible_rows();
             self.ensure_seasonal_covers_commands()
@@ -383,23 +404,79 @@ impl AppState {
         let season = self.seasonals.season;
         let year = self.seasonals.year;
         if !force && self.seasonals.is_cached(season, year) {
+            self.seasonals.reset_page();
             self.rebuild_seasonal_visible_rows();
             return self.ensure_seasonal_covers_commands();
+        }
+        if force {
+            let key = super::BrowsePageKey::new(
+                MediaType::Anime,
+                BrowseSection::ThisSeason,
+                season,
+                year,
+                1,
+            );
+            self.seasonals.page_cache.remove(&key);
         }
         self.seasonals.request_seq = self.seasonals.request_seq.wrapping_add(1);
         let request_seq = self.seasonals.request_seq;
         self.seasonals.loading = true;
+        self.seasonals.page_loading = Some(1);
+        self.seasonals.page = 1;
+        self.seasonals.page_info = BrowsePageInfo::default();
         self.seasonals.error = None;
-        if force {
-            self.seasonals.cache.remove(&(season, year));
-        }
         self.seasonals.visible_indices.clear();
         self.seasonals.visible_title_highlights.clear();
-        vec![AppCommand::FetchSeasonals {
+        vec![AppCommand::FetchBrowsePage {
+            media_type: MediaType::Anime,
+            section: BrowseSection::ThisSeason,
             season,
             year,
+            page: 1,
             request_seq,
         }]
+    }
+
+    fn go_to_browse_page(&mut self, target: u32) -> Vec<AppCommand> {
+        if target == 0 {
+            return Vec::new();
+        }
+        let key = self.seasonals.page_key(target);
+        if let Some(cached) = self.seasonals.cached_page(&key).cloned() {
+            self.seasonals.request_seq = self.seasonals.request_seq.wrapping_add(1);
+            self.seasonals.page_loading = None;
+            self.seasonals.loading = false;
+            self.seasonals.page = target;
+            self.seasonals.page_info = cached.info;
+            self.seasonals.selected = 0;
+            self.seasonals.offset = 0;
+            self.seasonals.description_scroll = 0;
+            self.rebuild_seasonal_visible_rows();
+            return self.ensure_seasonal_covers_commands();
+        }
+        if self.seasonals.page_loading == Some(target) {
+            return Vec::new();
+        }
+        self.seasonals.request_seq = self.seasonals.request_seq.wrapping_add(1);
+        let request_seq = self.seasonals.request_seq;
+        self.seasonals.page_loading = Some(target);
+        vec![AppCommand::FetchBrowsePage {
+            media_type: self.seasonals.media_type,
+            section: self.seasonals.section,
+            season: self.seasonals.season,
+            year: self.seasonals.year,
+            page: target,
+            request_seq,
+        }]
+    }
+
+    fn browse_page_delta(&mut self, delta: i32) -> Vec<AppCommand> {
+        let target = match delta.cmp(&0) {
+            std::cmp::Ordering::Less => self.seasonals.page_info.prev_page(),
+            std::cmp::Ordering::Greater => self.seasonals.page_info.next_page(),
+            std::cmp::Ordering::Equal => None,
+        };
+        target.map_or_else(Vec::new, |target| self.go_to_browse_page(target))
     }
 
     pub fn rebuild_seasonal_visible_rows(&mut self) {
@@ -717,7 +794,18 @@ impl AppState {
         if KeymapConfig::matches(&keys.browse_season_current, key) {
             return self.step_season(0);
         }
+        if KeymapConfig::matches(&keys.browse_page_prev, key) {
+            return self.browse_page_delta(-1);
+        }
+        if KeymapConfig::matches(&keys.browse_page_next, key) {
+            return self.browse_page_delta(1);
+        }
         if KeymapConfig::matches(&keys.browse_refresh, key) {
+            if self.seasonals.page > 1 {
+                let key = self.seasonals.page_key(self.seasonals.page);
+                self.seasonals.page_cache.remove(&key);
+                return self.go_to_browse_page(self.seasonals.page);
+            }
             let (cur_s, cur_y) = AnimeSeason::current_from_unix(current_unix_secs());
             let (next_s, next_y) = cur_s.next(cur_y);
             let is_custom_season = self.seasonals.media_type == MediaType::Anime
@@ -783,11 +871,11 @@ impl AppState {
                 KeyCode::Char('n') => {
                     self.seasonals.focus = self.seasonals.focus.next();
                     Vec::new()
-                }
+                },
                 KeyCode::Char('p') => {
                     self.seasonals.focus = self.seasonals.focus.prev();
                     Vec::new()
-                }
+                },
                 _ => Vec::new(),
             };
         }
@@ -806,7 +894,7 @@ impl AppState {
                     self.rebuild_seasonal_visible_rows();
                     self.ensure_seasonal_covers_commands()
                 }
-            }
+            },
             KeyCode::Tab => {
                 if self.seasonals.view_mode == BrowseViewMode::Grid {
                     let sections = BrowseSection::sections_for(self.seasonals.media_type);
@@ -820,7 +908,7 @@ impl AppState {
                     FocusPane::Sidebar
                 };
                 Vec::new()
-            }
+            },
             KeyCode::BackTab => {
                 if self.seasonals.view_mode == BrowseViewMode::Grid {
                     let sections = BrowseSection::sections_for(self.seasonals.media_type);
@@ -834,7 +922,7 @@ impl AppState {
                     FocusPane::Sidebar
                 };
                 Vec::new()
-            }
+            },
             KeyCode::Char('h') | KeyCode::Left => {
                 if matches!(
                     self.seasonals.view_mode,
@@ -853,7 +941,7 @@ impl AppState {
                     self.seasonals.focus = FocusPane::Sidebar;
                     Vec::new()
                 }
-            }
+            },
             KeyCode::Char('l') | KeyCode::Right => {
                 if matches!(
                     self.seasonals.view_mode,
@@ -872,7 +960,7 @@ impl AppState {
                     self.seasonals.focus = FocusPane::Sidebar;
                     Vec::new()
                 }
-            }
+            },
             KeyCode::Char(c @ '1'..='5') => {
                 if self.seasonals.view_mode == BrowseViewMode::Grid {
                     return Vec::new();
@@ -884,7 +972,7 @@ impl AppState {
                 } else {
                     Vec::new()
                 }
-            }
+            },
             _ => self.handle_seasonals_focused_pane_key(key),
         }
     }
@@ -969,14 +1057,14 @@ impl AppState {
                 } else {
                     Vec::new()
                 }
-            }
+            },
             FocusPane::Table => {
                 if is_down {
                     match self.seasonals.view_mode {
                         BrowseViewMode::Carousel => {
                             self.seasonals.focus = FocusPane::Sidebar;
                             Vec::new()
-                        }
+                        },
                         BrowseViewMode::Grid => {
                             let total = self.seasonals.visible_indices.len();
                             if total > 0 {
@@ -992,7 +1080,7 @@ impl AppState {
                                 }
                             }
                             Vec::new()
-                        }
+                        },
                         BrowseViewMode::List => {
                             let total = self.seasonals.visible_indices.len();
                             if self.seasonals.selected + 1 < total {
@@ -1002,7 +1090,7 @@ impl AppState {
                             } else {
                                 Vec::new()
                             }
-                        }
+                        },
                     }
                 } else if is_up {
                     match self.seasonals.view_mode {
@@ -1016,7 +1104,7 @@ impl AppState {
                             } else {
                                 Vec::new()
                             }
-                        }
+                        },
                         BrowseViewMode::List => {
                             if self.seasonals.selected >= 1 {
                                 self.seasonals.selected -= 1;
@@ -1025,7 +1113,7 @@ impl AppState {
                             } else {
                                 Vec::new()
                             }
-                        }
+                        },
                     }
                 } else if is_top {
                     if !self.seasonals.visible_indices.is_empty() && self.seasonals.selected != 0 {
@@ -1058,7 +1146,7 @@ impl AppState {
                 } else {
                     Vec::new()
                 }
-            }
+            },
             FocusPane::Details => {
                 if is_down {
                     self.seasonals.description_scroll =
@@ -1070,7 +1158,7 @@ impl AppState {
                     self.seasonals.description_scroll = 0;
                 }
                 Vec::new()
-            }
+            },
         }
     }
 
@@ -1088,11 +1176,11 @@ impl AppState {
                 self.seasonals.description_scroll = 0;
                 self.rebuild_seasonal_visible_rows();
                 self.ensure_seasonal_covers_commands()
-            }
+            },
             KeyCode::Enter | KeyCode::Tab => {
                 self.seasonals.filter_active = false;
                 Vec::new()
-            }
+            },
             KeyCode::Backspace => {
                 if self.seasonals.filter_query.pop().is_some() {
                     self.seasonals.description_scroll = 0;
@@ -1100,15 +1188,60 @@ impl AppState {
                     return self.ensure_seasonal_covers_commands();
                 }
                 Vec::new()
-            }
+            },
             KeyCode::Char(ch) => {
                 self.seasonals.filter_query.push(ch);
                 self.seasonals.description_scroll = 0;
                 self.rebuild_seasonal_visible_rows();
                 self.ensure_seasonal_covers_commands()
-            }
+            },
             _ => Vec::new(),
         }
+    }
+
+    pub(super) fn on_search_add_query_edited(&mut self) -> Vec<AppCommand> {
+        self.search_add.error = None;
+        let trimmed = self.search_add.query.trim().to_owned();
+        if trimmed.is_empty() {
+            self.search_add.last_searched_query.clear();
+            self.search_add.results.clear();
+            self.search_add.selected = 0;
+            self.search_add.offset = 0;
+            self.search_add.loading = false;
+            self.search_add.debounce_deadline = None;
+            self.search_add.request_seq = self.search_add.request_seq.wrapping_add(1);
+            return Vec::new();
+        }
+        if !self.search_add.needs_search()
+            && (!self.search_add.results.is_empty() || self.search_add.loading)
+        {
+            self.search_add.debounce_deadline = None;
+            return Vec::new();
+        }
+        let media_type = self.search_add.media_type;
+        let cache_key = (media_type, trimmed.to_ascii_lowercase());
+        if let Some(cached) = self.search_add.cache.get(&cache_key).cloned() {
+            self.search_add.loading = false;
+            self.search_add.debounce_deadline = None;
+            self.search_add.last_searched_query = trimmed;
+            self.search_add.last_searched_type = media_type;
+            self.search_add.results = cached;
+            self.search_add.selected = 0;
+            self.search_add.offset = 0;
+            return self.ensure_search_add_covers_commands();
+        }
+        if trimmed.chars().count() >= 2 {
+            self.search_add.loading = false;
+            self.search_add.debounce_deadline = Some(Instant::now() + SEARCH_DEBOUNCE);
+        } else {
+            self.search_add.loading = false;
+            self.search_add.debounce_deadline = None;
+            self.search_add.last_searched_query.clear();
+            self.search_add.results.clear();
+            self.search_add.selected = 0;
+            self.search_add.offset = 0;
+        }
+        Vec::new()
     }
 
     pub(super) fn handle_search_add_modal_key(&mut self, key: KeyEvent) -> Vec<AppCommand> {
@@ -1117,51 +1250,109 @@ impl AppState {
 
         if has_ctrl {
             return match key.code {
-                KeyCode::Char('u') => {
-                    self.search_add.query.clear();
-                    self.search_add.last_searched_query.clear();
-                    self.search_add.results.clear();
-                    self.search_add.selected = 0;
-                    self.search_add.offset = 0;
-                    self.search_add.error = None;
-                    self.search_add.debounce_deadline = None;
+                KeyCode::Char('a') => {
+                    self.search_add.move_home();
                     Vec::new()
-                }
-                KeyCode::Char('p' | 'k') => {
+                },
+                KeyCode::Char('e') => {
+                    self.search_add.move_end();
+                    Vec::new()
+                },
+                KeyCode::Left => {
+                    self.search_add.move_word_left();
+                    Vec::new()
+                },
+                KeyCode::Right => {
+                    self.search_add.move_word_right();
+                    Vec::new()
+                },
+                KeyCode::Char('w') | KeyCode::Backspace => {
+                    if self.search_add.delete_word_before() {
+                        self.on_search_add_query_edited()
+                    } else {
+                        Vec::new()
+                    }
+                },
+                KeyCode::Char('k') => {
+                    if self.search_add.kill_to_end() {
+                        self.on_search_add_query_edited()
+                    } else {
+                        Vec::new()
+                    }
+                },
+                KeyCode::Char('u') => {
+                    self.search_add.clear_query();
+                    self.on_search_add_query_edited()
+                },
+                KeyCode::Char('p') => {
                     self.search_add.selected = self.search_add.selected.saturating_sub(1);
                     self.ensure_search_add_covers_commands()
-                }
+                },
                 KeyCode::Char('n' | 'j') => {
                     if self.search_add.selected + 1 < self.search_add.results.len() {
                         self.search_add.selected += 1;
                     }
                     self.ensure_search_add_covers_commands()
-                }
+                },
                 _ => Vec::new(),
             };
         }
 
         if has_alt {
-            return Vec::new();
+            return match key.code {
+                KeyCode::Char('b') | KeyCode::Left => {
+                    self.search_add.move_word_left();
+                    Vec::new()
+                },
+                KeyCode::Char('f') | KeyCode::Right => {
+                    self.search_add.move_word_right();
+                    Vec::new()
+                },
+                KeyCode::Backspace => {
+                    if self.search_add.delete_word_before() {
+                        self.on_search_add_query_edited()
+                    } else {
+                        Vec::new()
+                    }
+                },
+                _ => Vec::new(),
+            };
         }
 
         match key.code {
             KeyCode::Esc => {
                 self.modal = ActiveModal::None;
+                self.search_add.detail_open = false;
                 self.search_add.debounce_deadline = None;
                 Vec::new()
-            }
+            },
             KeyCode::Tab => self.toggle_search_add_media_type(),
+            KeyCode::Left => {
+                self.search_add.move_left();
+                Vec::new()
+            },
+            KeyCode::Right => {
+                self.search_add.move_right();
+                Vec::new()
+            },
+            KeyCode::Home => {
+                self.search_add.move_home();
+                Vec::new()
+            },
+            KeyCode::End => {
+                self.search_add.move_end();
+                Vec::new()
+            },
             KeyCode::Up => {
                 self.search_add.selected = self.search_add.selected.saturating_sub(1);
                 self.ensure_search_add_covers_commands()
-            }
+            },
             KeyCode::Down => {
                 if self.search_add.selected + 1 < self.search_add.results.len() {
                     self.search_add.selected += 1;
                 }
                 self.ensure_search_add_covers_commands()
-            }
+            },
             KeyCode::Enter => {
                 if self.search_add.needs_search()
                     || ((self.search_add.results.is_empty() || self.search_add.error.is_some())
@@ -1169,40 +1360,32 @@ impl AppState {
                         && !self.search_add.query.trim().is_empty())
                 {
                     self.trigger_search_add()
-                } else if let Some(media) = self.search_add.selected_media().cloned() {
-                    self.add_catalog_media_to_status(&media, LibraryStatus::Planning, true)
+                } else if self.search_add.selected_media().is_some() {
+                    self.search_add.detail_open = true;
+                    self.modal = ActiveModal::MediaDetail { scroll: 0 };
+                    Vec::new()
                 } else {
                     Vec::new()
                 }
-            }
+            },
             KeyCode::Backspace => {
-                if self.search_add.query.pop().is_some() {
-                    self.search_add.error = None;
-                    let len = self.search_add.query.trim().len();
-                    if len == 0 {
-                        self.search_add.last_searched_query.clear();
-                        self.search_add.results.clear();
-                        self.search_add.selected = 0;
-                        self.search_add.offset = 0;
-                        self.search_add.debounce_deadline = None;
-                    } else if len >= 2 {
-                        self.search_add.debounce_deadline = Some(Instant::now() + SEARCH_DEBOUNCE);
-                    } else {
-                        self.search_add.debounce_deadline = None;
-                    }
-                }
-                Vec::new()
-            }
-            KeyCode::Char(ch) => {
-                self.search_add.query.push(ch);
-                self.search_add.error = None;
-                if self.search_add.query.trim().len() >= 2 {
-                    self.search_add.debounce_deadline = Some(Instant::now() + SEARCH_DEBOUNCE);
+                if self.search_add.backspace() {
+                    self.on_search_add_query_edited()
                 } else {
-                    self.search_add.debounce_deadline = None;
+                    Vec::new()
                 }
-                Vec::new()
-            }
+            },
+            KeyCode::Delete => {
+                if self.search_add.delete() {
+                    self.on_search_add_query_edited()
+                } else {
+                    Vec::new()
+                }
+            },
+            KeyCode::Char(ch) => {
+                self.search_add.insert_char(ch);
+                self.on_search_add_query_edited()
+            },
             _ => Vec::new(),
         }
     }

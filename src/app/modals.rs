@@ -71,6 +71,11 @@ impl AppState {
                         if self.layout.help_tint_row.contains(pos) {
                             return MouseOutcome::with_commands(self.cycle_terminal_tint());
                         }
+                        if self.layout.help_transparent_row.contains(pos) {
+                            return MouseOutcome::with_commands(
+                                self.toggle_transparent_background(),
+                            );
+                        }
                         if self.layout.help_notifications_row.contains(pos) {
                             self.modal = ActiveModal::NotificationSettings;
                             return MouseOutcome::redraw();
@@ -79,21 +84,21 @@ impl AppState {
                             return MouseOutcome::with_commands(vec![AppCommand::ReloadConfig]);
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                     ActiveModal::StatusPicker { .. } => {
                         if let Some(idx) = self.clicked_modal_list_index(pos, count) {
                             self.close_modal();
                             return MouseOutcome::with_commands(self.confirm_status_picker(idx));
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                     ActiveModal::SortPicker { .. } => {
                         if let Some(idx) = self.clicked_modal_list_index(pos, count) {
                             self.close_modal();
                             return MouseOutcome::with_commands(self.confirm_sort_picker(idx));
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                     ActiveModal::SearchAdd => {
                         if self.layout.search_add_media_toggle.contains(pos) {
                             return MouseOutcome::with_commands(
@@ -109,22 +114,15 @@ impl AppState {
                             && idx < self.search_add.results.len()
                         {
                             if self.search_add.selected == idx {
-                                if let Some(media) = self.search_add.results.get(idx).cloned() {
-                                    return MouseOutcome::with_commands(
-                                        self.add_catalog_media_to_status(
-                                            &media,
-                                            LibraryStatus::Planning,
-                                            true,
-                                        ),
-                                    );
-                                }
-                            } else {
-                                self.search_add.selected = idx;
+                                self.search_add.detail_open = true;
+                                self.modal = ActiveModal::MediaDetail { scroll: 0 };
                                 return MouseOutcome::redraw();
                             }
+                            self.search_add.selected = idx;
+                            return MouseOutcome::redraw();
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                     ActiveModal::RatingPicker { .. } => {
                         let format = self.effective_score_format();
                         if format.uses_choice_picker()
@@ -136,9 +134,9 @@ impl AppState {
                             );
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                 }
-            }
+            },
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = matches!(mouse.kind, MouseEventKind::ScrollDown);
                 match self.modal {
@@ -148,14 +146,14 @@ impl AppState {
                             return MouseOutcome::redraw();
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                     ActiveModal::SortPicker { selected } => {
                         if let Some(next) = step_picker_scroll(selected, count, down) {
                             self.modal = ActiveModal::SortPicker { selected: next };
                             return MouseOutcome::redraw();
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                     ActiveModal::RatingPicker { selected } => {
                         let format = self.effective_score_format();
                         if format.uses_choice_picker() {
@@ -168,7 +166,7 @@ impl AppState {
                             self.step_rating_input(format, if down { -1 } else { 1 });
                             MouseOutcome::redraw()
                         }
-                    }
+                    },
                     ActiveModal::MediaDetail { scroll } => {
                         let next = if down {
                             scroll.saturating_add(1)
@@ -180,7 +178,7 @@ impl AppState {
                             return MouseOutcome::redraw();
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                     ActiveModal::SearchAdd => {
                         if let Some(next) =
                             step_picker_scroll(self.search_add.selected, count, down)
@@ -189,10 +187,10 @@ impl AppState {
                             return MouseOutcome::redraw();
                         }
                         MouseOutcome::ignored()
-                    }
+                    },
                     _ => MouseOutcome::ignored(),
                 }
-            }
+            },
             _ => MouseOutcome::ignored(),
         }
     }
@@ -232,56 +230,64 @@ impl AppState {
             ActiveModal::None | ActiveModal::NotesEditor | ActiveModal::SearchAdd => Vec::new(),
             ActiveModal::MediaDetail { scroll } => match key.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'i') => {
-                    self.modal = ActiveModal::None;
+                    if self.search_add.detail_open {
+                        self.search_add.detail_open = false;
+                        self.modal = ActiveModal::SearchAdd;
+                    } else {
+                        self.modal = ActiveModal::None;
+                    }
                     Vec::new()
-                }
+                },
                 KeyCode::Char('j') | KeyCode::Down => {
                     self.modal = ActiveModal::MediaDetail {
                         scroll: scroll.saturating_add(1),
                     };
                     Vec::new()
-                }
+                },
                 KeyCode::Char('k') | KeyCode::Up => {
                     self.modal = ActiveModal::MediaDetail {
                         scroll: scroll.saturating_sub(1),
                     };
                     Vec::new()
-                }
+                },
                 KeyCode::Char('g') | KeyCode::Home => {
                     self.modal = ActiveModal::MediaDetail { scroll: 0 };
                     Vec::new()
-                }
+                },
                 KeyCode::PageDown => {
                     self.modal = ActiveModal::MediaDetail {
                         scroll: scroll.saturating_add(5),
                     };
                     Vec::new()
-                }
+                },
                 KeyCode::PageUp => {
                     self.modal = ActiveModal::MediaDetail {
                         scroll: scroll.saturating_sub(5),
                     };
                     Vec::new()
-                }
+                },
                 KeyCode::Char('p') => {
+                    let media = self.selected_detail_media().cloned();
+                    self.search_add.detail_open = false;
                     self.modal = ActiveModal::None;
-                    let Some(media) = self.selected_seasonal_item().cloned() else {
+                    let Some(media) = media else {
                         return Vec::new();
                     };
                     self.add_catalog_media_to_status(&media, LibraryStatus::Planning, true)
-                }
+                },
                 KeyCode::Char('a') => {
-                    if let Some(media) = self.selected_seasonal_item() {
+                    if let Some(media) = self.selected_detail_media() {
                         let existing = self.library_status_for(media.media_type, media.id);
                         self.modal = ActiveModal::StatusPicker {
                             selected: existing
                                 .map_or(LibraryStatus::Planning.index(), LibraryStatus::index),
                         };
                     } else {
+                        self.search_add.detail_open = false;
                         self.modal = ActiveModal::None;
                     }
                     Vec::new()
-                }
+                },
                 KeyCode::Char('o') => self
                     .selected_site_url()
                     .map_or_else(Vec::new, |url| vec![AppCommand::OpenUrl(url)]),
@@ -294,15 +300,16 @@ impl AppState {
                 KeyCode::Esc | KeyCode::Char('q' | '?') | KeyCode::Enter => {
                     self.close_modal();
                     Vec::new()
-                }
+                },
                 KeyCode::Char('t') => self.cycle_theme(),
                 KeyCode::Char('s') => self.cycle_score_format(),
                 KeyCode::Char('c') => self.toggle_adaptive_cover_accent(),
                 KeyCode::Char('b') => self.cycle_terminal_tint(),
+                KeyCode::Char('T') => self.toggle_transparent_background(),
                 KeyCode::Char('n') => {
                     self.modal = ActiveModal::NotificationSettings;
                     Vec::new()
-                }
+                },
                 KeyCode::Char('r') => vec![AppCommand::ReloadConfig],
                 _ => Vec::new(),
             },
@@ -313,44 +320,41 @@ impl AppState {
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Backspace => {
                         self.modal = ActiveModal::Help;
                         return Vec::new();
-                    }
+                    },
                     KeyCode::Char('e' | ' ') | KeyCode::Enter => {
                         cfg.enabled = !cfg.enabled;
                         format!("Notifications: {}", on_off(cfg.enabled))
-                    }
+                    },
                     KeyCode::Char('p') => {
                         cfg.protocol = cfg.protocol.next();
                         format!("Delivery method: {}", cfg.protocol.display_name())
-                    }
+                    },
                     KeyCode::Char('a') => {
                         cfg.local_airing = !cfg.local_airing;
                         format!("New episode alerts: {}", on_off(cfg.local_airing))
-                    }
+                    },
                     KeyCode::Char('l') => {
                         cfg.airing_lists = cfg.airing_lists.next();
                         format!("Track airing from: {}", cfg.airing_lists.display_name())
-                    }
+                    },
                     KeyCode::Char('A') => {
                         cfg.anilist_account = !cfg.anilist_account;
                         format!("AniList inbox alerts: {}", on_off(cfg.anilist_account))
-                    }
+                    },
                     KeyCode::Char('i') => {
                         cfg.poll_interval_mins = cfg.next_poll_interval_mins();
                         format!("Check AniList every: {} min", cfg.poll_interval_mins)
-                    }
+                    },
                     KeyCode::Char('u') => {
                         cfg.only_when_unfocused = !cfg.only_when_unfocused;
-                        format!(
-                            "Only when unfocused: {}",
-                            on_off(cfg.only_when_unfocused)
-                        )
-                    }
+                        format!("Only when unfocused: {}", on_off(cfg.only_when_unfocused))
+                    },
                     KeyCode::Char('t') => return vec![AppCommand::SendTestNotification],
                     _ => return Vec::new(),
                 };
                 self.set_toast(toast_msg, ToastLevel::Success);
                 vec![AppCommand::SaveAppConfig(self.app_config.clone())]
-            }
+            },
             ActiveModal::StatusPicker { selected } => {
                 if let Some(next) = step_picker_key(selected, count, key.code) {
                     self.modal = ActiveModal::StatusPicker { selected: next };
@@ -360,18 +364,18 @@ impl AppState {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.close_modal();
                         Vec::new()
-                    }
+                    },
                     KeyCode::Enter => {
                         self.close_modal();
                         self.confirm_status_picker(selected)
-                    }
+                    },
                     _ => Vec::new(),
                 }
-            }
+            },
             ActiveModal::RatingPicker { selected } => {
                 let format = self.effective_score_format();
                 self.handle_rating_modal_key(key, format, selected)
-            }
+            },
             ActiveModal::SortPicker { selected } => {
                 if let Some(next) = step_picker_key(selected, count, key.code) {
                     self.modal = ActiveModal::SortPicker { selected: next };
@@ -381,22 +385,22 @@ impl AppState {
                     KeyCode::Esc | KeyCode::Char('q' | 's') => {
                         self.close_modal();
                         Vec::new()
-                    }
+                    },
                     KeyCode::Char('r' | ' ') => {
                         self.apply_sort(self.sort_field, self.sort_direction.toggle())
-                    }
+                    },
                     KeyCode::Char(ch @ '1'..='5') => {
                         let idx = usize::from((ch as u8) - b'1');
                         self.close_modal();
                         self.confirm_sort_picker(idx)
-                    }
+                    },
                     KeyCode::Enter => {
                         self.close_modal();
                         self.confirm_sort_picker(selected)
-                    }
+                    },
                     _ => Vec::new(),
                 }
-            }
+            },
         }
     }
 
@@ -451,11 +455,11 @@ impl AppState {
                 KeyCode::Esc | KeyCode::Char('q') => {
                     self.close_modal();
                     Vec::new()
-                }
+                },
                 KeyCode::Char('c' | '0') => {
                     self.close_modal();
                     self.apply_score_update(ScoreUpdate::Clear)
-                }
+                },
                 KeyCode::Char(ch @ '1'..='5') if format == ScoreFormat::Point5 => {
                     let stars = (ch as u8) - b'0';
                     self.close_modal();
@@ -463,16 +467,16 @@ impl AppState {
                         Some(raw) => self.apply_score_update(ScoreUpdate::Set(raw)),
                         None => Vec::new(),
                     }
-                }
+                },
                 KeyCode::Char(ch @ '1'..='3') if format == ScoreFormat::Point3 => {
                     let idx = usize::from((ch as u8) - b'1');
                     self.close_modal();
                     self.confirm_rating_choice(format, idx)
-                }
+                },
                 KeyCode::Enter => {
                     self.close_modal();
                     self.confirm_rating_choice(format, selected)
-                }
+                },
                 _ => Vec::new(),
             };
         }
@@ -509,18 +513,18 @@ impl AppState {
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.close_modal();
                 Vec::new()
-            }
+            },
             KeyCode::Char('c') => {
                 self.close_modal();
                 self.rating_input.clear();
                 self.apply_score_update(ScoreUpdate::Clear)
-            }
+            },
             KeyCode::Backspace => {
                 self.rating_input.pop();
                 self.clear_rating_input_on_edit = false;
                 self.rating_input_error = None;
                 Vec::new()
-            }
+            },
             KeyCode::Char(ch)
                 if ch.is_ascii_digit()
                     || (ch == '.'
@@ -537,16 +541,16 @@ impl AppState {
                 }
                 self.rating_input_error = None;
                 Vec::new()
-            }
+            },
             KeyCode::Enter => match format.parse_input(&self.rating_input) {
                 Ok(update) => {
                     self.close_modal();
                     self.apply_score_update(update)
-                }
+                },
                 Err(msg) => {
                     self.rating_input_error = Some(msg.to_owned());
                     Vec::new()
-                }
+                },
             },
             _ => Vec::new(),
         }
@@ -611,10 +615,15 @@ impl AppState {
     }
 
     fn confirm_status_picker(&mut self, selected: usize) -> Vec<AppCommand> {
-        if self.page == AppPage::Seasonals {
-            let Some(media) = self.selected_seasonal_item().cloned() else {
-                return Vec::new();
-            };
+        let catalog_media = if self.search_add.detail_open {
+            self.search_add.detail_open = false;
+            self.search_add.selected_media().cloned()
+        } else if self.page == AppPage::Seasonals {
+            self.selected_seasonal_item().cloned()
+        } else {
+            None
+        };
+        if let Some(media) = catalog_media {
             let target_mt = media.media_type;
             if selected == LibraryStatus::ALL.len() {
                 let media_id = media.id;
@@ -730,7 +739,7 @@ impl AppState {
                 } else {
                     return Vec::new();
                 }
-            }
+            },
             ScoreFormat::Point5 => match selected.cmp(&5) {
                 std::cmp::Ordering::Equal => ScoreUpdate::Clear,
                 std::cmp::Ordering::Less => {
@@ -739,7 +748,7 @@ impl AppState {
                         return Vec::new();
                     };
                     ScoreUpdate::Set(raw)
-                }
+                },
                 std::cmp::Ordering::Greater => return Vec::new(),
             },
             _ => return Vec::new(),
@@ -799,11 +808,11 @@ impl AppState {
                 KeyCode::Char('j') => {
                     self.notes_input.push('\n');
                     Vec::new()
-                }
+                },
                 KeyCode::Char('d' | 'u') => {
                     self.notes_input.clear();
                     Vec::new()
-                }
+                },
                 _ => Vec::new(),
             };
         }
@@ -812,20 +821,20 @@ impl AppState {
             KeyCode::Esc => {
                 self.modal = ActiveModal::None;
                 Vec::new()
-            }
+            },
             KeyCode::Enter if has_shift || has_alt => {
                 self.notes_input.push('\n');
                 Vec::new()
-            }
+            },
             KeyCode::Enter => self.commit_notes(),
             KeyCode::Backspace if !has_alt => {
                 self.notes_input.pop();
                 Vec::new()
-            }
+            },
             KeyCode::Char(ch) if !has_alt => {
                 self.notes_input.push(ch);
                 Vec::new()
-            }
+            },
             _ => Vec::new(),
         }
     }

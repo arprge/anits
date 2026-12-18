@@ -27,7 +27,9 @@ use crate::config::{
     save_app_config, save_auth_session,
 };
 use crate::current_unix_secs;
-use crate::domain::{LibraryCollection, LibraryStatus, MediaId, MediaType, ScoreUpdate};
+use crate::domain::{
+    BrowseFetch, LibraryCollection, LibraryStatus, MediaId, MediaType, ScoreUpdate,
+};
 use crate::notify::{
     NotificationMessage, NotificationState, collapse_batch, collect_local_airing_notifications,
     dispatch_notification, load_notification_state, next_airing_deadline,
@@ -35,9 +37,8 @@ use crate::notify::{
 };
 
 use super::{
-    AppCommand, AppEvent, AppPage, AppState, DEFAULT_COVER_AREA, PROGRESS_DEBOUNCE,
-    PendingRollback, QUIT_FLUSH_PACE_DELAY, QUIT_FLUSH_TIMEOUT, STARTUP_SNAPSHOT_FRESHNESS_SECS,
-    ToastLevel,
+    AppCommand, AppEvent, AppState, DEFAULT_COVER_AREA, PROGRESS_DEBOUNCE, PendingRollback,
+    QUIT_FLUSH_PACE_DELAY, QUIT_FLUSH_TIMEOUT, STARTUP_SNAPSHOT_FRESHNESS_SECS, ToastLevel,
 };
 
 static TERMINAL_BG_TINT_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -133,7 +134,7 @@ pub(super) fn pop_next_persist_op(queue: &mut VecDeque<PersistOp>) -> Option<Per
                         if rem_user.eq_ignore_ascii_case(username) =>
                     {
                         break;
-                    }
+                    },
                     PersistOp::SaveSnapshot {
                         username: next_user,
                         media_type: next_media_type,
@@ -145,8 +146,8 @@ pub(super) fn pop_next_persist_op(queue: &mut VecDeque<PersistOp>) -> Option<Per
                         *next_prune |= prune_covers;
                         superseded = true;
                         break;
-                    }
-                    _ => {}
+                    },
+                    _ => {},
                 }
             }
             if superseded {
@@ -390,30 +391,30 @@ pub async fn run_app_with_warnings<B: Backend>(
                     if let Some(active_covers) = active_covers {
                         prune_cover_cache(&persist_cache_dir.join("covers"), &active_covers).await;
                     }
-                }
+                },
                 PersistOp::RemoveSnapshot { username } => {
                     let dir = persist_cache_dir.clone();
                     let _ = tokio::task::spawn_blocking(move || {
                         remove_library_snapshot(&dir, &username);
                     })
                     .await;
-                }
+                },
                 PersistOp::SaveAuthSession(session) => {
                     let res =
                         tokio::task::spawn_blocking(move || save_auth_session(&session)).await;
                     report_persist_result(&persist_app_tx, "auth session", "Auth", res);
-                }
+                },
                 PersistOp::SaveAppConfig(cfg) => {
                     let res = tokio::task::spawn_blocking(move || save_app_config(&cfg)).await;
                     report_persist_result(&persist_app_tx, "config", "Config", res);
-                }
+                },
                 PersistOp::SaveNotificationState(notif_state) => {
                     let dir = persist_cache_dir.clone();
                     let _ = tokio::task::spawn_blocking(move || {
                         let _ = save_notification_state(&dir, &notif_state);
                     })
                     .await;
-                }
+                },
             }
         }
     });
@@ -546,15 +547,7 @@ pub async fn run_app_with_warnings<B: Backend>(
                 if execute_commands(&mut state, &mut ctx, cmds) {
                     should_quit = true;
                 }
-                let matches_selected = match state.page {
-                    AppPage::Library => {
-                        state.selected_item().is_some_and(|item| item.id == media_id)
-                    }
-                    AppPage::Seasonals => state
-                        .selected_seasonal_item()
-                        .is_some_and(|item| item.id == media_id),
-                };
-                if matches_selected {
+                if state.visible_cover_ids.contains(&media_id) {
                     needs_redraw = true;
                 }
             }
@@ -675,16 +668,16 @@ fn execute_commands(
                                 username,
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                         Err(err) => {
                             let _ = app_tx.send(AppEvent::AuthFailed {
                                 error: format_anilist_error(&err),
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                     }
                 });
-            }
+            },
             AppCommand::FetchLibrary(media_type) => {
                 let Some(username) = state.username.clone() else {
                     state.syncing = false;
@@ -707,7 +700,7 @@ fn execute_commands(
                                 library,
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                         Err(err) => {
                             let _ = app_tx.send(AppEvent::LibraryLoadFailed {
                                 epoch: current_epoch,
@@ -716,10 +709,10 @@ fn execute_commands(
                                 error: format_anilist_error(&err),
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                     }
                 });
-            }
+            },
             AppCommand::FetchBrowse {
                 media_type,
                 season,
@@ -761,7 +754,10 @@ fn execute_commands(
                                 media_type,
                                 season,
                                 year,
-                                bundle: snap.bundle,
+                                fetch: BrowseFetch {
+                                    bundle: snap.bundle,
+                                    page_infos: snap.page_infos,
+                                },
                                 rate_limit: client.rate_limit_info(),
                             });
                             served_cached = true;
@@ -783,13 +779,14 @@ fn execute_commands(
                                     token.as_deref(),
                                 )
                                 .await
-                        }
+                        },
                         MediaType::Manga => client.fetch_browse_manga(token.as_deref()).await,
                     };
                     match res {
-                        Ok(bundle) => {
+                        Ok(fetch) => {
                             let dir_write = cache_dir;
-                            let bundle_write = bundle.clone();
+                            let bundle_write = fetch.bundle.clone();
+                            let infos_write = fetch.page_infos;
                             tokio::spawn(async move {
                                 let _ = crate::cache::save_browse_snapshot(
                                     dir_write,
@@ -797,6 +794,7 @@ fn execute_commands(
                                     season,
                                     year,
                                     bundle_write,
+                                    infos_write,
                                 )
                                 .await;
                             });
@@ -806,10 +804,10 @@ fn execute_commands(
                                 media_type,
                                 season,
                                 year,
-                                bundle,
+                                fetch,
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                         Err(err) if !served_cached => {
                             let _ = app_tx.send(AppEvent::SeasonalsLoadFailed {
                                 epoch: current_epoch,
@@ -818,40 +816,53 @@ fn execute_commands(
                                 error: format_anilist_error(&err),
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
-                        Err(_) => {}
+                        },
+                        Err(_) => {},
                     }
                 });
                 ctx.in_flight_seasonals = Some(handle.abort_handle());
-            }
-            AppCommand::FetchSeasonals {
+            },
+            AppCommand::FetchBrowsePage {
+                media_type,
+                section,
                 season,
                 year,
+                page,
                 request_seq,
             } => {
                 if let Some(prev) = ctx.in_flight_seasonals.take() {
                     prev.abort();
                 }
                 state.cover_cache.clear_failures();
-                ctx.client.reset_http_client();
                 let token = state.auth_session.access_token.clone();
                 let client = ctx.client.clone();
                 let app_tx = ctx.app_tx.clone();
                 let handle = tokio::spawn(async move {
+                    let page_number =
+                        std::num::NonZeroU32::new(page).unwrap_or(std::num::NonZeroU32::MIN);
                     match client
-                        .fetch_seasonal_anime(season, year, token.as_deref())
+                        .fetch_browse_page(
+                            media_type,
+                            section,
+                            season,
+                            year,
+                            page_number,
+                            token.as_deref(),
+                        )
                         .await
                     {
-                        Ok(items) => {
-                            let _ = app_tx.send(AppEvent::SeasonalsLoaded {
+                        Ok(loaded_page) => {
+                            let _ = app_tx.send(AppEvent::BrowsePageLoaded {
                                 epoch: current_epoch,
                                 request_seq,
+                                media_type,
+                                section,
                                 season,
                                 year,
-                                items,
+                                page: loaded_page,
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                         Err(err) => {
                             let _ = app_tx.send(AppEvent::SeasonalsLoadFailed {
                                 epoch: current_epoch,
@@ -860,11 +871,11 @@ fn execute_commands(
                                 error: format_anilist_error(&err),
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                     }
                 });
                 ctx.in_flight_seasonals = Some(handle.abort_handle());
-            }
+            },
             AppCommand::SearchMedia {
                 query,
                 media_type,
@@ -890,7 +901,7 @@ fn execute_commands(
                                 results,
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                         Err(err) => {
                             let _ = app_tx.send(AppEvent::MediaSearchFailed {
                                 epoch: current_epoch,
@@ -899,11 +910,11 @@ fn execute_commands(
                                 error: format_anilist_error(&err),
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                     }
                 });
                 ctx.in_flight_search = Some(handle.abort_handle());
-            }
+            },
             AppCommand::AddEntry {
                 media_id,
                 status,
@@ -919,7 +930,7 @@ fn execute_commands(
                     None,
                     rollback,
                 );
-            }
+            },
             AppCommand::LoadMediaSnapshot(media_type) => {
                 let Some(username) = state.username.clone() else {
                     continue;
@@ -964,7 +975,7 @@ fn execute_commands(
                                     library,
                                     rate_limit: client.rate_limit_info(),
                                 });
-                            }
+                            },
                             Err(err) => {
                                 let _ = app_tx.send(AppEvent::LibraryLoadFailed {
                                     epoch: current_epoch,
@@ -973,11 +984,11 @@ fn execute_commands(
                                     error: format_anilist_error(&err),
                                     rate_limit: client.rate_limit_info(),
                                 });
-                            }
+                            },
                         }
                     }
                 });
-            }
+            },
             AppCommand::ScheduleProgress {
                 media_id,
                 progress,
@@ -993,7 +1004,7 @@ fn execute_commands(
                         deadline,
                     },
                 );
-            }
+            },
             AppCommand::SaveStatus {
                 media_id,
                 status,
@@ -1010,7 +1021,7 @@ fn execute_commands(
                     None,
                     rollback,
                 );
-            }
+            },
             AppCommand::SaveScore {
                 media_id,
                 score,
@@ -1027,7 +1038,7 @@ fn execute_commands(
                     Some(score),
                     rollback,
                 );
-            }
+            },
             AppCommand::SaveNotes {
                 media_id,
                 notes,
@@ -1057,7 +1068,7 @@ fn execute_commands(
                                 rollback,
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                         Err(err) => {
                             let _ = app_tx.send(AppEvent::MutationFailed {
                                 epoch: current_epoch,
@@ -1068,10 +1079,10 @@ fn execute_commands(
                                 error: format_anilist_error(&err),
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                     }
                 });
-            }
+            },
             AppCommand::DeleteEntry {
                 media_id,
                 entry_id,
@@ -1101,7 +1112,7 @@ fn execute_commands(
                                 rollback,
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                         Ok(false) => {
                             let _ = app_tx.send(AppEvent::MutationFailed {
                                 epoch: current_epoch,
@@ -1112,7 +1123,7 @@ fn execute_commands(
                                 retry_after_secs: None,
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                         Err(err) => {
                             let _ = app_tx.send(AppEvent::MutationFailed {
                                 epoch: current_epoch,
@@ -1123,15 +1134,15 @@ fn execute_commands(
                                 error: format_anilist_error(&err),
                                 rate_limit: client.rate_limit_info(),
                             });
-                        }
+                        },
                     }
                 });
-            }
+            },
             AppCommand::EnsureCovers(targets) => {
                 let area = if state.modal == super::ActiveModal::SearchAdd {
-                    // Match the 4x2 thumbnail slot in the Search & Add modal so thumbnails
+                    // Match the 6x4 thumbnail slot in the Search & Add modal so thumbnails
                     // encode once at exact size instead of encoding at Spotlight size first.
-                    ratatui::layout::Rect::new(0, 0, 4, 2)
+                    ratatui::layout::Rect::new(0, 0, 6, 4)
                 } else if state.last_cover_area.width > 0 && state.last_cover_area.height > 0 {
                     state.last_cover_area
                 } else {
@@ -1147,7 +1158,7 @@ fn execute_commands(
                             .request_cover(media_id, url, area, ctx.cover_tx.clone());
                     }
                 }
-            }
+            },
             AppCommand::SaveSnapshot {
                 media_type,
                 prune_covers,
@@ -1169,7 +1180,7 @@ fn execute_commands(
                         prune_covers,
                     });
                 }
-            }
+            },
             AppCommand::RemoveSnapshot(username) => {
                 ctx.pending_progress.clear();
                 if let Some(prev) = ctx.in_flight_seasonals.take() {
@@ -1181,25 +1192,25 @@ fn execute_commands(
                 if let Some(tx) = ctx.persist_tx.as_ref() {
                     let _ = tx.send(PersistOp::RemoveSnapshot { username });
                 }
-            }
+            },
             AppCommand::SaveAuthSession(session) => {
                 if let Some(tx) = ctx.persist_tx.as_ref() {
                     let _ = tx.send(PersistOp::SaveAuthSession(session));
                 }
-            }
+            },
             AppCommand::SaveAppConfig(cfg) => {
                 ctx.next_local_notif_check_unix = 0;
                 if let Some(tx) = ctx.persist_tx.as_ref() {
                     let _ = tx.send(PersistOp::SaveAppConfig(cfg));
                 }
-            }
+            },
             AppCommand::ReloadConfig => {
                 let app_tx = ctx.app_tx.clone();
                 tokio::task::spawn_blocking(move || {
                     let (config, warnings) = load_app_config_with_warnings();
                     let _ = app_tx.send(AppEvent::ConfigReloaded { config, warnings });
                 });
-            }
+            },
             AppCommand::SendTestNotification => {
                 let mut cfg = state.app_config.notifications;
                 // Force delivery even while the terminal is focused so the user sees the test immediately.
@@ -1220,16 +1231,16 @@ fn execute_commands(
                                 ),
                                 level: ToastLevel::Success,
                             });
-                        }
+                        },
                         Err(err) => {
                             let _ = app_tx.send(AppEvent::Notice {
                                 message: format!("Notification failed: {err}"),
                                 level: ToastLevel::Error,
                             });
-                        }
+                        },
                     }
                 });
-            }
+            },
             AppCommand::OpenUrl(url) => {
                 let app_tx = ctx.app_tx.clone();
                 tokio::task::spawn_blocking(move || {
@@ -1240,7 +1251,7 @@ fn execute_commands(
                         });
                     }
                 });
-            }
+            },
             AppCommand::CopyUrl(url) => {
                 let app_tx = ctx.app_tx.clone();
                 tokio::task::spawn_blocking(move || {
@@ -1256,10 +1267,10 @@ fn execute_commands(
                     };
                     let _ = app_tx.send(event);
                 });
-            }
+            },
             AppCommand::Quit => {
                 should_quit = true;
-            }
+            },
         }
     }
 
@@ -1409,7 +1420,7 @@ fn spawn_save_entry(
                     rollback,
                     rate_limit: client.rate_limit_info(),
                 });
-            }
+            },
             Err(err) => {
                 let _ = app_tx.send(AppEvent::MutationFailed {
                     epoch,
@@ -1420,7 +1431,7 @@ fn spawn_save_entry(
                     error: format_anilist_error(&err),
                     rate_limit: client.rate_limit_info(),
                 });
-            }
+            },
         }
     });
 }
@@ -1497,19 +1508,19 @@ fn report_persist_result<E: std::fmt::Display>(
     res: Result<Result<(), E>, tokio::task::JoinError>,
 ) {
     match res {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => {},
         Ok(Err(err)) => {
             let _ = app_tx.send(AppEvent::Notice {
                 message: format!("Failed to save {target}: {err}"),
                 level: ToastLevel::Warning,
             });
-        }
+        },
         Err(err) => {
             let _ = app_tx.send(AppEvent::Notice {
                 message: format!("{task_label} persistence task failed: {err}"),
                 level: ToastLevel::Warning,
             });
-        }
+        },
     }
 }
 
