@@ -3075,3 +3075,50 @@ fn browse_manga_pagination_works_regardless_of_previous_anime_season() {
     assert_eq!(state.seasonals.page, 1);
     assert_eq!(state.seasonals.current_items()[0].title, "Manga Page 1");
 }
+
+#[test]
+fn search_add_supports_cursor_navigation_and_inline_editing() {
+    let mut state = authenticated_state(sample_library());
+    state.handle_key(key(KeyCode::Char('A')));
+    assert_eq!(state.modal, ActiveModal::SearchAdd);
+
+    // Type "frren", move Left twice, insert 'i', Delete 'r', End, Backspace/Ctrl+W/Ctrl+U.
+    for ch in ['f', 'r', 'r', 'e', 'n'] {
+        state.handle_key(key(KeyCode::Char(ch)));
+    }
+    assert_eq!(state.search_add.query, "frren");
+    assert_eq!(state.search_add.cursor, 5);
+
+    state.handle_key(key(KeyCode::Left));
+    state.handle_key(key(KeyCode::Left));
+    assert_eq!(state.search_add.cursor, 3);
+    state.handle_key(key(KeyCode::Left));
+    state.handle_key(key(KeyCode::Char('i')));
+    assert_eq!(state.search_add.query, "friren");
+    assert_eq!(state.search_add.cursor, 3);
+
+    state.handle_key(key(KeyCode::Home));
+    assert_eq!(state.search_add.cursor, 0);
+    state.handle_key(key(KeyCode::Right));
+    state.handle_key(key(KeyCode::Delete));
+    assert_eq!(state.search_add.query, "firen");
+
+    state.handle_key(key(KeyCode::End));
+    assert_eq!(state.search_add.cursor, 5);
+    state.handle_key(key(KeyCode::Char(' ')));
+    state.handle_key(key(KeyCode::Char('x')));
+    state.handle_key(ctrl('w'));
+    assert_eq!(state.search_add.query, "firen ");
+
+    state.handle_key(ctrl('a'));
+    assert_eq!(state.search_add.cursor, 0);
+    state.handle_key(ctrl('e'));
+    assert_eq!(state.search_add.cursor, 6);
+    state.handle_key(key(KeyCode::Left));
+    state.handle_key(ctrl('k'));
+    assert_eq!(state.search_add.query, "firen");
+
+    state.handle_key(ctrl('u'));
+    assert_eq!(state.search_add.query, "");
+    assert_eq!(state.search_add.cursor, 0);
+}

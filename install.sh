@@ -65,14 +65,18 @@ install_prebuilt() {
     if ! curl -fsSL "${base_url}/${archive}" -o "${tmp_dir}/${archive}"; then
         return 1
     fi
-    if curl -fsSL "${base_url}/${archive}.sha256" -o "${tmp_dir}/${archive}.sha256" 2>/dev/null; then
-        verify_sha256 "${tmp_dir}/${archive}" "${tmp_dir}/${archive}.sha256"
+    if ! curl -fsSL "${base_url}/${archive}.sha256" -o "${tmp_dir}/${archive}.sha256"; then
+        echo "Error: failed to download checksum for ${archive}" >&2
+        return 1
     fi
+    verify_sha256 "${tmp_dir}/${archive}" "${tmp_dir}/${archive}.sha256"
 
     tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir"
 
-    install_dir="${CARGO_HOME:-$HOME/.cargo}/bin"
-    if [ ! -d "$install_dir" ] && [ -d "$HOME/.local/bin" ]; then
+    cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+    if [ -n "${CARGO_HOME:-}" ] || [ -d "$cargo_bin" ] || command -v cargo >/dev/null 2>&1; then
+        install_dir="$cargo_bin"
+    else
         install_dir="$HOME/.local/bin"
     fi
     mkdir -p "$install_dir"
@@ -85,6 +89,12 @@ install_prebuilt() {
     fi
 
     echo "Installed ${BIN_NAME} (${tag}) to ${install_dir}/${BIN_NAME}"
+    case ":${PATH:-}:" in
+        *":${install_dir}:"*) ;;
+        *)
+            echo "Note: add ${install_dir} to your PATH to run '${BIN_NAME}' directly."
+            ;;
+    esac
     return 0
 }
 

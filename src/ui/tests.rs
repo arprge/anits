@@ -2292,6 +2292,7 @@ fn seasonals_page_and_search_add_modal_render_across_viewports() {
             search_add: Some(SearchAddView {
                 media_type: MediaType::Anime,
                 query: "Seasonal",
+                cursor: 8,
                 results: &items,
                 selected: 0,
                 offset: &mut search_offset,
