@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::{
-    AnimeItem, AnimeSeason, BrowseBundle, CatalogMedia, EntryId, LibraryCollection, LibraryEntry,
-    LibraryStatus, MediaId, MediaType, NextAiringEpisode, ScoreFormat, ScoreRaw, ScoreUpdate,
-    clean_description,
+    AnimeItem, AnimeSeason, BrowseBundle, BrowseFetch, BrowsePage, BrowsePageInfo, BrowsePageInfos,
+    BrowseSection, CatalogMedia, EntryId, LibraryCollection, LibraryEntry, LibraryStatus, MediaId,
+    MediaType, NextAiringEpisode, ScoreFormat, ScoreRaw, ScoreUpdate, clean_description,
 };
 
 pub(crate) const ANILIST_GRAPHQL_URL: &str = "https://graphql.anilist.co";
@@ -24,7 +24,7 @@ const DEFAULT_PER_CHUNK: u32 = 500;
 const MAX_CHUNKS: u32 = 22;
 const MAX_SEASONAL_PAGES: u32 = 2;
 const SEASONAL_PER_PAGE: u32 = 50;
-const BROWSE_PER_PAGE: u32 = 25;
+const BROWSE_PER_PAGE: u32 = crate::domain::BROWSE_PAGE_SIZE;
 const SEARCH_PER_PAGE: u32 = 20;
 const CHUNK_PACE_DELAY: Duration = Duration::from_millis(150);
 const READ_RETRY_DELAY: Duration = Duration::from_millis(350);
@@ -321,35 +321,7 @@ query ($page: Int!, $perPage: Int!, $search: String!, $type: MediaType!) {
 }
 "#;
 
-const ANIME_BROWSE_QUERY: &str = r#"
-query ($perPage: Int!, $season: MediaSeason!, $seasonYear: Int!, $nextSeason: MediaSeason!, $nextYear: Int!) {
-  trending: Page(page: 1, perPage: $perPage) {
-    media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) {
-      ...AnimeBrowseFields
-    }
-  }
-  season: Page(page: 1, perPage: $perPage) {
-    media(type: ANIME, season: $season, seasonYear: $seasonYear, sort: [POPULARITY_DESC], isAdult: false) {
-      ...AnimeBrowseFields
-    }
-  }
-  nextSeason: Page(page: 1, perPage: $perPage) {
-    media(type: ANIME, season: $nextSeason, seasonYear: $nextYear, sort: [POPULARITY_DESC], isAdult: false) {
-      ...AnimeBrowseFields
-    }
-  }
-  popular: Page(page: 1, perPage: $perPage) {
-    media(type: ANIME, sort: [POPULARITY_DESC], isAdult: false) {
-      ...AnimeBrowseFields
-    }
-  }
-  top: Page(page: 1, perPage: $perPage) {
-    media(type: ANIME, sort: [SCORE_DESC], isAdult: false) {
-      ...AnimeBrowseFields
-    }
-  }
-}
-
+const ANIME_BROWSE_FRAGMENT: &str = r#"
 fragment AnimeBrowseFields on Media {
   id
   type
@@ -385,25 +357,72 @@ fragment AnimeBrowseFields on Media {
 }
 "#;
 
-const MANGA_BROWSE_QUERY: &str = r#"
-query ($perPage: Int!) {
+const ANIME_BROWSE_QUERY_HEAD: &str = r#"
+query ($perPage: Int!, $season: MediaSeason!, $seasonYear: Int!, $nextSeason: MediaSeason!, $nextYear: Int!) {
   trending: Page(page: 1, perPage: $perPage) {
-    media(type: MANGA, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) {
-      ...MangaBrowseFields
+    pageInfo {
+      currentPage
+      lastPage
+      total
+      hasNextPage
+    }
+    media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) {
+      ...AnimeBrowseFields
+    }
+  }
+  season: Page(page: 1, perPage: $perPage) {
+    pageInfo {
+      currentPage
+      lastPage
+      total
+      hasNextPage
+    }
+    media(type: ANIME, season: $season, seasonYear: $seasonYear, sort: [POPULARITY_DESC], isAdult: false) {
+      ...AnimeBrowseFields
+    }
+  }
+  nextSeason: Page(page: 1, perPage: $perPage) {
+    pageInfo {
+      currentPage
+      lastPage
+      total
+      hasNextPage
+    }
+    media(type: ANIME, season: $nextSeason, seasonYear: $nextYear, sort: [POPULARITY_DESC], isAdult: false) {
+      ...AnimeBrowseFields
     }
   }
   popular: Page(page: 1, perPage: $perPage) {
-    media(type: MANGA, sort: [POPULARITY_DESC], isAdult: false) {
-      ...MangaBrowseFields
+    pageInfo {
+      currentPage
+      lastPage
+      total
+      hasNextPage
+    }
+    media(type: ANIME, sort: [POPULARITY_DESC], isAdult: false) {
+      ...AnimeBrowseFields
     }
   }
   top: Page(page: 1, perPage: $perPage) {
-    media(type: MANGA, sort: [SCORE_DESC], isAdult: false) {
-      ...MangaBrowseFields
+    pageInfo {
+      currentPage
+      lastPage
+      total
+      hasNextPage
+    }
+    media(type: ANIME, sort: [SCORE_DESC], isAdult: false) {
+      ...AnimeBrowseFields
     }
   }
 }
 
+"#;
+
+fn anime_browse_query() -> String {
+    format!("{ANIME_BROWSE_QUERY_HEAD}{ANIME_BROWSE_FRAGMENT}")
+}
+
+const MANGA_BROWSE_FRAGMENT: &str = r#"
 fragment MangaBrowseFields on Media {
   id
   type
@@ -428,6 +447,88 @@ fragment MangaBrowseFields on Media {
   }
 }
 "#;
+
+const MANGA_BROWSE_QUERY_HEAD: &str = r#"
+query ($perPage: Int!) {
+  trending: Page(page: 1, perPage: $perPage) {
+    pageInfo {
+      currentPage
+      lastPage
+      total
+      hasNextPage
+    }
+    media(type: MANGA, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) {
+      ...MangaBrowseFields
+    }
+  }
+  popular: Page(page: 1, perPage: $perPage) {
+    pageInfo {
+      currentPage
+      lastPage
+      total
+      hasNextPage
+    }
+    media(type: MANGA, sort: [POPULARITY_DESC], isAdult: false) {
+      ...MangaBrowseFields
+    }
+  }
+  top: Page(page: 1, perPage: $perPage) {
+    pageInfo {
+      currentPage
+      lastPage
+      total
+      hasNextPage
+    }
+    media(type: MANGA, sort: [SCORE_DESC], isAdult: false) {
+      ...MangaBrowseFields
+    }
+  }
+}
+
+"#;
+
+fn manga_browse_query() -> String {
+    format!("{MANGA_BROWSE_QUERY_HEAD}{MANGA_BROWSE_FRAGMENT}")
+}
+
+fn browse_page_query(media_type: MediaType, section: BrowseSection) -> String {
+    let (media_args, fragment_name, fragment) = match media_type {
+        MediaType::Anime => {
+            let media_args = match section {
+                BrowseSection::ThisSeason | BrowseSection::NextSeason => {
+                    "season: $season, seasonYear: $seasonYear, sort: [POPULARITY_DESC]"
+                },
+                BrowseSection::Trending => "sort: [TRENDING_DESC, POPULARITY_DESC]",
+                BrowseSection::Popular => "sort: [POPULARITY_DESC]",
+                BrowseSection::TopRated => "sort: [SCORE_DESC]",
+            };
+            (media_args, "AnimeBrowseFields", ANIME_BROWSE_FRAGMENT)
+        },
+        MediaType::Manga => {
+            let media_args = match section {
+                BrowseSection::Trending => "sort: [TRENDING_DESC, POPULARITY_DESC]",
+                BrowseSection::Popular => "sort: [POPULARITY_DESC]",
+                BrowseSection::TopRated => "sort: [SCORE_DESC]",
+                BrowseSection::ThisSeason | BrowseSection::NextSeason => "sort: [POPULARITY_DESC]",
+            };
+            (media_args, "MangaBrowseFields", MANGA_BROWSE_FRAGMENT)
+        },
+    };
+    let seasonal = media_type == MediaType::Anime && section.supports_season_step();
+    let query_vars = if seasonal {
+        "$page: Int!, $perPage: Int!, $season: MediaSeason!, $seasonYear: Int!"
+    } else {
+        "$page: Int!, $perPage: Int!"
+    };
+    format!(
+        "query ({query_vars}) {{\n  \
+         Page(page: $page, perPage: $perPage) {{\n    pageInfo {{\n      currentPage\n      \
+         lastPage\n      total\n      hasNextPage\n    }}\n    media(type: {}, {}, isAdult: \
+         false) {{\n      ...{fragment_name}\n    }}\n  }}\n}}\n{fragment}",
+        media_type.graphql_value(),
+        media_args,
+    )
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RateLimitInfo {
@@ -488,7 +589,7 @@ impl AnilistError {
         match self {
             Self::Http(err) => {
                 err.is_timeout() || err.is_connect() || err.is_request() || err.is_body()
-            }
+            },
             Self::HttpStatus { status, .. } => matches!(status, 502..=504),
             _ => false,
         }
@@ -944,7 +1045,7 @@ impl AnilistClient {
             media_type,
             &mut items,
             &mut seen_ids,
-            resolve_thumb_cover_url,
+            resolve_browse_cover_url,
         );
         Ok(items)
     }
@@ -956,7 +1057,7 @@ impl AnilistClient {
         next_season: AnimeSeason,
         next_year: i32,
         token: Option<&str>,
-    ) -> Result<BrowseBundle, AnilistError> {
+    ) -> Result<BrowseFetch, AnilistError> {
         #[derive(Clone, Serialize)]
         #[serde(rename_all = "camelCase")]
         struct AnimeBrowseVars<'a> {
@@ -984,22 +1085,39 @@ impl AnilistClient {
             next_year,
         };
         let data: AnimeBrowseData = self
-            .post_graphql_with_retry(ANIME_BROWSE_QUERY, vars, token)
+            .post_graphql_with_retry(&anime_browse_query(), vars, token)
             .await?;
 
-        Ok(BrowseBundle {
-            trending: decode_catalog_page(data.trending, MediaType::Anime),
-            this_season: decode_catalog_page(data.season, MediaType::Anime),
-            next_season: decode_catalog_page(data.next_season, MediaType::Anime),
-            popular: decode_catalog_page(data.popular, MediaType::Anime),
-            top_rated: decode_catalog_page(data.top, MediaType::Anime),
+        let (trending, trending_info) = decode_browse_section(data.trending, MediaType::Anime, 1);
+        let (this_season, this_season_info) =
+            decode_browse_section(data.season, MediaType::Anime, 1);
+        let (next_season, next_season_info) =
+            decode_browse_section(data.next_season, MediaType::Anime, 1);
+        let (popular, popular_info) = decode_browse_section(data.popular, MediaType::Anime, 1);
+        let (top_rated, top_rated_info) = decode_browse_section(data.top, MediaType::Anime, 1);
+
+        Ok(BrowseFetch {
+            bundle: BrowseBundle {
+                trending,
+                this_season,
+                next_season,
+                popular,
+                top_rated,
+            },
+            page_infos: BrowsePageInfos {
+                trending: trending_info,
+                this_season: this_season_info,
+                next_season: next_season_info,
+                popular: popular_info,
+                top_rated: top_rated_info,
+            },
         })
     }
 
     pub async fn fetch_browse_manga(
         &self,
         token: Option<&str>,
-    ) -> Result<BrowseBundle, AnilistError> {
+    ) -> Result<BrowseFetch, AnilistError> {
         #[derive(Clone, Serialize)]
         #[serde(rename_all = "camelCase")]
         struct MangaBrowseVars {
@@ -1016,16 +1134,60 @@ impl AnilistClient {
             per_page: BROWSE_PER_PAGE,
         };
         let data: MangaBrowseData = self
-            .post_graphql_with_retry(MANGA_BROWSE_QUERY, vars, token)
+            .post_graphql_with_retry(&manga_browse_query(), vars, token)
             .await?;
 
-        Ok(BrowseBundle {
-            trending: decode_catalog_page(data.trending, MediaType::Manga),
-            this_season: Vec::new(),
-            next_season: Vec::new(),
-            popular: decode_catalog_page(data.popular, MediaType::Manga),
-            top_rated: decode_catalog_page(data.top, MediaType::Manga),
+        let (trending, trending_info) = decode_browse_section(data.trending, MediaType::Manga, 1);
+        let (popular, popular_info) = decode_browse_section(data.popular, MediaType::Manga, 1);
+        let (top_rated, top_rated_info) = decode_browse_section(data.top, MediaType::Manga, 1);
+
+        Ok(BrowseFetch {
+            bundle: BrowseBundle {
+                trending,
+                this_season: Vec::new(),
+                next_season: Vec::new(),
+                popular,
+                top_rated,
+            },
+            page_infos: BrowsePageInfos {
+                trending: trending_info,
+                popular: popular_info,
+                top_rated: top_rated_info,
+                ..BrowsePageInfos::default()
+            },
         })
+    }
+
+    pub async fn fetch_browse_page(
+        &self,
+        media_type: MediaType,
+        section: BrowseSection,
+        season: AnimeSeason,
+        year: i32,
+        page: NonZeroU32,
+        token: Option<&str>,
+    ) -> Result<BrowsePage, AnilistError> {
+        #[derive(Clone, Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BrowsePageVars<'a> {
+            page: u32,
+            per_page: u32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            season: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            season_year: Option<i32>,
+        }
+
+        let seasonal = media_type == MediaType::Anime && section.supports_season_step();
+        let vars = BrowsePageVars {
+            page: page.get(),
+            per_page: BROWSE_PER_PAGE,
+            season: seasonal.then(|| season.graphql_value()),
+            season_year: seasonal.then_some(year),
+        };
+        let query = browse_page_query(media_type, section);
+        let data: CatalogPageData = self.post_graphql_with_retry(&query, vars, token).await?;
+        Ok(decode_browse_page(data.page, media_type, page.get()))
     }
 
     async fn post_graphql_with_retry<V: Serialize + Clone, D: for<'de> Deserialize<'de>>(
@@ -1039,7 +1201,7 @@ impl AnilistClient {
             Err(err) if err.is_transient() && self.remaining_backoff_secs().is_none() => {
                 tokio::time::sleep(READ_RETRY_DELAY).await;
                 self.post_graphql(query, variables, token).await
-            }
+            },
             Err(err) => Err(err),
         }
     }
@@ -1076,7 +1238,7 @@ impl AnilistClient {
             Err(err) => {
                 self.reset_http_client();
                 return Err(AnilistError::Http(err));
-            }
+            },
         };
         let status = resp.status();
         let now_unix = crate::current_unix_secs();
@@ -1098,7 +1260,7 @@ impl AnilistClient {
             Err(err) => {
                 self.reset_http_client();
                 return Err(AnilistError::Http(err));
-            }
+            },
         };
         if !status.is_success() {
             if !matches!(status.as_u16(), 502..=504)
@@ -1420,9 +1582,12 @@ struct CatalogPageNode {
     media: Vec<CatalogMediaNode>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PageInfoNode {
+    current_page: Option<u32>,
+    last_page: Option<u32>,
+    total: Option<u32>,
     has_next_page: Option<bool>,
 }
 
@@ -1469,10 +1634,6 @@ fn resolve_browse_cover_url(cover: Option<CoverImageNode>) -> Option<String> {
     cover.and_then(|c| c.large.or(c.extra_large).or(c.medium))
 }
 
-fn resolve_thumb_cover_url(cover: Option<CoverImageNode>) -> Option<String> {
-    cover.and_then(|c| c.medium.or(c.large).or(c.extra_large))
-}
-
 fn resolve_main_studio(studios: Option<StudioConnectionNode>) -> Option<String> {
     studios.and_then(|conn| {
         conn.nodes
@@ -1494,6 +1655,45 @@ fn resolve_next_airing(
         }),
         MediaType::Manga => None,
     }
+}
+
+fn decode_page_info(
+    info: Option<PageInfoNode>,
+    requested_page: u32,
+    item_count: usize,
+) -> BrowsePageInfo {
+    match info {
+        Some(info) => BrowsePageInfo {
+            current_page: info.current_page.unwrap_or(requested_page).max(1),
+            last_page: info.last_page,
+            total: info.total,
+            has_next_page: info.has_next_page.unwrap_or(false),
+        },
+        None => BrowsePageInfo {
+            has_next_page: item_count >= BROWSE_PER_PAGE as usize,
+            ..BrowsePageInfo::first(requested_page)
+        },
+    }
+}
+
+fn decode_browse_section(
+    page: Option<CatalogPageNode>,
+    fallback_type: MediaType,
+    requested_page: u32,
+) -> (Vec<CatalogMedia>, BrowsePageInfo) {
+    let hint = page.as_ref().and_then(|p| p.page_info.clone());
+    let items = decode_catalog_page(page, fallback_type);
+    let info = decode_page_info(hint, requested_page, items.len());
+    (items, info)
+}
+
+fn decode_browse_page(
+    page: Option<CatalogPageNode>,
+    fallback_type: MediaType,
+    requested_page: u32,
+) -> BrowsePage {
+    let (items, info) = decode_browse_section(page, fallback_type, requested_page);
+    BrowsePage { items, info }
 }
 
 fn decode_catalog_page(

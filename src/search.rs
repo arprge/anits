@@ -284,7 +284,7 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
             match needle_lower.next() {
                 None => break true,
                 Some(nc) => match hay_lower.next() {
-                    Some(hc) if hc == nc => {}
+                    Some(hc) if hc == nc => {},
                     _ => break false,
                 },
             }
@@ -387,21 +387,12 @@ mod tests {
         let lib = sample_library();
         let mut engine = FuzzySearchEngine::default();
 
-        assert!(
-            engine
-                .filter_and_rank(&lib, &LibraryStatus::ALL, "")
-                .is_empty()
+        assert_eq!(engine.filter_and_rank(&lib, &LibraryStatus::ALL, ""), []);
+        assert_eq!(
+            engine.filter_and_rank(&lib, &LibraryStatus::ALL, "   \t\n"),
+            []
         );
-        assert!(
-            engine
-                .filter_and_rank(&lib, &LibraryStatus::ALL, "   \t\n")
-                .is_empty()
-        );
-        assert!(
-            engine
-                .filter_and_rank(&lib, &LibraryStatus::ALL, "^")
-                .is_empty()
-        );
+        assert_eq!(engine.filter_and_rank(&lib, &LibraryStatus::ALL, "^"), []);
     }
 
     #[test]
@@ -414,7 +405,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].status, LibraryStatus::Watching);
         assert_eq!(hits[0].item_idx, 0);
-        assert!(!hits[0].title_indices.is_empty());
+        assert_ne!(hits[0].title_indices, [] as [u32; 0]);
         assert!(hits[0].title_indices.windows(2).all(|w| w[0] < w[1]));
 
         // Multi-word out-of-order / overlapping pattern: "end frieren frie"
@@ -445,14 +436,14 @@ mod tests {
         assert_eq!(sousou.len(), 1);
         assert_eq!(sousou[0].status, LibraryStatus::Watching);
         assert_eq!(sousou[0].item_idx, 0);
-        assert!(sousou[0].title_indices.is_empty());
+        assert_eq!(sousou[0].title_indices, [] as [u32; 0]);
 
         // "meshi" matches only Delicious in Dungeon via alt_title, NOT Frieren or Dandadan.
         let meshi = engine.filter_and_rank(&lib, &LibraryStatus::ALL, "meshi");
         assert_eq!(meshi.len(), 1);
         assert_eq!(meshi[0].status, LibraryStatus::Watching);
         assert_eq!(meshi[0].item_idx, 2);
-        assert!(meshi[0].title_indices.is_empty());
+        assert_eq!(meshi[0].title_indices, [] as [u32; 0]);
 
         // "sci-fi" matches Dandadan and Steins;Gate via genres.
         let scifi = engine.filter_and_rank(&lib, &LibraryStatus::ALL, "sci-fi");
@@ -475,20 +466,17 @@ mod tests {
         let lib = sample_library();
         let mut engine = FuzzySearchEngine::new();
 
-        assert!(
-            engine
-                .filter_and_rank(&lib, &LibraryStatus::ALL, "zzzzz")
-                .is_empty()
+        assert_eq!(
+            engine.filter_and_rank(&lib, &LibraryStatus::ALL, "zzzzz"),
+            []
         );
-        assert!(
-            engine
-                .filter_and_rank(&lib, &LibraryStatus::ALL, "naruto")
-                .is_empty()
+        assert_eq!(
+            engine.filter_and_rank(&lib, &LibraryStatus::ALL, "naruto"),
+            []
         );
-        assert!(
-            engine
-                .filter_and_rank(&lib, &[LibraryStatus::Completed], "frieren")
-                .is_empty()
+        assert_eq!(
+            engine.filter_and_rank(&lib, &[LibraryStatus::Completed], "frieren"),
+            []
         );
     }
 

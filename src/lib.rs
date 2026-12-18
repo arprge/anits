@@ -33,7 +33,8 @@ pub use app::{
 };
 pub use config::{load_app_config, load_app_config_with_warnings, load_auth_session};
 pub use domain::{
-    AnimeSeason, BrowseBundle, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia, MediaType,
+    AnimeSeason, BrowseBundle, BrowseFetch, BrowsePage, BrowsePageInfo, BrowsePageInfos,
+    BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia, MediaType,
 };
 pub use notify::run_headless_notify;
 

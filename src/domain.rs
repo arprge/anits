@@ -399,7 +399,7 @@ impl ScoreFormat {
         match raw.trim().to_ascii_lowercase().as_str() {
             "point-10-decimal" | "point_10_decimal" | "decimal" | "10.0" => {
                 Some(Self::Point10Decimal)
-            }
+            },
             "point-100" | "point_100" | "100" => Some(Self::Point100),
             "point-10" | "point_10" | "10" => Some(Self::Point10),
             "point-5" | "point_5" | "5" | "stars" => Some(Self::Point5),
@@ -522,17 +522,17 @@ impl ScoreFormat {
                 let cur = current.map_or(0i16, |r| i16::from(r.get()));
                 let next = (cur + step).clamp(0, 100) as u8;
                 ScoreRaw::new(next)
-            }
+            },
             Self::Point10 => {
                 let cur = current.map_or(0i16, |r| i16::from(Self::raw_to_point10(r)));
                 let next = (cur + step).clamp(0, 10) as u8;
                 ScoreRaw::new(next.saturating_mul(10))
-            }
+            },
             Self::Point5 => {
                 let cur = current.map_or(0i16, |r| i16::from(Self::raw_to_point5(r)));
                 let next = (cur + step).clamp(0, 5) as u8;
                 Self::point5_to_raw(next)
-            }
+            },
             Self::Point3 => {
                 let cur =
                     current.map_or(0i16, |r| i16::from(Point3Score::from_score_raw(r).as_u8()));
@@ -543,7 +543,7 @@ impl ScoreFormat {
                     3 => Some(Point3Score::Happy.as_score_raw()),
                     _ => None,
                 }
-            }
+            },
         }
     }
 
@@ -566,7 +566,7 @@ impl ScoreFormat {
                     Some(raw) => Ok(ScoreUpdate::Set(raw)),
                     None => Ok(ScoreUpdate::Clear),
                 }
-            }
+            },
             Self::Point100 => {
                 let val: u16 = s
                     .parse()
@@ -578,7 +578,7 @@ impl ScoreFormat {
                     Some(raw) => Ok(ScoreUpdate::Set(raw)),
                     None => Ok(ScoreUpdate::Clear),
                 }
-            }
+            },
             Self::Point10 => {
                 let val: u16 = s
                     .parse()
@@ -590,7 +590,7 @@ impl ScoreFormat {
                     Some(raw) => Ok(ScoreUpdate::Set(raw)),
                     None => Ok(ScoreUpdate::Clear),
                 }
-            }
+            },
             Self::Point5 => {
                 let val: u8 = s
                     .parse()
@@ -602,7 +602,7 @@ impl ScoreFormat {
                     Some(raw) => Ok(ScoreUpdate::Set(raw)),
                     None => Ok(ScoreUpdate::Clear),
                 }
-            }
+            },
             Self::Point3 => {
                 let val: u8 = s.parse().map_err(|_| "Enter 0, 1, 2, or 3")?;
                 match val {
@@ -612,7 +612,7 @@ impl ScoreFormat {
                     3 => Ok(ScoreUpdate::Set(Point3Score::Happy.as_score_raw())),
                     _ => Err("Enter 0, 1, 2, or 3"),
                 }
-            }
+            },
         }
     }
 }
@@ -791,7 +791,7 @@ impl SortField {
             Self::Title => SortDirection::Asc,
             Self::Updated | Self::Score | Self::AverageScore | Self::Progress | Self::Unwatched => {
                 SortDirection::Desc
-            }
+            },
         }
     }
 
@@ -876,13 +876,13 @@ impl SortField {
                     SortDirection::Desc => ord.reverse(),
                 };
                 directed.then_with(|| a.id.get().cmp(&b.id.get()))
-            }
+            },
             Self::Score => compare_optional_none_last(a.entry.score, b.entry.score, direction)
                 .then_with(title_tiebreak),
             Self::AverageScore => {
                 compare_optional_none_last(a.average_score, b.average_score, direction)
                     .then_with(title_tiebreak)
-            }
+            },
             Self::Progress => {
                 let ord = a.entry.progress.cmp(&b.entry.progress);
                 let directed = match direction {
@@ -890,7 +890,7 @@ impl SortField {
                     SortDirection::Desc => ord.reverse(),
                 };
                 directed.then_with(title_tiebreak)
-            }
+            },
             Self::Unwatched => compare_optional_none_last(
                 a.episodes_behind(now_unix),
                 b.episodes_behind(now_unix),
@@ -937,7 +937,7 @@ fn cmp_case_insensitive(a: &str, b: &str) -> Ordering {
                 if ord != Ordering::Equal {
                     return ord;
                 }
-            }
+            },
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
@@ -1526,6 +1526,110 @@ impl BrowseBundle {
     }
 }
 
+/// Items per Browse page (AniList's maximum `perPage` is 50; 25 keeps the
+/// initial five-section bundle fetch light).
+pub const BROWSE_PAGE_SIZE: u32 = 25;
+
+/// AniList rejects `Page(page, perPage)` requests deeper than 5,000 total entries.
+pub const MAX_ANILIST_PAGE_DEPTH: u32 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Archive, RkyvSerialize, RkyvDeserialize)]
+pub struct BrowsePageInfo {
+    pub current_page: u32,
+    pub last_page: Option<u32>,
+    pub total: Option<u32>,
+    pub has_next_page: bool,
+}
+
+impl Default for BrowsePageInfo {
+    fn default() -> Self {
+        Self::first(1)
+    }
+}
+
+impl BrowsePageInfo {
+    #[must_use]
+    pub const fn first(requested_page: u32) -> Self {
+        Self {
+            current_page: if requested_page == 0 {
+                1
+            } else {
+                requested_page
+            },
+            last_page: None,
+            total: None,
+            has_next_page: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn prev_page(self) -> Option<u32> {
+        if self.current_page > 1 {
+            Some(self.current_page - 1)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn next_page(self) -> Option<u32> {
+        let next = self.current_page.saturating_add(1);
+        if self.has_next_page && next.saturating_mul(BROWSE_PAGE_SIZE) <= MAX_ANILIST_PAGE_DEPTH {
+            Some(next)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowsePage {
+    pub items: Vec<CatalogMedia>,
+    pub info: BrowsePageInfo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Archive, RkyvSerialize, RkyvDeserialize)]
+pub struct BrowsePageInfos {
+    pub trending: BrowsePageInfo,
+    pub this_season: BrowsePageInfo,
+    pub next_season: BrowsePageInfo,
+    pub popular: BrowsePageInfo,
+    pub top_rated: BrowsePageInfo,
+}
+
+impl Default for BrowsePageInfos {
+    fn default() -> Self {
+        Self {
+            trending: BrowsePageInfo::first(1),
+            this_season: BrowsePageInfo::first(1),
+            next_season: BrowsePageInfo::first(1),
+            popular: BrowsePageInfo::first(1),
+            top_rated: BrowsePageInfo::first(1),
+        }
+    }
+}
+
+impl BrowsePageInfos {
+    #[must_use]
+    pub const fn for_section(self, section: BrowseSection) -> BrowsePageInfo {
+        match section {
+            BrowseSection::Trending => self.trending,
+            BrowseSection::ThisSeason => self.this_season,
+            BrowseSection::NextSeason => self.next_season,
+            BrowseSection::Popular => self.popular,
+            BrowseSection::TopRated => self.top_rated,
+        }
+    }
+}
+
+/// One fetched Browse bundle together with the paging metadata of its
+/// sections (page 1 of every section).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowseFetch {
+    pub bundle: BrowseBundle,
+    pub page_infos: BrowsePageInfos,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BrowseViewMode {
     #[default]
@@ -1874,12 +1978,12 @@ pub fn clean_description(raw: Option<&str>) -> String {
 
         let ch = input[i..].chars().next().unwrap_or('\u{FFFD}');
         match ch {
-            '\r' => {}
+            '\r' => {},
             '\n' => push_newline(&mut out, &mut newline_run),
             _ => {
                 newline_run = 0;
                 out.push(ch);
-            }
+            },
         }
         i += ch.len_utf8();
     }
@@ -2564,7 +2668,70 @@ mod tests {
         };
         assert_eq!(bundle.items_for(BrowseSection::Trending)[0].title, "T");
         assert_eq!(bundle.items_for(BrowseSection::Popular)[0].title, "P");
-        assert!(bundle.items_for(BrowseSection::TopRated).is_empty());
+        assert_eq!(bundle.items_for(BrowseSection::TopRated), []);
+    }
+
+    #[test]
+    fn browse_page_info_navigation_is_bounded() {
+        let cases = [
+            (
+                BrowsePageInfo {
+                    current_page: 1,
+                    last_page: Some(3),
+                    total: Some(75),
+                    has_next_page: true,
+                },
+                None,
+                Some(2),
+            ),
+            (
+                BrowsePageInfo {
+                    current_page: 2,
+                    last_page: Some(3),
+                    total: Some(75),
+                    has_next_page: true,
+                },
+                Some(1),
+                Some(3),
+            ),
+            (
+                BrowsePageInfo {
+                    current_page: 3,
+                    last_page: Some(3),
+                    total: Some(75),
+                    has_next_page: false,
+                },
+                Some(2),
+                None,
+            ),
+            (BrowsePageInfo::default(), None, None),
+            (BrowsePageInfo::first(0), None, None),
+            (
+                BrowsePageInfo {
+                    current_page: MAX_ANILIST_PAGE_DEPTH / BROWSE_PAGE_SIZE,
+                    last_page: Some(MAX_ANILIST_PAGE_DEPTH / BROWSE_PAGE_SIZE),
+                    total: Some(MAX_ANILIST_PAGE_DEPTH),
+                    has_next_page: true,
+                },
+                Some(MAX_ANILIST_PAGE_DEPTH / BROWSE_PAGE_SIZE - 1),
+                None,
+            ),
+        ];
+        for (info, prev, next) in cases {
+            assert_eq!(
+                info.prev_page(),
+                prev,
+                "prev for page {}",
+                info.current_page
+            );
+            assert_eq!(
+                info.next_page(),
+                next,
+                "next for page {}",
+                info.current_page
+            );
+        }
+        assert_eq!(BrowsePageInfo::default().current_page, 1);
     }
 
     #[test]

@@ -24,10 +24,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::domain::{AnimeSeason, BrowseBundle, LibraryCollection, MediaId, MediaType};
+use crate::domain::{
+    AnimeSeason, BrowseBundle, BrowsePageInfos, LibraryCollection, MediaId, MediaType,
+};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
-pub const BROWSE_SNAPSHOT_SCHEMA_VERSION: u32 = 2;
+pub const BROWSE_SNAPSHOT_SCHEMA_VERSION: u32 = 3;
 pub const BROWSE_CACHE_TTL_SECS: u64 = 15 * 60;
 pub const BINARY_SNAPSHOT_MAGIC: &[u8; 8] = b"ANITSRK2";
 pub const BINARY_SNAPSHOT_HEADER_LEN: usize = 32;
@@ -99,6 +101,7 @@ pub struct BrowseSnapshot {
     pub year: i32,
     pub saved_at_unix: u64,
     pub bundle: BrowseBundle,
+    pub page_infos: BrowsePageInfos,
 }
 
 #[must_use]
@@ -157,7 +160,7 @@ fn frame_binary_archive(
         SnapshotMode::Lz4 => {
             compressed = lz4_flex::block::compress_prepend_size(archived);
             compressed.as_slice()
-        }
+        },
     };
 
     let mut out = Vec::with_capacity(BINARY_SNAPSHOT_HEADER_LEN + payload.len());
@@ -238,7 +241,7 @@ fn read_aligned_binary_archive(path: &Path, expected_version: u32) -> Option<Ali
                 return None;
             }
             Some(AlignedArchiveBuffer::Payload(decompressed))
-        }
+        },
         _ => None,
     }
 }
@@ -340,6 +343,7 @@ pub async fn save_browse_snapshot(
     season: AnimeSeason,
     year: i32,
     bundle: BrowseBundle,
+    page_infos: BrowsePageInfos,
 ) -> Result<(), CacheError> {
     tokio::fs::create_dir_all(&cache_dir)
         .await
@@ -359,6 +363,7 @@ pub async fn save_browse_snapshot(
         year,
         saved_at_unix,
         bundle,
+        page_infos,
     };
     let prefix = match media_type {
         MediaType::Anime => "browse_anime",
@@ -928,7 +933,7 @@ async fn download_cover_bytes(
                     continue;
                 }
                 return Err(format!("cover download failed: {e}"));
-            }
+            },
         };
         let status = response.status();
         if !status.is_success() {
@@ -942,7 +947,7 @@ async fn download_cover_bytes(
                     continue;
                 }
                 return Err(format!("cover response read failed: {e}"));
-            }
+            },
         }
     }
     Err("cover download failed".to_owned())
@@ -974,7 +979,7 @@ async fn load_or_fetch_cover(
                 Err(_) => {
                     // Corrupt cached image: delete it and fall back to one fresh download.
                     let _ = tokio::fs::remove_file(&disk_path).await;
-                }
+                },
             }
         }
         drop(decode_permit);
@@ -1004,7 +1009,7 @@ async fn load_or_fetch_cover(
         Ok((proto, accent)) => {
             let _ = write_file_atomic(&covers_dir, &disk_path, "cover", body.as_ref()).await;
             (Ok(proto), accent)
-        }
+        },
         Err(e) => (Err(e), None),
     }
 }
@@ -1495,7 +1500,12 @@ mod tests {
             disk_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("77_") && n.ends_with(".img"))
+                .is_some_and(|n| {
+                    n.starts_with("77_")
+                        && std::path::Path::new(n)
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("img"))
+                })
         );
         std::fs::write(&disk_path, tiny_png_bytes()).expect("write valid png");
 
@@ -1862,6 +1872,7 @@ mod tests {
             AnimeSeason::Fall,
             2026,
             bundle.clone(),
+            BrowsePageInfos::default(),
         )
         .await
         .expect("save browse anime");
@@ -1883,6 +1894,7 @@ mod tests {
                 trending: vec![manga_item],
                 ..BrowseBundle::default()
             },
+            BrowsePageInfos::default(),
         )
         .await
         .expect("save browse manga");

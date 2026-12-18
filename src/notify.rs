@@ -217,7 +217,7 @@ fn format_anilist_notification(n: &AnilistNotification) -> NotificationMessage {
         ),
         "ACTIVITY_LIKE" | "ACTIVITY_REPLY_LIKE" => {
             ("New like".to_owned(), format!("{user} liked your activity"))
-        }
+        },
         "THREAD_COMMENT_MENTION" | "THREAD_COMMENT_REPLY" | "THREAD_SUBSCRIBED" => (
             "Thread update".to_owned(),
             format!("{user} posted in a forum thread"),
@@ -386,10 +386,10 @@ pub fn format_osc_sequence(
                     "\x1b]99;i={id}:d=0:p=title{focus};{title}\x1b\\\x1b]99;i={id}:d=1:p=body;{body}\x1b\\"
                 )
             }
-        }
+        },
         NotificationProtocol::Osc777 => {
             format!("\x1b]777;notify;{title};{body}\x1b\\")
-        }
+        },
         NotificationProtocol::Osc9 => {
             let text = if body.is_empty() {
                 title
@@ -397,7 +397,7 @@ pub fn format_osc_sequence(
                 format!("{title}: {body}")
             };
             format!("\x1b]9;{text}\x1b\\")
-        }
+        },
         NotificationProtocol::Auto | NotificationProtocol::Native => return None,
     };
 
@@ -637,7 +637,7 @@ mod tests {
         // First run: baseline silently.
         let first =
             collect_local_airing_notifications(&lib, AiringListScope::Watching, now, &mut state);
-        assert!(first.is_empty());
+        assert_eq!(first, []);
         assert!(state.has_airing(1, 3));
         assert!(state.has_airing(3, 6));
         assert!(!state.has_airing(2, 5));
@@ -651,7 +651,7 @@ mod tests {
             now + 299,
             &mut state,
         );
-        assert!(before.is_empty());
+        assert_eq!(before, []);
 
         // At airing time: exactly 1 notification for Upcoming Show ep 5.
         let at_air = collect_local_airing_notifications(
@@ -671,7 +671,7 @@ mod tests {
             now + 301,
             &mut state,
         );
-        assert!(again.is_empty());
+        assert_eq!(again, []);
     }
 
     #[test]
