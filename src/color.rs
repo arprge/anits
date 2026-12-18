@@ -14,9 +14,11 @@ const TERMINAL_MAX_HSL_SATURATION: f64 = 0.50;
 const MIN_BG_CONTRAST: f64 = 4.5;
 const MIN_SURFACE_CONTRAST: f64 = 3.0;
 const MIN_ON_ACCENT_CONTRAST: f64 = 3.0;
-const COVER_TINT_DARK_CHROMA: f64 = 0.042;
-const COVER_TINT_LIGHT_CHROMA: f64 = 0.026;
-const COVER_TINT_BLEND: f64 = 0.72;
+const COVER_TINT_DARK_CHROMA: f64 = 0.024;
+const COVER_TINT_LIGHT_CHROMA: f64 = 0.015;
+const COVER_TINT_CHROMA_SCALE: f64 = 0.22;
+const COVER_TINT_MIN_CHROMA: f64 = 0.010;
+const COVER_TINT_BLEND: f64 = 0.50;
 const TERMINAL_DARK_TINT_L: f64 = 0.21;
 const TERMINAL_LIGHT_TINT_L: f64 = 0.94;
 const MIN_TINT_TEXT_CONTRAST: f64 = 4.5;
@@ -124,18 +126,23 @@ fn relative_luminance(color: Color) -> Option<f64> {
     )
 }
 
+#[inline]
+fn contrast_ratio_lum(lum_a: f64, lum_b: f64) -> f64 {
+    let (lighter, darker) = if lum_a > lum_b {
+        (lum_a, lum_b)
+    } else {
+        (lum_b, lum_a)
+    };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
 /// Computes the WCAG 2.x relative-luminance contrast ratio for a pair of `Color::Rgb` colors.
 ///
 /// Returns `None` if either color is not `Color::Rgb` (e.g. `Color::Reset` or `Color::Indexed`).
 #[must_use]
 pub fn contrast_ratio_rgb(a: Color, b: Color) -> Option<f64> {
     let (lum_a, lum_b) = (relative_luminance(a)?, relative_luminance(b)?);
-    let (lighter, darker) = if lum_a > lum_b {
-        (lum_a, lum_b)
-    } else {
-        (lum_b, lum_a)
-    };
-    Some((lighter + 0.05) / (darker + 0.05))
+    Some(contrast_ratio_lum(lum_a, lum_b))
 }
 
 #[inline]
@@ -389,14 +396,16 @@ pub fn adaptive_accent_with_options(
         return palette.accent;
     }
 
-    if !matches!(palette.background, Color::Rgb(_, _, _))
-        || !matches!(palette.surface, Color::Rgb(_, _, _))
-    {
+    let (Some(lum_bg), Some(lum_surface)) = (
+        relative_luminance(palette.background),
+        relative_luminance(palette.surface),
+    ) else {
         return terminal_adaptive_accent(cover_rgb, palette.accent);
-    }
+    };
 
     let (orig_l, orig_a, orig_b) = srgb_to_oklab(cover_rgb);
     let (_, orig_c, hue_rad) = oklab_to_oklch(orig_l, orig_a, orig_b);
+    let (sin_h, cos_h) = hue_rad.sin_cos();
     let start_c = orig_c.min(MAX_ADAPTIVE_CHROMA);
 
     const C_STEP: f64 = 0.005;
@@ -404,37 +413,74 @@ pub fn adaptive_accent_with_options(
     const L_MAX: f64 = 0.98;
     const L_STEP: f64 = 0.005;
 
+    let l_steps = ((L_MAX - L_MIN) / L_STEP).round() as usize;
+    let center = ((orig_l - L_MIN) / L_STEP)
+        .round()
+        .clamp(0.0, l_steps as f64) as usize;
+    let max_d = center.max(l_steps - center);
+
+    let check_candidate = |idx: usize, c: f64| -> Option<(f64, Color)> {
+        let l = L_MIN + (idx as f64) * L_STEP;
+        let ok_a = c * cos_h;
+        let ok_b = c * sin_h;
+        let (lin_r, lin_g, lin_b) = oklab_to_linear_rgb(l, ok_a, ok_b);
+        if !is_in_srgb_gamut(lin_r, lin_g, lin_b) {
+            return None;
+        }
+
+        let r = linear_to_srgb_u8(lin_r);
+        let g = linear_to_srgb_u8(lin_g);
+        let b = linear_to_srgb_u8(lin_b);
+        if hsl_saturation_rgb(r, g, b) > MAX_HSL_SATURATION {
+            return None;
+        }
+
+        let lum_cand = 0.2126 * srgb_u8_to_linear(r)
+            + 0.7152 * srgb_u8_to_linear(g)
+            + 0.0722 * srgb_u8_to_linear(b);
+        let bg_contrast = contrast_ratio_lum(lum_cand, lum_bg);
+        let surface_contrast = contrast_ratio_lum(lum_cand, lum_surface);
+        if bg_contrast >= MIN_BG_CONTRAST
+            && surface_contrast >= MIN_SURFACE_CONTRAST
+            && bg_contrast >= MIN_ON_ACCENT_CONTRAST
+        {
+            Some(((l - orig_l).abs(), Color::Rgb(r, g, b)))
+        } else {
+            None
+        }
+    };
+
     let mut c = start_c;
     loop {
         let mut best_for_c: Option<(f64, Color)> = None;
-        let l_steps = ((L_MAX - L_MIN) / L_STEP).round() as usize;
 
-        for idx in 0..=l_steps {
-            let l = L_MIN + (idx as f64) * L_STEP;
-            let (ok_l, ok_a, ok_b) = oklch_to_oklab(l, c, hue_rad);
-            let (lin_r, lin_g, lin_b) = oklab_to_linear_rgb(ok_l, ok_a, ok_b);
-            if !is_in_srgb_gamut(lin_r, lin_g, lin_b) {
+        for d in 0..=max_d {
+            if d == 0 {
+                best_for_c = check_candidate(center, c);
+                if best_for_c.is_some() {
+                    break;
+                }
                 continue;
             }
 
-            let r = linear_to_srgb_u8(lin_r);
-            let g = linear_to_srgb_u8(lin_g);
-            let b = linear_to_srgb_u8(lin_b);
-            if hsl_saturation_rgb(r, g, b) > MAX_HSL_SATURATION {
-                continue;
+            if let Some((best_dist, _)) = best_for_c {
+                // Both center - d and center + d are strictly farther than best_dist
+                // once d * L_STEP - L_STEP / 2 > best_dist.
+                if (d as f64 - 0.5) * L_STEP > best_dist {
+                    break;
+                }
             }
 
-            let candidate = Color::Rgb(r, g, b);
-            let bg_ok = contrast_ratio_rgb(candidate, palette.background)
-                .is_some_and(|ratio| ratio >= MIN_BG_CONTRAST);
-            let surface_ok = contrast_ratio_rgb(candidate, palette.surface)
-                .is_some_and(|ratio| ratio >= MIN_SURFACE_CONTRAST);
-            let on_accent_ok = contrast_ratio_rgb(palette.background, candidate)
-                .is_some_and(|ratio| ratio >= MIN_ON_ACCENT_CONTRAST);
-
-            if bg_ok && surface_ok && on_accent_ok {
-                let dist = (l - orig_l).abs();
-                if best_for_c.is_none_or(|(best_dist, _)| dist < best_dist) {
+            for idx in [
+                center.checked_sub(d),
+                (center + d <= l_steps).then_some(center + d),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some((dist, candidate)) = check_candidate(idx, c)
+                    && best_for_c.is_none_or(|(best_dist, _)| dist < best_dist)
+                {
                     best_for_c = Some((dist, candidate));
                 }
             }
@@ -511,70 +557,77 @@ pub fn terminal_tint_rgb_with_options(
     }
 
     if let Some(base) = base_rgb {
-        let (base_l, base_a, base_b) = srgb_to_oklab(base);
-        let max_c = if base_l > 0.65 {
-            COVER_TINT_LIGHT_CHROMA
-        } else {
-            COVER_TINT_DARK_CHROMA
-        };
-        let target_c = (cover_c * 0.35).clamp(0.018, max_c);
-        let (_, hue_a, hue_b) = oklch_to_oklab(base_l, target_c, hue_rad);
-
-        let min_text_contrast = if matches!(palette.text, Color::Rgb(_, _, _)) {
-            contrast_ratio_rgb(palette.text, Color::Rgb(base[0], base[1], base[2]))
-                .map_or(MIN_TINT_TEXT_CONTRAST, |c| c.min(MIN_TINT_TEXT_CONTRAST))
-        } else {
-            MIN_TINT_TEXT_CONTRAST
-        };
-
-        let mut blend = COVER_TINT_BLEND;
-        while blend > 0.0 {
-            let cand_a = base_a + (hue_a - base_a) * blend;
-            let cand_b = base_b + (hue_b - base_b) * blend;
-            let (lin_r, lin_g, lin_b) = oklab_to_linear_rgb(base_l, cand_a, cand_b);
-            if is_in_srgb_gamut(lin_r, lin_g, lin_b) {
-                let rgb = [
-                    linear_to_srgb_u8(lin_r),
-                    linear_to_srgb_u8(lin_g),
-                    linear_to_srgb_u8(lin_b),
-                ];
-                let text_ok = !matches!(palette.text, Color::Rgb(_, _, _))
-                    || contrast_ratio_rgb(palette.text, Color::Rgb(rgb[0], rgb[1], rgb[2]))
-                        .is_some_and(|ratio| ratio >= min_text_contrast);
-                if text_ok {
-                    return Some(rgb);
-                }
-            }
-            blend -= 0.08;
-        }
-
-        Some(base)
+        Some(tint_over_base_rgb(base, palette.text, cover_c, hue_rad))
     } else {
-        let target_l = if terminal_light_bg {
-            TERMINAL_LIGHT_TINT_L
-        } else {
-            TERMINAL_DARK_TINT_L
-        };
-        let max_c = if terminal_light_bg {
-            COVER_TINT_LIGHT_CHROMA
-        } else {
-            COVER_TINT_DARK_CHROMA
-        };
-        let mut c = (cover_c * 0.35).clamp(0.018, max_c);
-        while c > 0.0 {
-            let (l, a, b) = oklch_to_oklab(target_l, c, hue_rad);
-            let (lin_r, lin_g, lin_b) = oklab_to_linear_rgb(l, a, b);
-            if is_in_srgb_gamut(lin_r, lin_g, lin_b) {
-                return Some([
-                    linear_to_srgb_u8(lin_r),
-                    linear_to_srgb_u8(lin_g),
-                    linear_to_srgb_u8(lin_b),
-                ]);
-            }
-            c = (c - 0.004).max(0.0);
-        }
-        None
+        tint_for_terminal_bg(cover_c, hue_rad, terminal_light_bg)
     }
+}
+
+fn cover_tint_chroma(cover_c: f64, is_light_bg: bool) -> f64 {
+    let max_c = if is_light_bg {
+        COVER_TINT_LIGHT_CHROMA
+    } else {
+        COVER_TINT_DARK_CHROMA
+    };
+    (cover_c * COVER_TINT_CHROMA_SCALE).clamp(COVER_TINT_MIN_CHROMA, max_c)
+}
+
+fn tint_over_base_rgb(base: [u8; 3], text_color: Color, cover_c: f64, hue_rad: f64) -> [u8; 3] {
+    let (base_l, base_a, base_b) = srgb_to_oklab(base);
+    let target_c = cover_tint_chroma(cover_c, base_l > 0.65);
+    let (_, hue_a, hue_b) = oklch_to_oklab(base_l, target_c, hue_rad);
+
+    let min_text_contrast = if matches!(text_color, Color::Rgb(_, _, _)) {
+        contrast_ratio_rgb(text_color, Color::Rgb(base[0], base[1], base[2]))
+            .map_or(MIN_TINT_TEXT_CONTRAST, |c| c.min(MIN_TINT_TEXT_CONTRAST))
+    } else {
+        MIN_TINT_TEXT_CONTRAST
+    };
+
+    let mut blend = COVER_TINT_BLEND;
+    while blend > 0.0 {
+        let cand_a = base_a + (hue_a - base_a) * blend;
+        let cand_b = base_b + (hue_b - base_b) * blend;
+        let (lin_r, lin_g, lin_b) = oklab_to_linear_rgb(base_l, cand_a, cand_b);
+        if is_in_srgb_gamut(lin_r, lin_g, lin_b) {
+            let rgb = [
+                linear_to_srgb_u8(lin_r),
+                linear_to_srgb_u8(lin_g),
+                linear_to_srgb_u8(lin_b),
+            ];
+            let text_ok = !matches!(text_color, Color::Rgb(_, _, _))
+                || contrast_ratio_rgb(text_color, Color::Rgb(rgb[0], rgb[1], rgb[2]))
+                    .is_some_and(|ratio| ratio >= min_text_contrast);
+            if text_ok {
+                return rgb;
+            }
+        }
+        blend -= 0.08;
+    }
+
+    base
+}
+
+fn tint_for_terminal_bg(cover_c: f64, hue_rad: f64, terminal_light_bg: bool) -> Option<[u8; 3]> {
+    let target_l = if terminal_light_bg {
+        TERMINAL_LIGHT_TINT_L
+    } else {
+        TERMINAL_DARK_TINT_L
+    };
+    let mut c = cover_tint_chroma(cover_c, terminal_light_bg);
+    while c > 0.0 {
+        let (l, a, b) = oklch_to_oklab(target_l, c, hue_rad);
+        let (lin_r, lin_g, lin_b) = oklab_to_linear_rgb(l, a, b);
+        if is_in_srgb_gamut(lin_r, lin_g, lin_b) {
+            return Some([
+                linear_to_srgb_u8(lin_r),
+                linear_to_srgb_u8(lin_g),
+                linear_to_srgb_u8(lin_b),
+            ]);
+        }
+        c = (c - 0.004).max(0.0);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -770,7 +823,7 @@ mod tests {
                     r > g && g > b,
                     "expected warm orange (r > g > b) on terminal theme, got rgb({r}, {g}, {b})"
                 );
-            }
+            },
             other => panic!("expected Color::Rgb for terminal adaptive accent, got {other:?}"),
         }
         for &(cover_rgb, cover_name) in EXTREME_COVERS {

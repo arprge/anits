@@ -301,7 +301,7 @@ impl LibraryColumn {
             "avg_score" | "avg-score" | "avg" => Some(Self::AvgScore),
             "airing" | "status" | "release" | "release_status" | "release-status" => {
                 Some(Self::Airing)
-            }
+            },
             "notes" | "note" => Some(Self::Notes),
             _ => None,
         }
@@ -537,11 +537,11 @@ impl KeyBinding {
                 } else {
                     KeyCode::Tab
                 }
-            }
+            },
             "backtab" => {
                 modifiers.remove(KeyModifiers::SHIFT);
                 KeyCode::BackTab
-            }
+            },
             "space" => KeyCode::Char(' '),
             "backspace" => KeyCode::Backspace,
             "up" => KeyCode::Up,
@@ -650,6 +650,8 @@ pub struct KeymapConfig {
     pub browse_season_prev: Vec<KeyBinding>,
     pub browse_season_next: Vec<KeyBinding>,
     pub browse_season_current: Vec<KeyBinding>,
+    pub browse_page_prev: Vec<KeyBinding>,
+    pub browse_page_next: Vec<KeyBinding>,
 }
 
 impl Default for KeymapConfig {
@@ -710,6 +712,8 @@ impl Default for KeymapConfig {
             browse_season_prev: vec![KeyBinding::char('[')],
             browse_season_next: vec![KeyBinding::char(']')],
             browse_season_current: vec![KeyBinding::char('0')],
+            browse_page_prev: vec![KeyBinding::char('<')],
+            browse_page_next: vec![KeyBinding::char('>')],
         }
     }
 }
@@ -1154,7 +1158,7 @@ pub fn load_app_config_with_warnings_from(path: &Path) -> (AppConfig, Vec<String
                 AppConfig::default(),
                 vec![format!("Invalid TOML in config.toml: {err}")],
             );
-        }
+        },
     };
     let root: &dyn TableLike = doc.as_table();
 
@@ -1609,7 +1613,7 @@ fn parse_key_list(
                     if !parsed.contains(&kb) {
                         parsed.push(kb);
                     }
-                }
+                },
                 None => warnings.push(format!("keys.{key}: invalid key '{raw}'")),
             }
         }
@@ -1670,7 +1674,9 @@ macro_rules! for_each_keymap_field {
             browse_detail,
             browse_season_prev,
             browse_season_next,
-            browse_season_current
+            browse_season_current,
+            browse_page_prev,
+            browse_page_next
         )
     };
 }
@@ -1753,6 +1759,33 @@ fn string_array<S: AsRef<str>>(items: impl IntoIterator<Item = S>) -> Item {
     Item::Value(arr.into())
 }
 
+fn write_background_color(ui: &mut Table, background: Option<Color>) {
+    if let Some(bg) = background.and_then(format_color_value) {
+        if let Some(Item::Value(toml_edit::Value::InlineTable(tbl))) = ui.get_mut("colors") {
+            tbl.insert("background", bg.into());
+        } else {
+            let colors = ensure_table(ui, "colors");
+            colors["background"] = value(bg);
+        }
+        return;
+    }
+
+    let remove_colors = match ui.get_mut("colors") {
+        Some(Item::Table(tbl)) => {
+            tbl.remove("background");
+            tbl.is_empty()
+        },
+        Some(Item::Value(toml_edit::Value::InlineTable(tbl))) => {
+            tbl.remove("background");
+            tbl.is_empty()
+        },
+        _ => false,
+    };
+    if remove_colors {
+        ui.remove("colors");
+    }
+}
+
 fn write_runtime_settings(root: &mut Table, cfg: &AppConfig) {
     let ui = ensure_table(root, "ui");
     ui["theme"] = value(cfg.theme.as_str());
@@ -1761,6 +1794,7 @@ fn write_runtime_settings(root: &mut Table, cfg: &AppConfig) {
     if cfg.terminal_tint != TerminalTintMode::Off || ui.get("terminal_tint").is_some() {
         ui["terminal_tint"] = value(cfg.terminal_tint.config_key());
     }
+    write_background_color(ui, cfg.colors.background);
 
     let library = ensure_table(root, "library");
     library["sort_by"] = value(cfg.sort_by.config_key());
@@ -1993,6 +2027,15 @@ impl ThemePalette {
         let mut palette = Self::from_name(&cfg.theme);
         cfg.colors.apply_to(&mut palette);
         palette
+    }
+
+    /// Whether `name` is the terminal (always-transparent) theme.
+    #[must_use]
+    pub fn is_terminal_theme(name: &str) -> bool {
+        matches!(
+            name.trim().to_ascii_lowercase().as_str(),
+            "terminal" | "transparent" | "ansi"
+        )
     }
 
     #[must_use]
@@ -2420,7 +2463,7 @@ mod tests {
         if d <= f64::EPSILON {
             return Some(0.0);
         }
-        let l = (max + min) / 2.0;
+        let l = f64::midpoint(max, min);
         let s = if l > 0.5 {
             d / (2.0 - max - min)
         } else {
@@ -2850,7 +2893,7 @@ unknown_action = "z"
         assert!(saved.contains("terminal_tint = \"theme\""));
 
         let (reloaded, reload_warnings) = load_app_config_with_warnings_from(&path);
-        assert!(reload_warnings.is_empty());
+        assert_eq!(reload_warnings.len(), 0);
         assert_eq!(reloaded.terminal_tint, TerminalTintMode::Theme);
 
         fs::write(&path, "[ui]\nterminal_tint = \"invalid_mode\"\n").unwrap();
@@ -2974,8 +3017,10 @@ poll_interval_mins = 999
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
 
-        let mut cfg = AppConfig::default();
-        cfg.theme = "dracula".to_owned();
+        let mut cfg = AppConfig {
+            theme: "dracula".to_owned(),
+            ..AppConfig::default()
+        };
         cfg.score_format = ScoreFormatPreference::Override(ScoreFormat::Point5);
         cfg.adaptive_cover_accent = false;
         cfg.terminal_tint = TerminalTintMode::Cover;
@@ -3013,6 +3058,57 @@ poll_interval_mins = 999
         let (reloaded, warnings) = load_app_config_with_warnings_from(&path);
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
         assert_eq!(reloaded, cfg);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_app_config_persists_and_clears_transparent_background_in_existing_toml() {
+        let dir = unique_temp_dir("toml_transparent_bg_toggle");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+
+        fs::write(
+            &path,
+            "[ui]\ntheme = \"anilist\"\n[ui.colors]\nbackground = \"transparent\"\n",
+        )
+        .unwrap();
+
+        let (mut cfg, warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(warnings.len(), 0);
+        assert_eq!(cfg.colors.background, Some(Color::Reset));
+
+        // Turning transparent background off removes ui.colors.background from existing config.toml.
+        cfg.colors.background = None;
+        save_app_config_to(&path, &cfg).unwrap();
+        let (reloaded_off, off_warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(off_warnings.len(), 0);
+        assert_eq!(reloaded_off.colors.background, None);
+
+        // Turning it back on writes ui.colors.background = "transparent".
+        cfg.colors.background = Some(Color::Reset);
+        save_app_config_to(&path, &cfg).unwrap();
+        let (reloaded_on, on_warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(on_warnings.len(), 0);
+        assert_eq!(reloaded_on.colors.background, Some(Color::Reset));
+
+        // Inline [ui] colors = { background = "transparent", accent = "#89b4fa" } preserves accent.
+        fs::write(
+            &path,
+            "[ui]\ntheme = \"anilist\"\ncolors = { background = \"transparent\", accent = \"#89b4fa\" }\n",
+        )
+        .unwrap();
+        let (mut inline_cfg, inline_warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(inline_warnings.len(), 0);
+        inline_cfg.colors.background = None;
+        save_app_config_to(&path, &inline_cfg).unwrap();
+        let (reloaded_inline, reloaded_inline_warnings) = load_app_config_with_warnings_from(&path);
+        assert_eq!(reloaded_inline_warnings.len(), 0);
+        assert_eq!(reloaded_inline.colors.background, None);
+        assert_eq!(
+            reloaded_inline.colors.accent,
+            Some(Color::Rgb(0x89, 0xb4, 0xfa))
+        );
 
         let _ = fs::remove_dir_all(dir);
     }
