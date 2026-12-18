@@ -95,7 +95,7 @@ pub(super) fn render_library_base(
         match (compact, view.layout_cfg.sidebar) {
             (true, _) | (false, SidebarPlacement::Hidden) => {
                 render_left_workspace(frame, padded_body, root.width, view, table_offset, layout)
-            }
+            },
             (false, SidebarPlacement::Right) => {
                 let [content_area, _gutter, sidebar_area] = Layout::horizontal([
                     Constraint::Min(24),
@@ -114,7 +114,7 @@ pub(super) fn render_library_base(
                 );
                 render_sidebar(frame, sidebar_area, view, layout);
                 cover_target
-            }
+            },
             (false, SidebarPlacement::Left) => {
                 let [sidebar_area, _gutter, content_area] = Layout::horizontal([
                     Constraint::Length(sidebar_w),
@@ -125,7 +125,7 @@ pub(super) fn render_library_base(
 
                 render_sidebar(frame, sidebar_area, view, layout);
                 render_left_workspace(frame, content_area, root.width, view, table_offset, layout)
-            }
+            },
         }
     } else {
         None
@@ -161,7 +161,7 @@ fn render_left_workspace(
             layout.table_pane = content_area;
             render_anime_table(frame, content_area, view, table_offset, layout);
             None
-        }
+        },
         DetailsPlacement::Top => {
             let [details_area, table_area] = Layout::vertical([
                 Constraint::Percentage(details_pct),
@@ -175,7 +175,7 @@ fn render_left_workspace(
             let cover_target = render_details_base(frame, details_area, root_width, view, layout);
             render_anime_table(frame, table_area, view, table_offset, layout);
             cover_target
-        }
+        },
         DetailsPlacement::Bottom => {
             let [table_area, details_area] = Layout::vertical([
                 Constraint::Percentage(table_pct),
@@ -188,7 +188,7 @@ fn render_left_workspace(
 
             render_anime_table(frame, table_area, view, table_offset, layout);
             render_details_base(frame, details_area, root_width, view, layout)
-        }
+        },
     }
 }
 
@@ -584,7 +584,7 @@ fn default_library_col_width(col: LibraryColumn, has_list: bool, inner_width: u1
             } else {
                 12
             }
-        }
+        },
         LibraryColumn::Score | LibraryColumn::AvgScore => 5,
         LibraryColumn::Airing => {
             if has_list {
@@ -592,7 +592,7 @@ fn default_library_col_width(col: LibraryColumn, has_list: bool, inner_width: u1
             } else {
                 16
             }
-        }
+        },
         LibraryColumn::Notes => 18,
     }
 }
@@ -907,7 +907,7 @@ pub(super) fn render_anime_table(
                     } else {
                         cell.style(Style::default().fg(palette.secondary))
                     }
-                }
+                },
                 LibraryColumn::Progress => Cell::from(format_table_progress(item)),
                 LibraryColumn::Score => rating_cell(item.entry.score, view.score_format, palette),
                 LibraryColumn::AvgScore => Cell::from(format_avg_score(item.average_score)),

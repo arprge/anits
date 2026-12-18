@@ -71,41 +71,41 @@ pub(super) fn render_modal(
                 layout,
             );
             Vec::new()
-        }
+        },
         ActiveModal::RatingPicker { selected } => {
             render_rating_picker_modal(frame, root, *selected, palette, ctx, layout);
             Vec::new()
-        }
+        },
         ActiveModal::SortPicker { selected } => {
             render_sort_picker_modal(frame, root, *selected, palette, ctx, layout);
             Vec::new()
-        }
+        },
         ActiveModal::NotesEditor => {
             render_notes_editor_modal(frame, root, palette, ctx, layout);
             Vec::new()
-        }
+        },
         ActiveModal::SearchAdd => {
             if let Some(search_view) = ctx.search_add.as_mut() {
                 render_search_add_modal(frame, root, palette, search_view, layout)
             } else {
                 Vec::new()
             }
-        }
+        },
         ActiveModal::MediaDetail { .. } => {
             if let Some(detail_view) = ctx.media_detail.as_ref() {
                 render_media_detail_modal(frame, root, palette, detail_view, layout)
             } else {
                 Vec::new()
             }
-        }
+        },
         ActiveModal::Help => {
             render_help_modal(frame, root, palette, ctx, layout);
             Vec::new()
-        }
+        },
         ActiveModal::NotificationSettings => {
             render_notification_settings_modal(frame, root, palette, ctx.notifications, layout);
             Vec::new()
-        }
+        },
     }
 }
 
@@ -554,17 +554,14 @@ fn render_search_add_modal(
             .get(view.sync_tick % SPINNER_FRAMES.len())
             .copied()
             .unwrap_or("⠋");
-        Cow::Owned(format!(" Add to Planning · {glyph} Searching... "))
+        Cow::Owned(format!(" Search & Add · {glyph} Searching... "))
     } else if !view.results.is_empty() {
-        Cow::Owned(format!(
-            " Add to Planning · {} results ",
-            view.results.len()
-        ))
+        Cow::Owned(format!(" Search & Add · {} results ", view.results.len()))
     } else {
-        Cow::Borrowed(" Add to Planning ")
+        Cow::Borrowed(" Search & Add ")
     };
 
-    let Some(inner) = render_modal_frame(frame, root, 78, 26, &modal_title, palette, layout) else {
+    let Some(inner) = render_modal_frame(frame, root, 80, 26, &modal_title, palette, layout) else {
         return Vec::new();
     };
 
@@ -608,7 +605,7 @@ fn render_search_add_modal(
             .add_modifier(Modifier::BOLD),
     ));
     if view.query.is_empty() {
-        q_spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
+        q_spans.push(Span::styled(" ", Style::default().bg(palette.accent)));
         let placeholder = match view.media_type {
             MediaType::Anime => "Search AniList anime...",
             MediaType::Manga => "Search AniList manga...",
@@ -618,13 +615,48 @@ fn render_search_add_modal(
             Style::default().fg(palette.muted),
         ));
     } else {
-        q_spans.push(Span::styled(
-            view.query,
-            Style::default()
-                .fg(palette.text)
-                .add_modifier(Modifier::BOLD),
-        ));
-        q_spans.push(Span::styled("▏", Style::default().fg(palette.accent)));
+        let mut cursor = view.cursor.min(view.query.len());
+        while cursor > 0 && !view.query.is_char_boundary(cursor) {
+            cursor -= 1;
+        }
+        let max_q_chars = usize::from(query_area.width.saturating_sub(3));
+        let chars: Vec<(usize, char)> = view.query.char_indices().collect();
+        let cursor_char_idx = chars
+            .binary_search_by_key(&cursor, |&(byte_idx, _)| byte_idx)
+            .unwrap_or(chars.len());
+        let win_start = if max_q_chars > 0 && cursor_char_idx >= max_q_chars {
+            cursor_char_idx + 1 - max_q_chars
+        } else {
+            0
+        };
+        let win_end = (win_start + max_q_chars.max(1)).min(chars.len());
+        let start_byte = chars.get(win_start).map_or(0, |&(b, _)| b);
+        let end_byte = chars.get(win_end).map_or(view.query.len(), |&(b, _)| b);
+        let before = &view.query[start_byte..cursor.max(start_byte)];
+        let cursor_end = chars
+            .get(cursor_char_idx + 1)
+            .map_or(view.query.len(), |&(b, _)| b)
+            .min(end_byte);
+        let cur_slice = &view.query[cursor.min(end_byte)..cursor_end];
+        let after = &view.query[cursor_end..end_byte];
+        let query_style = Style::default()
+            .fg(palette.text)
+            .add_modifier(Modifier::BOLD);
+        let block_cursor_style = Style::default()
+            .bg(palette.accent)
+            .fg(contrast_fg_on(palette.accent, palette))
+            .add_modifier(Modifier::BOLD);
+        if !before.is_empty() {
+            q_spans.push(Span::styled(before, query_style));
+        }
+        if cur_slice.is_empty() {
+            q_spans.push(Span::styled(" ", block_cursor_style));
+        } else {
+            q_spans.push(Span::styled(cur_slice, block_cursor_style));
+        }
+        if !after.is_empty() {
+            q_spans.push(Span::styled(after, query_style));
+        }
     }
     frame.render_widget(Paragraph::new(Line::from(q_spans)), query_area);
 
@@ -715,12 +747,12 @@ fn render_search_add_modal(
                 msg_area,
             );
         } else if list_area.height >= 6 && list_area.width >= 36 {
-            // AniList Quick Search style: vertical stack of 2-row cards with a square cover
-            // thumbnail on the left, bold title + status badge on line 1, and "YYYY FORMAT"
-            // (+ compact episodes/score) on line 2, separated by 1 blank row.
-            const CARD_H: u16 = 2;
-            const STRIDE: u16 = 3;
-            const THUMB_W: u16 = 4;
+            // Vertical stack of 4-row cards with a 6x4 cover thumbnail on the left,
+            // bold title + status badge on line 1, and "YYYY FORMAT" (+ episodes/score)
+            // on line 2, separated by 1 blank row.
+            const CARD_H: u16 = 4;
+            const STRIDE: u16 = 5;
+            const THUMB_W: u16 = 6;
 
             let total = view.results.len();
             let selected = view.selected.min(total.saturating_sub(1));
@@ -746,40 +778,35 @@ fn render_search_add_modal(
                 let is_sel = abs_idx == selected;
                 let existing = (view.library_lookup)(media.media_type, media.id);
 
-                // Left selection indicator bar (1 col)
-                let bar_rect = Rect::new(card_rect.x, card_rect.y, 1, CARD_H);
+                // Left & right selection indicator bars (1 col each)
                 if is_sel {
                     let bar_style = Style::default()
                         .fg(palette.accent)
                         .add_modifier(Modifier::BOLD);
-                    frame.render_widget(
-                        Paragraph::new(vec![
-                            Line::styled("▌", bar_style),
-                            Line::styled("▌", bar_style),
-                        ]),
-                        bar_rect,
-                    );
+                    let left_bar = Rect::new(card_rect.x, card_rect.y, 1, CARD_H);
+                    let left_lines = vec![Line::styled("▌", bar_style); usize::from(CARD_H)];
+                    frame.render_widget(Paragraph::new(left_lines), left_bar);
+                    if card_rect.width >= 4 {
+                        let right_bar =
+                            Rect::new(card_rect.right().saturating_sub(1), card_rect.y, 1, CARD_H);
+                        let right_lines = vec![Line::styled("▐", bar_style); usize::from(CARD_H)];
+                        frame.render_widget(Paragraph::new(right_lines), right_bar);
+                    }
                 }
 
-                // Cover thumbnail slot (4x2 cells = 1:1 square in 1:2 terminal cells)
+                // Cover thumbnail slot (6x4 cells)
                 let thumb_x = card_rect.x.saturating_add(2);
                 let thumb_rect = Rect::new(thumb_x, card_rect.y, THUMB_W, CARD_H);
                 cover_targets.push((media.id, thumb_rect));
 
-                // Right text area (2 rows: Title + Year/Format subtitle)
+                // Right text area (Title + Year/Format subtitle), leaving 1 col before right bar.
                 let text_x = thumb_x.saturating_add(THUMB_W + 2);
-                let text_w = card_rect.right().saturating_sub(text_x);
+                let text_w = card_rect.right().saturating_sub(text_x + 2);
                 if text_w == 0 {
                     continue;
                 }
                 let text_rect = Rect::new(text_x, card_rect.y, text_w, CARD_H);
                 let text_w_usize = usize::from(text_w);
-
-                let sel_bg = if is_sel && palette.surface != Color::Reset {
-                    Some(palette.surface)
-                } else {
-                    None
-                };
 
                 let badge_text =
                     existing.map(|st| format!(" ✓ {}", st.label_for(media.media_type)));
@@ -787,7 +814,7 @@ fn render_search_add_modal(
                 let title_budget = text_w_usize.saturating_sub(badge_chars + 1);
                 let title_display = truncate_chars(&media.title, title_budget);
 
-                let mut title_style = if is_sel {
+                let title_style = if is_sel {
                     Style::default()
                         .fg(palette.accent)
                         .add_modifier(Modifier::BOLD)
@@ -796,9 +823,6 @@ fn render_search_add_modal(
                         .fg(palette.text)
                         .add_modifier(Modifier::BOLD)
                 };
-                if let Some(bg) = sel_bg {
-                    title_style = title_style.bg(bg);
-                }
 
                 let mut line1_spans = Vec::with_capacity(3);
                 line1_spans.push(Span::styled(title_display, title_style));
@@ -807,18 +831,11 @@ fn render_search_add_modal(
                         line1_spans[0].content.chars().count() + badge.chars().count(),
                     );
                     if pad > 0 {
-                        let mut pad_style = Style::default();
-                        if let Some(bg) = sel_bg {
-                            pad_style = pad_style.bg(bg);
-                        }
-                        line1_spans.push(Span::styled(" ".repeat(pad), pad_style));
+                        line1_spans.push(Span::raw(" ".repeat(pad)));
                     }
-                    let mut badge_style = Style::default()
+                    let badge_style = Style::default()
                         .fg(status_badge_color(status, palette))
                         .add_modifier(Modifier::BOLD);
-                    if let Some(bg) = sel_bg {
-                        badge_style = badge_style.bg(bg);
-                    }
                     line1_spans.push(Span::styled(badge, badge_style));
                 }
 
@@ -838,19 +855,12 @@ fn render_search_add_modal(
                         let _ = write!(sub_buf, "  ·  {s}%");
                     }
                 }
-                let mut sub_style = Style::default().fg(palette.muted);
-                if let Some(bg) = sel_bg {
-                    sub_style = sub_style.bg(bg);
-                }
                 let line2 = Line::styled(
                     truncate_chars(&sub_buf, text_w_usize).into_owned(),
-                    sub_style,
+                    Style::default().fg(palette.muted),
                 );
 
-                let mut para = Paragraph::new(vec![Line::from(line1_spans), line2]);
-                if let Some(bg) = sel_bg {
-                    para = para.style(Style::default().bg(bg));
-                }
+                let para = Paragraph::new(vec![Line::from(line1_spans), line2]);
                 frame.render_widget(para, text_rect);
             }
         } else {
@@ -902,9 +912,9 @@ fn render_search_add_modal(
 
     if hint_area.height > 0 {
         let hint = if hint_area.width >= 68 {
-            "Enter Search/Add to Planning   ↑/↓ Select   Tab Anime/Manga   Esc Close"
+            "Enter Search/Details   ↑/↓ Select   Tab Anime/Manga   Esc Close"
         } else {
-            "Enter Search/Add  ↑/↓  Tab Type  Esc Close"
+            "Enter Search/Details  ↑/↓  Tab Type  Esc Close"
         };
         frame.render_widget(
             Paragraph::new(Line::styled(hint, Style::default().fg(palette.muted)))
@@ -1275,7 +1285,7 @@ fn render_notes_editor_modal(
                 Cow::Borrowed(title)
             };
             format!(" Note · {truncated} ")
-        }
+        },
         None => " Note ".to_owned(),
     };
 
@@ -1364,7 +1374,18 @@ fn render_help_modal(
     } else {
         root.width.saturating_sub(2)
     };
-    let modal_height = if modal_width >= 76 { 25 } else { 34 };
+    let show_transparent_bg = !ThemePalette::is_terminal_theme(ctx.theme_name);
+    let tint_enabled = palette.background == Color::Reset;
+    let predicted_inner_w = modal_width.min(root.width).saturating_sub(4);
+    let modal_height = if predicted_inner_w >= 84 {
+        22
+    } else if modal_width >= 76 {
+        25
+    } else if show_transparent_bg {
+        35
+    } else {
+        34
+    };
     let Some(inner) = render_modal_frame(
         frame,
         root,
@@ -1395,14 +1416,19 @@ fn render_help_modal(
         ])
     };
 
+    let two_col_settings = inner.width >= 84;
+    let key_w = if two_col_settings { 5 } else { 18 };
+
     let theme_label = ThemePalette::display_name(ctx.theme_name).to_owned();
     let rating_label = match ctx.score_pref {
         ScoreFormatPreference::Auto => {
-            let detail = ctx
-                .api_score_format
-                .map_or("default 9.8/10", ScoreFormat::short_label);
-            format!("Auto (AniList: {detail})")
-        }
+            let detail = ctx.api_score_format.map(ScoreFormat::short_label);
+            if two_col_settings {
+                format!("Auto ({})", detail.unwrap_or("9.8/10"))
+            } else {
+                format!("Auto (AniList: {})", detail.unwrap_or("default 9.8/10"))
+            }
+        },
         ScoreFormatPreference::Override(fmt) => fmt.label().to_owned(),
     };
 
@@ -1413,43 +1439,81 @@ fn render_help_modal(
     };
     let notif_label = if ctx.notifications.enabled {
         format!("On ({})", ctx.notifications.protocol.display_name())
+    } else if two_col_settings {
+        "Off".to_owned()
     } else {
         "Off (press n to configure)".to_owned()
     };
+    let transparent_label = if palette.background == Color::Reset {
+        "On"
+    } else {
+        "Off"
+    };
 
-    let settings_lines = vec![
-        Line::styled("Settings (press key to cycle)", section_style),
+    let setting_item = |key: &str, label: &'static str, value: String| -> Line<'static> {
         Line::from(vec![
-            Span::styled(format!("  {:<18}", "[t]"), key_style),
-            Span::styled("Theme: ", desc_style),
-            Span::styled(theme_label, val_style),
-        ]),
-        Line::from(vec![
-            Span::styled(format!("  {:<18}", "[s]"), key_style),
-            Span::styled("Score format: ", desc_style),
-            Span::styled(rating_label, val_style),
-        ]),
-        Line::from(vec![
-            Span::styled(format!("  {:<18}", "[c]"), key_style),
-            Span::styled("Cover accent: ", desc_style),
-            Span::styled(accent_label, val_style),
-        ]),
-        Line::from(vec![
-            Span::styled(format!("  {:<18}", "[b]"), key_style),
-            Span::styled("Background tint: ", desc_style),
-            Span::styled(ctx.terminal_tint.display_name(), val_style),
-        ]),
-        Line::from(vec![
-            Span::styled(format!("  {:<18}", "(n)"), key_style),
-            Span::styled("Notifications: ", desc_style),
-            Span::styled(notif_label, val_style),
-        ]),
-        Line::from(vec![
-            Span::styled(format!("  {:<18}", "[r]"), key_style),
-            Span::styled("Reload config from ", desc_style),
-            Span::styled("config.toml", val_style),
-        ]),
-    ];
+            Span::styled(format!("  {key:<key_w$}"), key_style),
+            Span::styled(label, desc_style),
+            Span::styled(value, val_style),
+        ])
+    };
+    let settings_header = Line::styled("Settings (press key to cycle)", section_style);
+    let mut setting_items = Vec::with_capacity(7);
+    let theme_idx = Some(setting_items.len());
+    setting_items.push(setting_item("[t]", "Theme: ", theme_label));
+    let rating_idx = Some(setting_items.len());
+    setting_items.push(setting_item("[s]", "Score format: ", rating_label));
+    let accent_idx = Some(setting_items.len());
+    setting_items.push(setting_item(
+        "[c]",
+        "Cover accent: ",
+        accent_label.to_owned(),
+    ));
+    let muted_style = Style::default().fg(palette.muted);
+    let tint_idx = {
+        let idx = setting_items.len();
+        if tint_enabled {
+            setting_items.push(setting_item(
+                "[b]",
+                "Background tint: ",
+                ctx.terminal_tint.display_name().to_owned(),
+            ));
+            Some(idx)
+        } else {
+            setting_items.push(Line::from(vec![
+                Span::styled(format!("  {:<key_w$}", "[b]"), muted_style),
+                Span::styled("Background tint: ", muted_style),
+                Span::styled("Off", muted_style),
+            ]));
+            None
+        }
+    };
+    let transparent_idx = show_transparent_bg.then(|| {
+        let idx = setting_items.len();
+        setting_items.push(setting_item(
+            "[T]",
+            "Transparent bg: ",
+            transparent_label.to_owned(),
+        ));
+        idx
+    });
+    let notifications_idx = Some(setting_items.len());
+    setting_items.push(setting_item("(n)", "Notifications: ", notif_label));
+    let reload_idx = Some(setting_items.len());
+    setting_items.push(setting_item(
+        "[r]",
+        "Reload config from ",
+        "config.toml".to_owned(),
+    ));
+
+    let mut settings_lines = Vec::with_capacity(setting_items.len() + 1);
+    settings_lines.push(settings_header.clone());
+    settings_lines.extend(setting_items.iter().cloned());
+    let settings_len = if two_col_settings {
+        u16::try_from(setting_items.len().min(4) + 1).unwrap_or(5)
+    } else {
+        u16::try_from(settings_lines.len()).unwrap_or(7)
+    };
 
     let nav_lines = vec![
         Line::styled("Navigation", section_style),
@@ -1459,6 +1523,7 @@ fn render_help_modal(
         help_row("b", "Open Browse"),
         help_row("j, k, ↑, ↓", "Move cursor / scroll"),
         help_row("Ctrl+D / Ctrl+U", "Half-page scroll"),
+        help_row("<, >", "Prev / next Browse page"),
         help_row("J, K, PgUp, PgDn", "Scroll synopsis"),
         help_row("g, G, Enter", "Top / bottom / confirm"),
     ];
@@ -1484,60 +1549,51 @@ fn render_help_modal(
 
     let body_area = inner;
 
-    if body_area.height > 1 {
-        layout.help_theme_row = Rect::new(
-            body_area.x,
-            body_area.y.saturating_add(1),
-            body_area.width,
-            1,
-        );
-    }
-    if body_area.height > 2 {
-        layout.help_rating_row = Rect::new(
-            body_area.x,
-            body_area.y.saturating_add(2),
-            body_area.width,
-            1,
-        );
-    }
-    if body_area.height > 3 {
-        layout.help_accent_row = Rect::new(
-            body_area.x,
-            body_area.y.saturating_add(3),
-            body_area.width,
-            1,
-        );
-    }
-    if body_area.height > 4 {
-        layout.help_tint_row = Rect::new(
-            body_area.x,
-            body_area.y.saturating_add(4),
-            body_area.width,
-            1,
-        );
-    }
-    if body_area.height > 5 {
-        layout.help_notifications_row = Rect::new(
-            body_area.x,
-            body_area.y.saturating_add(5),
-            body_area.width,
-            1,
-        );
-    }
-    if body_area.height > 6 {
-        layout.help_reload_row = Rect::new(
-            body_area.x,
-            body_area.y.saturating_add(6),
-            body_area.width,
-            1,
-        );
+    let assign_row = |slot: &mut Rect, area: Rect, offset: u16| {
+        *slot = Rect::new(area.x, area.y.saturating_add(offset), area.width, 1);
+    };
+    let setting_slots = [
+        (theme_idx, &mut layout.help_theme_row),
+        (rating_idx, &mut layout.help_rating_row),
+        (accent_idx, &mut layout.help_accent_row),
+        (tint_idx, &mut layout.help_tint_row),
+        (transparent_idx, &mut layout.help_transparent_row),
+        (notifications_idx, &mut layout.help_notifications_row),
+        (reload_idx, &mut layout.help_reload_row),
+    ];
+    if two_col_settings {
+        let [left_col, _gutter, right_col] = Layout::horizontal([
+            Constraint::Min(35),
+            Constraint::Length(2),
+            Constraint::Min(35),
+        ])
+        .areas(body_area);
+        for (opt_idx, slot) in setting_slots {
+            let Some(idx) = opt_idx else { continue };
+            let (area, offset) = if idx < 4 {
+                (left_col, 1 + idx as u16)
+            } else {
+                (right_col, 1 + (idx - 4) as u16)
+            };
+            if body_area.height > offset {
+                assign_row(slot, area, offset);
+            }
+        }
+    } else {
+        for (opt_idx, slot) in setting_slots {
+            let Some(idx) = opt_idx else { continue };
+            let offset = 1 + idx as u16;
+            if body_area.height > offset {
+                assign_row(slot, body_area, offset);
+            }
+        }
     }
 
     let two_col = inner.width >= 72;
     if two_col {
-        let [settings_area, rule_area, keys_area] = if body_area.height >= 9 {
+        let [settings_area, rule_area, keys_area] = if body_area.height >= settings_len + 2 {
             let [s, r, k] = Layout::vertical([
-                Constraint::Length(7),
+                Constraint::Length(settings_len),
                 Constraint::Length(1),
                 Constraint::Min(1),
             ])
@@ -1547,7 +1603,22 @@ fn render_help_modal(
             [body_area, Rect::default(), Rect::default()]
         };
 
-        frame.render_widget(Paragraph::new(settings_lines), settings_area);
+        if two_col_settings && settings_area.height > 1 {
+            let [header_area, cols_area] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(settings_area);
+            frame.render_widget(Paragraph::new(settings_header.clone()), header_area);
+            let [left_area, _gutter, right_area] = Layout::horizontal([
+                Constraint::Min(35),
+                Constraint::Length(2),
+                Constraint::Min(35),
+            ])
+            .areas(cols_area);
+            let split = setting_items.len().min(4);
+            frame.render_widget(Paragraph::new(setting_items[..split].to_vec()), left_area);
+            frame.render_widget(Paragraph::new(setting_items[split..].to_vec()), right_area);
+        } else {
+            frame.render_widget(Paragraph::new(settings_lines.clone()), settings_area);
+        }
         if rule_area.height > 0 {
             render_horiz_rule(frame, rule_area, palette.border);
         }
@@ -1571,7 +1642,7 @@ fn render_help_modal(
         }
     } else if body_area.height >= 31 {
         let [settings_area, rule_area, keys_area] = Layout::vertical([
-            Constraint::Length(7),
+            Constraint::Length(settings_len),
             Constraint::Length(1),
             Constraint::Min(1),
         ])
@@ -1694,11 +1765,30 @@ fn render_notification_settings_modal(
             Span::styled(format!("  {:<8}", "[t]"), key_style),
             Span::styled("Send test notification", desc_style),
         ]),
-        Line::styled(
-            "  CLI: anits notify  |  anits notify --watch",
-            muted_style,
-        ),
     ];
 
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    let [body_area, hint_area] = if inner.height >= 4 {
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner)
+    } else {
+        [inner, Rect::default()]
+    };
+
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
+
+    if hint_area.height > 0 {
+        let command_style = Style::default()
+            .fg(palette.accent)
+            .add_modifier(Modifier::BOLD);
+        let mut spans = vec![
+            Span::styled("Run ", muted_style),
+            Span::styled("`anits notify --watch`", command_style),
+        ];
+        if hint_area.width >= 58 {
+            spans.push(Span::styled(" to work with terminal closed", muted_style));
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).alignment(Alignment::Center),
+            hint_area,
+        );
+    }
 }

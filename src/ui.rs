@@ -22,9 +22,9 @@ use crate::config::{
     LibraryColumn, ThemePalette,
 };
 use crate::domain::{
-    AnimeItem, AnimeSeason, BrowseSection, BrowseSort, BrowseViewMode, CatalogMedia,
-    LibraryCollection, LibraryOverview, LibraryStatus, MediaId, MediaType, ScoreFormat,
-    SortDirection, SortField,
+    AnimeItem, AnimeSeason, BrowsePageInfo, BrowseSection, BrowseSort, BrowseViewMode,
+    CatalogMedia, LibraryCollection, LibraryOverview, LibraryStatus, MediaId, MediaType,
+    ScoreFormat, SortDirection, SortField,
 };
 
 mod browse;
@@ -114,6 +114,9 @@ struct SeasonalsView<'a> {
     view_mode: BrowseViewMode,
     season: AnimeSeason,
     year: i32,
+    page: u32,
+    page_info: BrowsePageInfo,
+    page_loading: Option<u32>,
     loading: bool,
     error: Option<&'a str>,
     sync_tick: usize,
@@ -145,6 +148,7 @@ struct MediaDetailView<'a> {
 struct SearchAddView<'a> {
     media_type: MediaType,
     query: &'a str,
+    cursor: usize,
     results: &'a [CatalogMedia],
     selected: usize,
     offset: &'a mut usize,
@@ -216,6 +220,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
     };
     fill_background(frame, root, canvas_bg, state.palette.text);
     state.pending_reencodes.clear();
+    state.visible_cover_ids.clear();
     let mut layout = LayoutRegions::default();
 
     if root.width == 0 || root.height == 0 {
@@ -238,14 +243,14 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 oauth_url: oauth_preview.as_deref(),
             };
             render_auth_view(frame, root, &view, &mut layout);
-        }
+        },
         Screen::Library => {
             let palette = state.palette;
             let score_format = state.effective_score_format();
             let now_unix = current_unix_secs();
             let adaptive_accent = state.config().adaptive_cover_accent;
 
-            let (cover_targets, selected_status, selected_score) = match state.page {
+            let (mut cover_targets, selected_status, selected_score) = match state.page {
                 AppPage::Library => {
                     let (counts, overview) = state.overview(now_unix);
                     let spotlight_accent = if adaptive_accent
@@ -305,7 +310,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                     };
                     state.table_offset = table_offset;
                     res
-                }
+                },
                 AppPage::Seasonals => {
                     let browse_media_type = state.seasonals.media_type;
                     let spotlight_accent = if adaptive_accent
@@ -346,6 +351,9 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                         view_mode: state.seasonals.view_mode,
                         season: state.seasonals.season,
                         year: state.seasonals.year,
+                        page: state.seasonals.page,
+                        page_info: state.seasonals.page_info,
+                        page_loading: state.seasonals.page_loading,
                         loading: state.seasonals.loading,
                         error: state.seasonals.error.as_deref(),
                         sync_tick: state.sync_tick,
@@ -374,8 +382,23 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                     state.seasonals.grid_cols = browse_res.grid_cols;
                     state.seasonals.grid_visible_rows = browse_res.grid_visible_rows;
                     (browse_res.cover_targets, selected_status, None)
-                }
+                },
             };
+
+            let detail_id = matches!(state.modal, ActiveModal::MediaDetail { .. })
+                .then(|| state.selected_detail_media().map(|m| m.id))
+                .flatten();
+            let bg_targets: Vec<(MediaId, Rect)> = std::mem::take(&mut cover_targets)
+                .into_iter()
+                .filter(|&(media_id, _)| {
+                    detail_id != Some(media_id)
+                        && (state.modal != ActiveModal::SearchAdd
+                            || !state.search_add.results.iter().any(|m| m.id == media_id))
+                })
+                .collect();
+            let mut visible_cover_ids: Vec<MediaId> =
+                bg_targets.iter().map(|&(id, _)| id).collect();
+            draw_cover_targets(frame, state, palette, bg_targets);
 
             let selected_title = (state.modal == ActiveModal::NotesEditor)
                 .then(|| state.selected_item().map(|item| item.title.as_str()))
@@ -385,6 +408,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
             let search_add_view = (state.modal == ActiveModal::SearchAdd).then(|| SearchAddView {
                 media_type: state.search_add.media_type,
                 query: &state.search_add.query,
+                cursor: state.search_add.cursor,
                 results: &state.search_add.results,
                 selected: state.search_add.selected,
                 offset: &mut search_offset,
@@ -401,25 +425,23 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
             let detail_cover_size =
                 |media_id, max_area| state.cover_cache.fitted_size(media_id, max_area);
             let media_detail_view = match state.modal {
-                ActiveModal::MediaDetail { scroll } => {
-                    state.selected_seasonal_item().map(|media| {
-                        let detail_accent = if state.config().adaptive_cover_accent
-                            && let Some(rgb) = state.cover_cache.get_accent(media.id)
-                        {
-                            crate::color::adaptive_accent(rgb, palette)
-                        } else {
-                            palette.accent
-                        };
-                        MediaDetailView {
-                            media,
-                            library_status: state.library_status_for(media.media_type, media.id),
-                            spotlight_accent: detail_accent,
-                            cover_size: &detail_cover_size,
-                            now_unix,
-                            scroll,
-                        }
-                    })
-                }
+                ActiveModal::MediaDetail { scroll } => state.selected_detail_media().map(|media| {
+                    let detail_accent = if state.config().adaptive_cover_accent
+                        && let Some(rgb) = state.cover_cache.get_accent(media.id)
+                    {
+                        crate::color::adaptive_accent(rgb, palette)
+                    } else {
+                        palette.accent
+                    };
+                    MediaDetailView {
+                        media,
+                        library_status: state.library_status_for(media.media_type, media.id),
+                        spotlight_accent: detail_accent,
+                        cover_size: &detail_cover_size,
+                        now_unix,
+                        scroll,
+                    }
+                }),
                 _ => None,
             };
             let mut modal_ctx = ModalContext {
@@ -451,73 +473,43 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState) {
                 &mut layout,
             );
             state.search_add.offset = search_offset;
+            visible_cover_ids.extend(modal_covers.iter().map(|&(id, _)| id));
+            state.visible_cover_ids = visible_cover_ids;
 
-            for (media_id, cover_area) in cover_targets {
-                if cover_area.width == 0 || cover_area.height == 0 {
-                    continue;
-                }
-                // Skip background covers occluded by an active modal or duplicated inside it at
-                // a different size (preventing infinite encode ping-pong between card & modal).
-                if state.modal != ActiveModal::None
-                    && (rects_intersect(cover_area, layout.modal_popup)
-                        || modal_covers.iter().any(|&(mid, _)| mid == media_id))
-                {
-                    continue;
-                }
-                let is_loading = state.cover_cache.is_loading(media_id);
-                let is_failed = state.cover_cache.is_failed(media_id);
-                let proto = state.cover_cache.get_mut(media_id);
-                render_cover_slot(
-                    frame,
-                    CoverSlot {
-                        cover_area,
-                        media_id,
-                        palette,
-                        proto,
-                        is_loading,
-                        is_failed,
-                        last_cover_area: &mut state.last_cover_area,
-                        pending_reencodes: &mut state.pending_reencodes,
-                    },
-                );
-            }
-
-            for (media_id, cover_area) in modal_covers {
-                if cover_area.width == 0 || cover_area.height == 0 {
-                    continue;
-                }
-                let is_loading = state.cover_cache.is_loading(media_id);
-                let is_failed = state.cover_cache.is_failed(media_id);
-                let proto = state.cover_cache.get_mut(media_id);
-                render_cover_slot(
-                    frame,
-                    CoverSlot {
-                        cover_area,
-                        media_id,
-                        palette,
-                        proto,
-                        is_loading,
-                        is_failed,
-                        last_cover_area: &mut state.last_cover_area,
-                        pending_reencodes: &mut state.pending_reencodes,
-                    },
-                );
-            }
-        }
+            draw_cover_targets(frame, state, palette, modal_covers);
+        },
     }
 
     state.layout = layout;
 }
 
-fn rects_intersect(a: Rect, b: Rect) -> bool {
-    a.width > 0
-        && a.height > 0
-        && b.width > 0
-        && b.height > 0
-        && a.x < b.right()
-        && b.x < a.right()
-        && a.y < b.bottom()
-        && b.y < a.bottom()
+fn draw_cover_targets(
+    frame: &mut Frame<'_>,
+    state: &mut AppState,
+    palette: ThemePalette,
+    targets: Vec<(MediaId, Rect)>,
+) {
+    for (media_id, cover_area) in targets {
+        if cover_area.width == 0 || cover_area.height == 0 {
+            continue;
+        }
+        let is_loading = state.cover_cache.is_loading(media_id);
+        let is_failed = state.cover_cache.is_failed(media_id);
+        let proto = state.cover_cache.get_mut(media_id);
+        render_cover_slot(
+            frame,
+            CoverSlot {
+                cover_area,
+                media_id,
+                palette,
+                proto,
+                is_loading,
+                is_failed,
+                last_cover_area: &mut state.last_cover_area,
+                pending_reencodes: &mut state.pending_reencodes,
+            },
+        );
+    }
 }
 
 fn fill_background(frame: &mut Frame<'_>, area: Rect, canvas_bg: Color, fg: Color) {
@@ -540,7 +532,7 @@ fn contrast_fg_on(bg: Color, palette: ThemePalette) -> Color {
             } else {
                 Color::White
             }
-        }
+        },
         Color::Cyan | Color::Yellow | Color::Green | Color::White | Color::Gray => Color::Black,
         _ => Color::White,
     }
@@ -587,6 +579,11 @@ pub(super) fn render_modal_frame(
     layout.modal_popup = popup;
     frame.render_widget(Clear, popup);
 
+    let modal_bg = if palette.background == Color::Reset {
+        Color::Reset
+    } else {
+        palette.surface
+    };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .padding(Padding::horizontal(1))
@@ -597,7 +594,7 @@ pub(super) fn render_modal_frame(
                 .add_modifier(Modifier::BOLD),
         ))
         .border_style(Style::default().fg(palette.accent))
-        .style(Style::default().bg(palette.surface).fg(palette.text));
+        .style(Style::default().bg(modal_bg).fg(palette.text));
 
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
@@ -1231,7 +1228,7 @@ fn render_top_bar(
                 palette.muted
             });
             Some((label, style, Span::raw(label).width()))
-        }
+        },
         TopBarMode::Seasonals { .. } => None,
     };
 
@@ -1535,7 +1532,7 @@ fn build_highlighted_title_cell<'a>(
             None => {
                 run_is_hl = Some(is_hl);
                 run_start_byte = byte_idx;
-            }
+            },
             Some(prev_hl) if prev_hl != is_hl => {
                 let slice = &title[run_start_byte..byte_idx];
                 if prev_hl {
@@ -1545,8 +1542,8 @@ fn build_highlighted_title_cell<'a>(
                 }
                 run_start_byte = byte_idx;
                 run_is_hl = Some(is_hl);
-            }
-            Some(_) => {}
+            },
+            Some(_) => {},
         }
     }
     if let Some(last_hl) = run_is_hl {
@@ -2151,19 +2148,38 @@ fn render_seasonals_footer(frame: &mut Frame<'_>, area: Rect, view: &SeasonalsVi
         BrowseViewMode::List => "List view",
     };
 
+    if let Some(loading_page) = view.page_loading {
+        render_toast_or_hint(
+            frame,
+            area,
+            palette,
+            bar_bg,
+            None,
+            &format!("Loading page {loading_page}…"),
+        );
+        return;
+    }
+    let page_hint = if view.page > 1 || view.page_info.next_page().is_some() {
+        "  < Prev  > Next"
+    } else {
+        ""
+    };
+
     let (left_hint, show_legend) = if area.width >= 96 {
         (
-            format!("t {other_view}  m {other_media}  d Discover  s Sort  b Library  ? Help"),
+            format!(
+                "A Add  t {other_view}  m {other_media}  d Discover  s Sort  b Library  ? Help"
+            ),
             true,
         )
     } else if area.width >= 88 {
         (
-            format!("t {other_view}  m {other_media}  d New  s Sort  b Back  ? Help"),
+            format!("A Add  t {other_view}  m {other_media}  d New  s Sort  b Back  ? Help"),
             true,
         )
     } else if area.width >= 80 {
         (
-            format!("t {other_view}  m {other_media}  s Sort  b Back  ? Help"),
+            format!("A Add  t {other_view}  m {other_media}  s Sort  b Back  ? Help"),
             true,
         )
     } else if area.width >= 48 {
@@ -2174,6 +2190,7 @@ fn render_seasonals_footer(frame: &mut Frame<'_>, area: Rect, view: &SeasonalsVi
     } else {
         (format!("m {other_media}  b Back  ? Help"), false)
     };
+    let left_hint = left_hint.replace("  ? Help", &format!("{page_hint}  ? Help"));
 
     if !show_legend {
         render_toast_or_hint(frame, area, palette, bar_bg, None, &left_hint);
@@ -2247,11 +2264,11 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
                 } else {
                     Cow::Borrowed("h/l Tab  Enter  1-6  ? Help  q Quit")
                 }
-            }
+            },
             FocusPane::Table => {
                 if area.width >= 100 {
                     Cow::Owned(format!(
-                        "1-6 List  m {other_media}  b Browse  +/- {unit}  a Move  n Note  s Sort  ? Help  q Quit"
+                        "1-6 List  m {other_media}  b Browse  A Add  +/- {unit}  a Move  n Note  s Sort  ? Help  q Quit"
                     ))
                 } else if area.width >= 60 {
                     Cow::Owned(format!(
@@ -2264,7 +2281,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
                 } else {
                     Cow::Borrowed("1-6  +/-  a  n  ? Help  q Quit")
                 }
-            }
+            },
             FocusPane::Details => {
                 if area.width >= 72 {
                     Cow::Owned(format!(
@@ -2277,7 +2294,7 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, view: &LibraryView<'_>) {
                 } else {
                     Cow::Borrowed("j/k Scroll  +/-  a  n  Tab  q Quit")
                 }
-            }
+            },
         }
     };
     render_toast_or_hint(frame, area, view.palette, view.canvas_bg, view.toast, &hint);

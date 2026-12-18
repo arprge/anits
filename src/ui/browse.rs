@@ -187,7 +187,7 @@ pub(super) fn render_seasonals_base(
                         }
                     }
                 }
-            }
+            },
             BrowseViewMode::Grid => {
                 let workspace_area =
                     render_browse_top_tab_workspace(frame, padded_body, view, layout, false);
@@ -210,7 +210,7 @@ pub(super) fn render_seasonals_base(
                         grid_visible_rows: 1,
                     }
                 }
-            }
+            },
             BrowseViewMode::List => {
                 if root.width >= view.layout_cfg.compact_width
                     && view.layout_cfg.sidebar != SidebarPlacement::Hidden
@@ -243,7 +243,7 @@ pub(super) fn render_seasonals_base(
                             .collect();
                             render_browse_switcher_panel(frame, sidebar_area, view, layout);
                             cover
-                        }
+                        },
                         SidebarPlacement::Left => {
                             let [sidebar_area, _gutter, content_area] = Layout::horizontal([
                                 Constraint::Length(sidebar_w),
@@ -263,7 +263,7 @@ pub(super) fn render_seasonals_base(
                             )
                             .into_iter()
                             .collect()
-                        }
+                        },
                         SidebarPlacement::Hidden => Vec::new(),
                     };
                     BrowseRenderResult {
@@ -291,7 +291,7 @@ pub(super) fn render_seasonals_base(
                         grid_visible_rows: 1,
                     }
                 }
-            }
+            },
         }
     } else {
         BrowseRenderResult {
@@ -545,10 +545,11 @@ fn render_browse_true_grid(
                     Style::default().fg(palette.accent),
                 ));
             }
+            let range = format!("{first_item}–{last_item} of {total}");
             let cue = if grid_area.width >= 76 {
-                format!("{first_item}–{last_item} of {total} · Enter/i Details ")
+                format!("{range} · Enter/i Details ")
             } else {
-                format!("{first_item}–{last_item} of {total} ")
+                format!("{range} ")
             };
             spans.push(Span::styled(
                 cue,
@@ -956,7 +957,7 @@ fn render_seasonal_workspace(
             layout.table_pane = content_area;
             render_seasonals_table(frame, content_area, view, table_offset, layout);
             None
-        }
+        },
         DetailsPlacement::Top => {
             let [details_area, table_area] = Layout::vertical([
                 Constraint::Percentage(details_pct),
@@ -970,7 +971,7 @@ fn render_seasonal_workspace(
             let cover = render_seasonal_details(frame, details_area, root_width, view, layout);
             render_seasonals_table(frame, table_area, view, table_offset, layout);
             cover
-        }
+        },
         DetailsPlacement::Bottom => {
             let [table_area, details_area] = Layout::vertical([
                 Constraint::Percentage(table_pct),
@@ -983,7 +984,7 @@ fn render_seasonal_workspace(
 
             render_seasonals_table(frame, table_area, view, table_offset, layout);
             render_seasonal_details(frame, details_area, root_width, view, layout)
-        }
+        },
     }
 }
 
@@ -2226,6 +2227,42 @@ fn build_browse_container_block(
         ));
     }
 
+    if view.page > 1 || view.page_info.next_page().is_some() || view.page_loading.is_some() {
+        let page_label = format!("Page {}", view.page_info.current_page);
+        let switch_style = |active: bool| {
+            if active {
+                Style::default()
+                    .fg(palette.secondary)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(palette.muted)
+            }
+        };
+        let prefix_w = title_spans.iter().map(Span::width).sum::<usize>();
+        let mut x = area
+            .x
+            .saturating_add(u16::try_from(prefix_w).unwrap_or(u16::MAX));
+        let assign_button = |slot: &mut Rect, x: &mut u16| {
+            *slot = Rect::new(*x, area.y, 3, 1);
+            *x = x.saturating_add(3);
+        };
+        assign_button(&mut layout.browse_page_prev_btn, &mut x);
+        title_spans.push(Span::styled(" ◀ ", switch_style(view.page > 1)));
+        title_spans.push(Span::styled(
+            page_label,
+            Style::default()
+                .fg(palette.accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+        x = x.saturating_add(u16::try_from(title_spans.last().map_or(0, Span::width)).unwrap_or(0));
+        assign_button(&mut layout.browse_page_next_btn, &mut x);
+        title_spans.push(Span::styled(
+            " ▶ ",
+            switch_style(view.page_info.next_page().is_some()),
+        ));
+        title_spans.push(Span::raw(" "));
+    }
+
     let mut block = styled_block(view.layout_cfg.border_style)
         .padding(Padding::horizontal(1))
         .title(Line::from(title_spans))
@@ -2535,7 +2572,7 @@ fn render_seasonals_table(
                         }
                     };
                     Cell::from(format!("{}", item_idx + 1)).style(rank_style)
-                }
+                },
                 BrowseColumn::Title => build_highlighted_title_cell(
                     &media.title,
                     title_indices,
@@ -2555,10 +2592,10 @@ fn render_seasonals_table(
                         None => Cow::Borrowed("?"),
                     };
                     Cell::from(ep_str)
-                }
+                },
                 BrowseColumn::AvgScore => {
                     seasonal_avg_cell(media.average_score, is_selected_focused, palette)
-                }
+                },
                 BrowseColumn::Popularity => {
                     let pop = media.popularity.map_or_else(
                         || Cow::Borrowed("—"),
@@ -2570,7 +2607,7 @@ fn render_seasonals_table(
                     } else {
                         cell.style(Style::default().fg(palette.muted))
                     }
-                }
+                },
                 BrowseColumn::Year => {
                     let year = media
                         .season_year
@@ -2581,7 +2618,7 @@ fn render_seasonals_table(
                     } else {
                         cell.style(Style::default().fg(palette.muted))
                     }
-                }
+                },
             };
             cells.push(cell);
         }
@@ -2636,7 +2673,7 @@ fn default_browse_col_width(col: BrowseColumn, inner_width: u16) -> u16 {
             } else {
                 9
             }
-        }
+        },
         BrowseColumn::Episodes | BrowseColumn::AvgScore | BrowseColumn::Year => 5,
         BrowseColumn::Popularity => 7,
     }
